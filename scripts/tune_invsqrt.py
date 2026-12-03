@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Tune the invsqrt design parameters by local search on the predicted Q x C.
+
+Every candidate is evaluated exhaustively over all 3,133,452 inputs with the bit-exact
+fixed-point model (worst error / tolerance, minimum tolerance margin) and its circuit is
+built to read the static Toffoli count and qubit count.  The predicted cost prices the
+rotations exactly like the official verifier does (eps from the margin, 0.56*log2(1/eps)+5.3 T).
+
+    python scripts/tune_invsqrt.py                 # start from the shipped defaults, ~1 minute
+    python scripts/tune_invsqrt.py --rounds 6 --start 9,2,31,31,31,36
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from vqcc.invsqrt_circuit import (  # noqa: E402
+    InvSqrtParams, build_invsqrt_circuit, make_design, predicted_cost)
+
+CACHE: dict = {}
+
+
+def evaluate(p: InvSqrtParams):
+    if p in CACHE:
+        return CACHE[p]
+    try:
+        design = make_design(p)
+        circuit = build_invsqrt_circuit(p)
+    except Exception as exc:  # an unusable parameter set (e.g. a negative register width)
+        CACHE[p] = (float("inf"), None, None, repr(exc))
+        return CACHE[p]
+    stats = circuit.operation_statistics()
+    cost = predicted_cost(design, stats.num_toffoli_like, circuit.num_qubits)
+    ok = design.worst_ratio < 1.0 and design.min_margin_turns > 0
+    CACHE[p] = (cost["score"] if ok else float("inf"), design, cost,
+                f"Q={circuit.num_qubits} Tof={stats.num_toffoli_like}")
+    return CACHE[p]
+
+
+def neighbours(p: InvSqrtParams):
+    d = p.degree
+    for j in range(d + 1):
+        for delta in (-1, 1):
+            f = list(p.f)
+            f[j] += delta
+            yield dataclasses.replace(p, f=tuple(f))
+    for delta in (-1, 1):
+        yield dataclasses.replace(p, phase_bits=p.phase_bits + delta)
+        yield dataclasses.replace(p, k=p.k + delta)
+    for j in range(d):
+        for delta in (-1, 1):
+            if p.drop[j] + delta >= 0:
+                drop = list(p.drop)
+                drop[j] += delta
+                yield dataclasses.replace(p, drop=tuple(drop))
+
+
+def parse_start(text: str) -> InvSqrtParams:
+    v = [int(t) for t in text.split(",")]
+    k, d = v[0], v[1]
+    return InvSqrtParams(k=k, degree=d, f=tuple(v[2:3 + d]), drop=(0,) * d,
+                         phase_bits=v[3 + d])
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--rounds", type=int, default=3, help="local-search rounds (default 3)")
+    ap.add_argument("--start", help="k,d,f0..fd,phase_bits (default: shipped defaults)")
+    args = ap.parse_args(argv)
+    best = parse_start(args.start) if args.start else InvSqrtParams()
+    t0 = time.time()
+    best_score, design, cost, note = evaluate(best)
+    print(f"start  {best}\n       score={best_score:.0f} {note}", flush=True)
+    for rnd in range(args.rounds):
+        improved = False
+        for cand in neighbours(best):
+            score, design_c, cost_c, note_c = evaluate(cand)
+            if score < best_score:
+                best, best_score, design, cost, note = cand, score, design_c, cost_c, note_c
+                improved = True
+                print(f"round {rnd}: {cand.k=} {cand.degree=} f={cand.f} drop={cand.drop} "
+                      f"F={cand.phase_bits} score={score:.0f} worst={design_c.worst_ratio:.3f} "
+                      f"{note_c} ({time.time() - t0:.0f}s)", flush=True)
+        if not improved:
+            break
+    print("\nbest:", best)
+    print(f"worst error/tol = {design.worst_ratio:.4f}   {note}")
+    print(f"predicted: C={cost['C']:.1f} eps={cost['eps']:.3e} rotations={cost['rotations']} "
+          f"T={cost['t_total']:.0f} score={cost['score']:.0f} "
+          f"ratio vs reference = {cost['ratio_vs_reference']:.2f}x")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
