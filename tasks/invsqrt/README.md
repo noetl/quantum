@@ -233,3 +233,25 @@ Cutting C (Toffoli 2114; rows 1266, normalise 168, denormalise 256, QROM 424):
   `1/sqrt 2` parity folded into the table address) to shrink the 384-entry QROM
   (about -150 Toffoli at best, -6% C).
 - Cheaper uncomputation of the normaliser than re-running its shifts (-40 Toffoli).
+- (Codex) **Arithmetic MBU for the mirrored Horner rows**: about Toffoli 1481, about 219k;
+  low-medium confidence.
+- (Codex) **One borrowed ancilla for the row adders**: Q about 97, about 229k if
+  Toffoli-neutral.
+- (Codex) **Load coefficients before the carry qubits, plus MBU, plus a phase-window-only
+  denormalise**: Q about 94, Toffoli about 1321, about 147k; research risk.
+
+### Review
+
+Codex reviewed the committed range `ef8d67c..63c0f8c` read-only. Its fail-closed findings
+1-3 are fixed in the follow-up commit: `official_full` now also requires the pinned sha256 of
+the official verifier (`ddef520d...f06733a`) and `kickmix.so` (`c66b3216...005e`; the
+competition dataset files of 2026-10-22), the empty salt in the salt list, and no
+`--batch-size` (it changes the seeded chunks; `--max-workers` does not); a failing condition
+is listed in the report's `not_official_reasons`. The output directory is created only after
+every run passed, and the report is written first (`.part`), then the circuit, then the
+renames, so a report next to a circuit means that circuit was verified (the report also
+carries its sha256).
+
+Codex also found that simple retuning is exhausted: k=10 gives about 312k, k=8 and F=36 fail
+accuracy, and even zero rotation cost would only reach about 268k. Its cost ideas are merged
+into the list below.

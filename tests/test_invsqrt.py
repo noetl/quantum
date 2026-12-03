@@ -296,6 +296,76 @@ class GeneratorTests(unittest.TestCase):
             self.assertNotEqual(Path(str(tmp / "calls.log.pp")).read_text().split(os.pathsep)[0],
                                 str(data / "kickmix"))
 
+    def _report(self, tmp, name="invsqrt.dev.report.json"):
+        return json.loads((tmp / "out" / name).read_text())
+
+    def test_fixture_hash_mismatch_is_recorded_and_not_official(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            (data / "kickmix" / "kickmix.so").write_bytes(b"not the official build")
+            code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "out" / "invsqrt.kmb"),
+                                 "--kickmix", "installed", "--salts", ""])
+            self.assertEqual(code, 0)
+            self.assertFalse((tmp / "out" / "invsqrt.kmb").exists())
+            rep = self._report(tmp)
+            self.assertFalse(rep["official_full"])
+            text = " | ".join(rep["not_official_reasons"])
+            self.assertIn("verifier sha256 mismatch", text)
+            self.assertIn("kickmix.so sha256 mismatch", text)
+            self.assertEqual(rep["official_verifier_sha256"], self.module.OFFICIAL_VERIFIER_SHA256)
+            self.assertEqual(rep["official_kickmix_sha256"], self.module.OFFICIAL_KICKMIX_SHA256)
+            self.assertEqual(len(rep["kickmix_so_sha256"]), 64)
+            self.assertEqual(len(rep["verifier_sha256"]), 64)
+
+    def test_salt_list_without_empty_salt_is_not_official(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "out" / "invsqrt.kmb"),
+                                 "--salts", "a,b"])
+            self.assertEqual(code, 0)
+            rep = self._report(tmp)
+            self.assertFalse(rep["official_full"])
+            self.assertTrue(any("empty" in r for r in rep["not_official_reasons"]))
+
+    def test_batch_size_is_non_default_but_max_workers_is_not(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            self._run(["--data-dir", str(data), "--out", str(tmp / "out" / "invsqrt.kmb"),
+                       "--batch-size", "4", "--salts", ""])
+            rep = self._report(tmp)
+            self.assertTrue(any("--batch-size" in r for r in rep["not_official_reasons"]))
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            self._run(["--data-dir", str(data), "--out", str(tmp / "out" / "invsqrt.kmb"),
+                       "--max-workers", "2", "--salts", ""])
+            rep = self._report(tmp)
+            self.assertFalse(any("max-workers" in r for r in rep["not_official_reasons"]))
+            self.assertFalse(rep["official_full"])  # still a fixture
+
+    def test_output_dir_created_only_after_verification_and_no_parts_left(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "FAIL", tmp / "calls.log")
+            code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "deep" / "x" / "invsqrt.kmb"),
+                                 "--salts", ""])
+            self.assertEqual(code, 1)
+            self.assertFalse((tmp / "deep").exists())
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "out" / "invsqrt.kmb"),
+                                 "--salts", ""])
+            self.assertEqual(code, 0)
+            names = sorted(p.name for p in (tmp / "out").iterdir())
+            self.assertEqual(names, ["invsqrt.dev.kmb", "invsqrt.dev.report.json"])
+            rep = self._report(tmp)
+            import hashlib
+            self.assertEqual(rep["sha256"], hashlib.sha256((tmp / "out" / "invsqrt.dev.kmb").read_bytes()).hexdigest())
+
 
 if __name__ == "__main__":
     unittest.main()

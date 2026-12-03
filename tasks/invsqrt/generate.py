@@ -12,6 +12,20 @@ or ``--max-x``) is marked ``"official_full": false`` and may only be written to 
 By default (``--kickmix official``) the verifier runs against ``<data>/kickmix/kickmix.so``
 (probed first; refuses if it cannot be imported from there); ``--kickmix installed`` uses the
 interpreter's kickmix and is always a dev run.  Scores come from the verifier's JSON; nothing is estimated here.
+
+``official_full`` is true only when ALL of these hold (otherwise the run may still pass, but
+it is written to a ``*.dev.kmb`` name and the report's ``not_official_reasons`` lists why):
+full range (no ``--shots-per-x`` / ``--max-x``), no fixture marker, ``--kickmix official``
+imported from under ``--data-dir``, the verifier script and ``kickmix.so`` match the pinned
+sha256 of the competition dataset files of 2026-10-22, the salt list includes the empty
+salt (the verifier's default seeding), and ``--batch-size`` is not given (batch size sets
+the chunking and per-chunk seeds, so it changes the sampled outcomes; ``--max-workers``
+only sets parallelism and does not).
+
+Output order: the output directory is created only after every verification passed.  The
+report is written to ``.part`` first, then the circuit to ``.part``, then the circuit is
+renamed, then the report.  So a ``*.report.json`` next to a circuit means that circuit was
+verified; the report also carries the circuit's sha256, which a consumer should re-check.
 """
 
 from __future__ import annotations
@@ -33,7 +47,17 @@ from vqcc.official_verifier import (  # noqa: E402
     FIXTURE_MARKER, OFFICIAL_SCRIPTS, _launch_environment, parse_verifier_stdout)
 
 REFERENCE_SCORE = 2076774.233715282
+# The competition dataset files of 2026-10-22; a run only counts as official with these.
+OFFICIAL_VERIFIER_SHA256 = "ddef520dec6b68d1cf0a6f328ddd36d79eb84570b9192cf3f7acaf073f06733a"
+OFFICIAL_KICKMIX_SHA256 = "c66b3216c4029e0cdfd09054306aa0feadf53ab2f50c1164e37f752874e5005e"
 DEFAULT_SALTS = ",noetl-s1,noetl-s2"  # the empty salt is the verifier's default seeding
+
+
+def _sha256_file(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
 
 
 def _data_dir(arg: str | None) -> Path:
@@ -157,7 +181,25 @@ def main(argv: list[str] | None = None) -> int:
 
     params = InvSqrtParams()
     reduced = args.shots_per_x is not None or args.max_x is not None
-    official_full = not reduced and not fixture and official_kx
+    salts = args.salts.split(",")
+    verifier_sha = _sha256_file(script)
+    kickmix_sha = _sha256_file(root / "kickmix" / "kickmix.so")
+    reasons: list[str] = []
+    if reduced:
+        reasons.append("reduced run (--shots-per-x / --max-x)")
+    if fixture:
+        reasons.append("fixture data dir")
+    if not official_kx:
+        reasons.append("--kickmix installed")
+    if verifier_sha != OFFICIAL_VERIFIER_SHA256:
+        reasons.append(f"verifier sha256 mismatch: {verifier_sha} != {OFFICIAL_VERIFIER_SHA256}")
+    if kickmix_sha != OFFICIAL_KICKMIX_SHA256:
+        reasons.append(f"kickmix.so sha256 mismatch: {kickmix_sha} != {OFFICIAL_KICKMIX_SHA256}")
+    if "" not in salts:
+        reasons.append("salt list lacks the empty (default) salt")
+    if args.batch_size is not None:
+        reasons.append("--batch-size changes the seeded outcomes (non-default)")
+    official_full = not reasons
     out = Path(args.out)
     if not official_full and not out.name.endswith(".dev.kmb"):
         out = out.with_name(out.stem + ".dev.kmb")
@@ -169,12 +211,11 @@ def main(argv: list[str] | None = None) -> int:
 
     circuit = build_invsqrt_circuit(params)
     design = make_design(params)
-    out.parent.mkdir(parents=True, exist_ok=True)
     runs = []
     with tempfile.TemporaryDirectory(prefix="invsqrt-") as tmp:
         candidate = Path(tmp) / "invsqrt.kmb"
         circuit.to_file(str(candidate), format="kmb")
-        for salt in args.salts.split(","):
+        for salt in salts:
             print(f"invsqrt: verifying with salt {salt!r} ...", flush=True)
             run = run_verifier(script, root, candidate, salt, extra, args.timeout, official_kx)
             runs.append(run)
@@ -194,7 +235,11 @@ def main(argv: list[str] | None = None) -> int:
         "kickmix_source": args.kickmix,
         "kickmix_file": kickmix_file,
         "python_version": sys.version.split()[0],
-        "verifier_sha256": hashlib.sha256(script.read_bytes()).hexdigest(),
+        "not_official_reasons": reasons,
+        "verifier_sha256": verifier_sha,
+        "kickmix_so_sha256": kickmix_sha,
+        "official_verifier_sha256": OFFICIAL_VERIFIER_SHA256,
+        "official_kickmix_sha256": OFFICIAL_KICKMIX_SHA256,
         "verifier_args": extra,
         "salts": [r["salt"] for r in runs],
         "params": {"k": params.k, "degree": params.degree, "f": list(params.f),
@@ -210,12 +255,15 @@ def main(argv: list[str] | None = None) -> int:
                        "comparable to the official one (fewer x give a larger margin)"),
         "runs": [r["json"] for r in runs],
     }
-    tmp_out = out.with_name(out.name + ".part")
-    tmp_out.write_bytes(data)
-    os.replace(tmp_out, out)
+    # Only now, after every verification passed, touch the filesystem.  Report .part first,
+    # then circuit .part, then rename circuit, then report (see the module docstring).
+    out.parent.mkdir(parents=True, exist_ok=True)
     report_path = out.with_name(out.stem + ".report.json")
     tmp_rep = report_path.with_name(report_path.name + ".part")
+    tmp_out = out.with_name(out.name + ".part")
     tmp_rep.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    tmp_out.write_bytes(data)
+    os.replace(tmp_out, out)
     os.replace(tmp_rep, report_path)
     print(f"invsqrt: wrote {out} and {report_path} (official_full={official_full}); "
           f"score {worst:.1f}, {report['improvement_vs_reference']:.2f}x vs reference")
