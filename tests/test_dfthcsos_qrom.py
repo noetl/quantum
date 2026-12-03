@@ -1,7 +1,7 @@
 """The dfthcsos table loader: exact XOR, clean workspace, no phase, pruning edge cases.
 
-Pure simulation on small random tables with kickmix (no competition data needed); a gated test
-at the end checks the real baseline shape when ``VQCC_DATA_DIR`` is set.
+Pure simulation on small random tables with kickmix (no competition data needed); nothing here
+is gated on competition data.
 """
 
 from __future__ import annotations
@@ -162,6 +162,25 @@ class LoaderTests(unittest.TestCase):
         for k in range(3):
             acc ^= deltas[k]
             self.assertTrue(np.array_equal(acc, padded[:, 4 * k:4 * k + 4]))
+
+    def test_wide_selection_exercises_conditioned_mcz_beyond_six_controls(self):
+        # 11 selection bits with a tight ancilla budget drop loader levels, so nodes keep 7
+        # pending controls and the phase fix takes the c > 6 ladder of ``_cond_mcz``.
+        rng = np.random.default_rng(9)
+        table = random_table(rng, 1 << 11, 1, 2)
+        seen = []
+        original = q._Walker._cond_mcz
+
+        def spy(walker, bit, ctrls):
+            seen.append(len(ctrls))
+            return original(walker, bit, ctrls)
+
+        q._Walker._cond_mcz = spy
+        try:
+            self.check(table, 2, 11, max_anc=5, shots=1)
+        finally:
+            q._Walker._cond_mcz = original
+        self.assertGreater(max(seen), 6)
 
     def test_bad_inputs(self):
         with self.assertRaises(ValueError):
