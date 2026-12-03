@@ -9,6 +9,8 @@ The circuit is built into a temporary file and checked with the OFFICIAL verifie
 written to ``--out`` unless every run prints status PASS.  A reduced run (``--shots-per-x``
 or ``--max-x``) is marked ``"official_full": false`` and may only be written to a
 ``*.dev.kmb`` name.
+Official mode does not inherit the caller's PYTHONPATH (the report records if it was dropped);
+the dataset dir, ``<data>/verifiers`` and the script dir stay on the path (trusted).
 By default (``--kickmix official``) the verifier runs against ``<data>/kickmix/kickmix.so``
 (probed first; refuses if it cannot be imported from there); ``--kickmix installed`` uses the
 interpreter's kickmix and is always a dev run.  Scores come from the verifier's JSON; nothing is estimated here.
@@ -17,7 +19,8 @@ interpreter's kickmix and is always a dev run.  Scores come from the verifier's 
 it is written to a ``*.dev.kmb`` name and the report's ``not_official_reasons`` lists why):
 full range (no ``--shots-per-x`` / ``--max-x``), no fixture marker, ``--kickmix official``
 imported from under ``--data-dir``, the verifier script and ``kickmix.so`` match the pinned
-sha256 of the competition dataset files of 2026-10-22, the salt list includes the empty
+sha256 of the competition dataset files of 2026-10-22, the imported kickmix is exactly
+that pinned ``kickmix.so`` (realpath), no ``<data>/verifier_launch.json`` override exists, the salt list includes the empty
 salt (the verifier's default seeding), and ``--batch-size`` is not given (batch size sets
 the chunking and per-chunk seeds, so it changes the sampled outcomes; ``--max-workers``
 only sets parallelism and does not).
@@ -68,12 +71,16 @@ def _data_dir(arg: str | None) -> Path:
 
 
 def launch_env(root: Path, script: Path, official: bool) -> tuple[Path, dict[str, str]]:
-    """cwd and env of the verifier; official puts ``<data>/kickmix`` first on PYTHONPATH."""
+    """cwd and env of the verifier; official puts ``<data>/kickmix`` first on PYTHONPATH and
+    drops the caller's inherited PYTHONPATH (the dataset dir itself stays trusted)."""
 
     cwd, env, _ = _launch_environment(root, script)
     if official:
-        previous = env.get("PYTHONPATH")
-        env["PYTHONPATH"] = str(root / "kickmix") + (os.pathsep + previous if previous else "")
+        inherited = os.environ.get("PYTHONPATH")
+        current = env.get("PYTHONPATH", "")
+        if inherited and current.endswith(inherited):
+            current = current[: -len(inherited)].rstrip(os.pathsep)
+        env["PYTHONPATH"] = os.pathsep.join(p for p in (str(root / "kickmix"), current) if p)
     return cwd, env
 
 
@@ -195,6 +202,17 @@ def main(argv: list[str] | None = None) -> int:
         reasons.append(f"verifier sha256 mismatch: {verifier_sha} != {OFFICIAL_VERIFIER_SHA256}")
     if kickmix_sha != OFFICIAL_KICKMIX_SHA256:
         reasons.append(f"kickmix.so sha256 mismatch: {kickmix_sha} != {OFFICIAL_KICKMIX_SHA256}")
+    if official_kx:
+        so = root / "kickmix" / "kickmix.so"
+        try:
+            exact = kickmix_file is not None and os.path.realpath(kickmix_file) == os.path.realpath(so)
+        except OSError:
+            exact = False
+        if not exact:
+            reasons.append(f"imported kickmix {kickmix_file} is not exactly the pinned {so}")
+        if (root / "verifier_launch.json").is_file():
+            reasons.append("unpinned verifier_launch.json override present")
+    dropped_pythonpath = bool(official_kx and os.environ.get("PYTHONPATH"))
     if "" not in salts:
         reasons.append("salt list lacks the empty (default) salt")
     if args.batch_size is not None:
@@ -234,6 +252,7 @@ def main(argv: list[str] | None = None) -> int:
         "fixture_verifier": fixture,
         "kickmix_source": args.kickmix,
         "kickmix_file": kickmix_file,
+        "inherited_pythonpath_dropped": dropped_pythonpath,
         "python_version": sys.version.split()[0],
         "not_official_reasons": reasons,
         "verifier_sha256": verifier_sha,

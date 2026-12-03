@@ -538,7 +538,12 @@ def canonical_kmx_text(kmx: str) -> str:
     canonical id.  A bit read before any write gets a fresh id at its first appearance.
 
     The kickmix builder reuses freed classical bits in a platform-dependent order, so physical
-    bit numbers differ between builds while the data flow is identical; SSA ids erase that."""
+    bit numbers differ between builds while the data flow is identical; SSA ids erase that.
+
+    Fails closed: raises ValueError for a conditional writer (``HMR ... bN if bM``) or a bit
+    writer inside a condition scope (PUSH_CONDITION ... POP_CONDITION); neither is parsed
+    with correct semantics, and the current invsqrt circuit emits neither."""
+    depth = 0
     cur: dict[str, str] = {}
     counter = 0
 
@@ -555,6 +560,13 @@ def canonical_kmx_text(kmx: str) -> str:
     for line in kmx.splitlines(keepends=True):
         op = line.split(None, 1)[0] if line.strip() else ""
         toks = list(_BIT_TOKEN.finditer(line))
+        if op == "PUSH_CONDITION":
+            depth += 1
+        elif op == "POP_CONDITION":
+            depth -= 1
+        if op in _BIT_WRITERS and (depth > 0 or re.search(r"\bif\b", line)):
+            raise ValueError("canonical_kmx_text: conditional bit writer unsupported: "
+                             + line.strip())
         if not toks:
             out.append(line)
             continue

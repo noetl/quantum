@@ -312,6 +312,58 @@ class GeneratorTests(unittest.TestCase):
             self.assertNotEqual(Path(str(tmp / "calls.log.pp")).read_text().split(os.pathsep)[0],
                                 str(data / "kickmix"))
 
+    def test_official_kickmix_other_file_under_dir_is_not_official(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")  # kickmix.py stub, no .so
+            code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "out" / "invsqrt.kmb"),
+                                 "--shots-per-x", "1", "--salts", ""])
+            self.assertEqual(code, 0)
+            text = " | ".join(self._report(tmp)["not_official_reasons"])
+            self.assertIn("is not exactly the pinned", text)
+
+    def test_verifier_launch_json_is_not_official(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            (data / "verifier_launch.json").write_text("{}", encoding="utf-8")
+            code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "out" / "invsqrt.kmb"),
+                                 "--shots-per-x", "1", "--salts", ""])
+            self.assertEqual(code, 0)
+            rep = self._report(tmp)
+            self.assertFalse(rep["official_full"])
+            self.assertIn("unpinned verifier_launch.json override present",
+                          rep["not_official_reasons"])
+
+    def test_official_mode_drops_inherited_pythonpath(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / "calls.log"
+            data = _fake_data(tmp / "data", "PASS", log)
+            old = os.environ.get("PYTHONPATH")
+            os.environ["PYTHONPATH"] = str(tmp / "shadow")
+            try:
+                code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "out" / "invsqrt.kmb"),
+                                     "--shots-per-x", "1", "--salts", ""])
+            finally:
+                if old is None:
+                    os.environ.pop("PYTHONPATH", None)
+                else:
+                    os.environ["PYTHONPATH"] = old
+            self.assertEqual(code, 0)
+            parts = Path(str(log) + ".pp").read_text().splitlines()[0].split(os.pathsep)
+            self.assertNotIn(str(tmp / "shadow"), parts)
+            self.assertEqual(parts[0], str(data / "kickmix"))
+            self.assertTrue(self._report(tmp)["inherited_pythonpath_dropped"])
+
+    def test_canonical_text_rejects_conditional_writers(self) -> None:
+        from vqcc import invsqrt_circuit as ic
+
+        for text in ("HMR q1 b2 if b3\n",
+                     "PUSH_CONDITION if b1\nBIT_STORE0 b2\nPOP_CONDITION\n"):
+            with self.assertRaises(ValueError):
+                ic.canonical_kmx_text(text)
+
     def _report(self, tmp, name="invsqrt.dev.report.json"):
         return json.loads((tmp / "out" / name).read_text())
 

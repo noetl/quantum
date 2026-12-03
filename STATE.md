@@ -198,3 +198,7 @@ the owner's explicit go.
 - Local verifier times on this machine: invsqrt (44 qubits) about 100 s,
   dqi (890 qubits) about 95 s, dfthcsos about 17 s. Kaggle runs are private
   Save & Run All from `main` (see `HANDOVER.md`).
+
+invsqrt provenance (job 6): official mode now pins the exact kickmix.so path, drops inherited
+`PYTHONPATH`, and a `verifier_launch.json` makes the run non-official; `canonical_kmx_text` raises
+on conditional bit writers. Follow-ups (not done): atomic two-file publish; a general semantic fingerprint.
