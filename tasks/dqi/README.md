@@ -14,12 +14,12 @@ shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures 
 
 | | reference | this generator |
 | --- | --- | --- |
-| Q | 1,893 | **2,731** |
-| T (mean Toffoli per shot) | 5,725,109.13 | **917,348** (static: no data-dependent gate) |
+| Q | 1,893 | **2,730** |
+| T (mean Toffoli per shot) | 5,725,109.13 | **916,412** (static: no data-dependent gate) |
 | failures / 102,400 shots | | **0 value, 0 phase**, on all 3 salts |
 | eps+, R | | 8.66e-4, 1.19126 |
-| score | 24,439,466,758,900 | **8,150,499,920,496** |
-| ratio | 1.0 | **2.9985x** |
+| score | 24,439,466,758,900 | **8,136,222,006,454.6** |
+| ratio | 1.0 | **3.0038x** |
 
 `dqi.kmb` sha256 `a3cef505fdbf2f02a1315b2f3e80c2010fb39f5adfd9a8edc9d36ef4d753d5fa`
 (42,537,069 operations, 414 MB; never committed, `submissions/` and `out-dqi/` are git-ignored).
@@ -116,15 +116,15 @@ E. **Reverse BM**: steps `69..0` run the exact inverse of A (the update is XOR, 
 
 | section | Toffoli predicted | Toffoli measured | peak Q after it |
 | --- | --- | --- | --- |
-| alloc (S 840, slots 840, flags 70, Lam 432, Bt 432, b 12, L 6) | 0 | 0 | 2,632 |
-| A forward BM (d-sums 1890 x 63, updates 1890 x 63, 70 inverses, CSWAP, flags) | ~280k | 275,584 | 2,719 |
-| B Omega in place (595 products + 35 rescales + inverse) | 41,970 | 41,970 | 2,731 |
-| C Chien (4095 x (11 + 12 + 75)) | 401,310 | 401,310 | 2,731 |
+| alloc (S 840, slots 840, flags 69, Lam 432, Bt 432, b 12, L 6) | 0 | 0 | 2,631 |
+| A forward BM (d-sums 1890 x 63, updates 1890 x 63, 70 inverses, CSWAP, flags) | ~280k | 275,116 | 2,718 |
+| B Omega in place (595 products + 35 rescales + inverse) | 41,970 | 41,970 | 2,730 |
+| C Chien (4095 x (11 + 12 + 75)) | 401,310 | 401,310 | 2,730 |
 | D Omega undo (exact reverse) | 41,970 | 41,970 | |
-| E reverse BM (no d recomputation) | ~160k | 156,514 | |
-| **total** | ~0.92M | **917,348** | **2,731** |
+| E reverse BM (no d recomputation) | ~160k | 156,046 | |
+| **total** | ~0.92M | **916,412** | **2,730** |
 
-Peak is now in stage B/D (2,632 + 87 inverse + 12 `tmp` = 2,731; Chien alone is 2,632 + 11 + 12 + 75 = 2,730).  Before the in-place Omega the Chien peak was 3,052 + 11 + 12 + 75 = 3,150 (the inverse works in place on
+Peak is now in stage B/D (2,631 + 87 inverse + 12 `tmp` = 2,730; Chien alone is 2,631 + 11 + 12 + 75 = 2,729).  Before the in-place Omega the Chien peak was 3,052 + 11 + 12 + 75 = 3,150 (the inverse works in place on
 `mu` / `bq` and restores it on deletion, `init_gf_inverse(..., in_place=True)`; it was 87 with a
 12-qubit input copy, Q 3,162).
 
@@ -132,6 +132,7 @@ Peak is now in stage B/D (2,632 + 87 inverse + 12 `tmp` = 2,731; Chien alone is 
 
 * **Omega in place in S: done, -419 Q net (3,150 -> 2,731), +44,250 T**, score 1.032e13 -> 8.15e12
   (2.37x -> 3.00x).  Peak moved to the inverse + scratch during B/D, 1 qubit above Chien.
+* **Last swap flag `f_69` dropped: -1 Q, -936 T** (2,731 -> 2,730, 917,348 -> 916,412; 3.00x -> 3.004x).  For <= t errors a swap at `r = n-1` needs `2L <= n-1` and would give `L' = n - L > t`, but BM ends with `L = nu <= t`; so `f_{n-1} = 0` always (asserted in `bm_forward`, tested on all weights incl. targeted).  Step n-1 does only the discrepancy and the Lam update (no `xor_flag`, CSWAPs or L update), forward and reverse.  Valid for the verifier's promised inputs only.
 
 * **Destructive-input inverse: done, -12 Q**, same 75 Toffoli.  `mu` (Chien) and `bq` (BM update)
   are idle while the inverse lives, so the in-place variant is safe at both call sites.
