@@ -1,41 +1,105 @@
 # dqi
 
-Decoded Quantum Interferometry step: a coherent Reed–Solomon decoder over
-`GF(2^12)`.
+Decoded Quantum Interferometry step: a coherent Reed-Solomon decoder over `GF(2^12)`.
 
-**Deliverable:** `dqi.kmb` or `dqi.kmx`.
+**Deliverable:** `dqi.kmb` or `dqi.kmx`.  `python tasks/dqi/generate.py` builds it and writes it
+only if the OFFICIAL verifier passes at every salt (same fail-closed rules as
+`tasks/invsqrt/generate.py`; shared helpers in `vqcc/generate_common.py`).
 
-**Cost.** Both write-ups use
+**Cost.** `R(eps+) x Q^2 x T` with `Q` the qubit count and `T` the mean Toffoli-like gates per
+shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures in 102,400 shots
+`eps+ = 8.66e-4` and `R = 1.1913`, the floor.
 
-$$
-R(\varepsilon^+) \times Q^2 \times T
-$$
+## Result (official verifier, MS-A2, `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`)
 
-`R` is **unconfirmed (hub)**. The hub renders
+| | reference | this generator |
+| --- | --- | --- |
+| Q | 1,893 | **3,162** |
+| T (mean Toffoli per shot) | 5,725,109.13 | **873,098** (static: no data-dependent gate) |
+| failures / 102,400 shots | | **0 value, 0 phase**, on all 3 salts |
+| eps+, R | | 8.66e-4, 1.19126 |
+| score | 24,439,466,758,900 | **10,399,044,900,062** |
+| ratio | 1.0 | **2.350x** |
 
-$$
-R(\varepsilon) = \ln 2 - \ln\left(\tfrac{1}{2} + 2\varepsilon\right)
-$$
+`dqi.kmb` sha256 `f884003c1e42d9fcf25b6d7e5f95ba9be485d8056ce83c4bc00959a2fbb2c809`
+(42,104,479 operations, 410 MB; never committed, `submissions/` and `out-dqi/` are git-ignored).
+Local official runs; nothing was submitted to Kaggle.
 
-and says the exact form is uncertain. The paper's equation 43 instead gives
+## Originality
 
-$$
-R(\varepsilon) = \frac{\ln 2}{-\ln\left(\tfrac{1}{2} + 2\sqrt{\varepsilon}\right)}
-$$
+The decoder is our own design: a Berlekamp-Massey (BM) key-equation solver run as a reversible
+compute / use / uncompute ("Bennett") sandwich, then Forney + Chien.  It is not the Proos-Zalka
+synchronized extended Euclid of the reference circuit, and nothing is derived from the reference
+circuit, the sample submission or any public competitor circuit (`portfolio/` was not read).  The
+only inputs were the verifier's docstring/cost model and the kickmix API.
 
-with `T` the single-run Toffoli count (including cleanup) and `Q` the total
-qubit count. The paper assigns no finite score when `ε⁺ ≥ 1/16`. Pass
-`--source hub` or `--source paper` to `scripts/score.py dqi`. There is no
-silent default.
+## Physical validity
 
-**Strategy ideas from the hub, not yet tried here:**
+No syndrome-dependent qubit is ever measured in the Z basis to branch on it.  The only
+measurements are measurement-based uncomputations: `HMR` (X basis), `del_and`, `del_gf2_mul`,
+`del_gf2_inverse*`, whose outcomes only feed Clifford / phase fix-ups
+(`gf2_phase_by_product`, CZ).  Classical control uses only the `E_j` input bits (the `mask=` of
+the final phase) and those uncomputation outcomes.  Every other gate that depends on data is
+quantum-controlled (`cswap`, controlled `iadd`, `flip_if_less_than(control=)`).  The `R` gates
+only reset freshly allocated ancillas that are exactly |0> by construction (all uncomputation
+is exact).  The circuit has no `Z_POW`.
 
-- `Q` is squared, so qubits matter most here.
-- Cheaper `GF(2^12)` multipliers.
-- Trade a small failure rate `ε` for fewer gates.
+## Algorithm (`vqcc/dqi_circuit.py`; exact classical model: `vqcc/dqi_decoder_model.py`)
 
-The paper's reference circuit (not a result from this repository) uses 1,893
-qubits and 5,725,461 Toffolis after cleanup. Field addition is XOR. The paper's
-baseline multiplier is a 63-Toffoli Karatsuba circuit.
+`t = 35`, `n = 2t = 70`, all registers are `GF(2^12)` elements (12 qubits, little endian).
 
-`generate.py` writes nothing.
+A. **Forward BM, unnormalised, fixed 70-step schedule.**  Registers `Lam[0..35]` (starts 1),
+   `Bt[0..35]` (`Bt = x^m B`, starts `x`), `b` (discrepancy of `Bt`, starts 1), `L` (6 bit).
+   Step `r`:
+   1. `slot_r := d = sum_{i<=min(r,t)} Lam_i S_{r-i}` (fresh register, kept as garbage);
+   2. `f_r := (d != 0) and (2L <= r)` (fresh qubit, kept; zero test = 11 `init_and`, freed by MBU);
+   3. `if f_r: swap(Lam, Bt); swap(b, slot_r)` (CSWAPs, static index bound `min(r+1, t)`);
+   4. `c := slot_r / b` (one inverse + one multiplier, both freed for free by MBU), `Lam_i += c Bt_i`;
+      uniform for both cases (no swap: `d/b`; swap: `b_old/d`), so `Lam` is a nonzero scalar
+      multiple of the textbook locator (harmless: roots and Forney are scale-free);
+   5. `if f_r: L := r+1-L` (`cx` + controlled constant add, an involution);
+   6. `Bt := x Bt`, a pure relabel of a cyclic list of 36 registers.
+   The cyclic wrap is safe: the true `deg Bt <= r+1-L`; a step that uses `Bt` (`d != 0`) has
+   `deg Bt <= 35` for every decodable shot (no-swap: `2L > r`; swap: `deg Bt_old = L_new <= 35`),
+   and after an overflow the true degree never comes back down except through a swap overwrite.
+   The classical model checks the decode on 30,000 verifier-distributed shots plus every weight.
+B. `Omega_k := sum_{i<=k} Lam_i S_{k-i}`, `k = 0..34` (630 products, uncomputed later for free).
+C. **Chien** over `j = 0..4094` at `x_j = alpha^-j`: `Lam_i` and `Omega_k` stay in place and are
+   multiplied each position by the constants `alpha^-i` and `alpha^-(k+1)` (`gf2_imul`, CNOT/SWAP
+   only; after 4095 positions they return to their start).  Per position, with the sums done in
+   place by CNOTs (no copies): `v = sum Lam_i`, `u = sum_odd Lam_i` (`= x Lam'(x)`),
+   `w = sum Omega_k x^(k+1)`; `flag = (v == 0)` (11 ANDs); `mu = flag AND u` (12 ANDs);
+   `y = 1/mu` (75 Toffoli `init_gf_inverse`, Codex tower-field inverse); then
+   `gf2_phase_by_product(w, y, mask=E_j)` = `(-1)^popcount(e_j & M_j)` for 0 Toffoli, since at a
+   root `e_j = w/u` (Forney, narrow sense, char 2).  Everything is then undone for free.
+   The inverse sits behind `_Inverse` (`inverse="codex"` for GF(2^12), `"kickmix"` for others).
+D. `Omega` is uncomputed by `HMR` + one `gf2_phase_by_product(Lam_i, S_{k-i}, mask=outcome)` per
+   product (0 Toffoli).
+E. **Reverse BM**: steps `69..0` run the exact inverse of A (the update is XOR, so it is its own
+   inverse; `f_r` is cleared by re-running the same `xor_flag`; `slot_r` by the same HMR
+   fix-up as `Omega`).  `Lam` returns to 1; every ancilla is 0.
+
+## Cost: predicted vs measured (`build_dqi_circuit(stop_after=...)`, static counts = verifier T)
+
+| section | Toffoli predicted | Toffoli measured | peak Q after it |
+| --- | --- | --- | --- |
+| alloc (S 840, slots 840, flags 70, Lam 432, Bt 432, b 12, L 6) | 0 | 0 | 2,632 |
+| A forward BM (d-sums 1890 x 63, updates 1890 x 63, 70 inverses, CSWAP, flags) | ~280k | 275,584 | 2,731 |
+| B Omega (630 products) | 39,690 | 39,690 | 3,052 |
+| C Chien (4095 x (11 + 12 + 75)) | 401,310 | 401,310 | 3,162 |
+| D Omega uncompute | 0 | 0 | |
+| E reverse BM (no d recomputation) | ~160k | 156,514 | |
+| **total** | ~0.9M | **873,098** | **3,162** |
+
+Peak is in Chien: 3,052 base + flag tree 11 + `mu` 12 + inverse 87.
+
+## Next ideas (not done)
+
+* **Lossless / in-place key equation** (EEA-style transform of the `S` registers into `(Lam, Omega)`
+  recording only degree sequences) would drop the 840 garbage slots + 70 flags (-29% Q => about -50% Q^2).
+* **Horiguchi-Koetter instead of Omega**: `e_j ~ x^k / (Lam'(x) B(x))` re-uses `Bt` (already held),
+  drops the 420 `Omega` qubits and 40k Toffoli but needs one 63-Toffoli product per position
+  (+258k); estimated net only ~6% better.
+* A cheaper per-position inverse / zero test (75 + 23 per position is 46% of T).
+* Bennett pebbling of the BM garbage (trade ~1.3x BM Toffoli for fewer slots): roughly neutral.
+* Static bounds from `L <= r/2 + ...` to drop part of the CSWAP / update ranges.

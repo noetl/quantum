@@ -75,6 +75,15 @@ used, never `--seed`.
 - **Ranking only. Not original work, not prize-eligible.** Credits:
   `portfolio/CREDITS.md`.
 
+## Original dqi generator (branch `feat/dqi-original-decoder`, not merged)
+
+`tasks/dqi/generate.py` builds our own Berlekamp-Massey + Forney/Chien decoder (see
+`tasks/dqi/README.md`; classical model `vqcc/dqi_decoder_model.py`) and writes it only if the
+official verifier passes at every salt. Official local runs on the AMD box (not Kaggle; nothing
+submitted): Q 3,162, T 873,098, 0 failures in 102,400 shots at `""`, `noetl-s1`, `noetl-s2`,
+score 10,399,044,900,062, **2.35x** the reference (24,439,466,758,900). Circuit sha256
+`f884003c1e42d9fcf25b6d7e5f95ba9be485d8056ce83c4bc00959a2fbb2c809`.
+
 ## Original invsqrt generator (branch `feat/invsqrt-original-generator`, not merged)
 
 `tasks/invsqrt/generate.py` builds our own piecewise-minimax design (see
