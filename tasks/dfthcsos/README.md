@@ -119,6 +119,25 @@ python tasks/dfthcsos/generate.py --words baseline12 --brot 12 --batch-size 8
 python tasks/dfthcsos/generate.py --words nearest --brot 13 --batch-size 8
 ```
 
+Word tables and auto parameters:
+
+```
+# error-aware table from vqcc/dfthcsos_words.py (build_table(data_dir, brot, profile)); fails closed
+python tasks/dfthcsos/generate.py --words codex --profile default --brot 11 \
+    --batch-size auto --ancillas auto
+# a prebuilt table npz kept outside the repo (keys words, tree_edges, W, H2_I, brot; brot must match)
+python tasks/dfthcsos/generate.py --words-npz ~/scratch/vqcc-runs/dfthcsos/words/b11.npz \
+    --brot 11 --batch-size auto --ancillas auto
+```
+
+`--batch-size auto` / `--ancillas auto` minimise the predicted `T_total * Q_total` over `(J, ancilla
+budget)` with the measured Toffoli-vs-ancilla table above (`vqcc/dfthcsos_plan.py`; respects
+`12 + J*brot + anc <= 128`) and print the predicted table; explicit integers still work. It picks
+J 9 / 8 ancillas at brot 12, J 9 / 11 at brot 11, J 10 / 11 at brot 10, J 11 / 11 at brot 9. The
+words come back as decoded `U` (`(R, B, 76)` float32), with `W`, `H2_I`, `tree_edges` from the table
+and `H1_I`, `Hsym_lower` from the baseline; the JSON report records `words_table` (`words_sha256`,
+`weights_sha256`, metrics) and `auto_prediction`.
+
 `--salts` defaults to `"",noetl-s1,noetl-s2`; a reduced run (`--shots-per-address`), installed
 kickmix, fixture data or unpinned verifier files make the output a `*.dev` directory with
 `official_full: false`. The pinned sha256s are the dfthcsos `verify.py`, `dfthcsos/__init__.py`,
