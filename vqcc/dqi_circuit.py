@@ -298,7 +298,10 @@ class _Builder:
         (i) with no swap Lam_0 += c*Bt_0 = Lam_0 is unchanged, (ii) with a swap the new Lam is
         the old Bt (whose constant term is 0) plus (b_old/d)*(old Lam): Lam_0 = (b_old/d)*Lam_0_old
         != 0, since d != 0 (swap condition) and b_old is 1 or an earlier nonzero discrepancy.
-        (Bt_0 = 0 at every update because Bt := x*Bt closes each step, also after a swap.)
+        (Bt_0 = 0 at every update because Bt := x*Bt closes each step, also after a swap.  Bt is
+        a cyclic window mod x^(t+1) - 1, so a wrap can put a nonzero value in Bt_0, but for <= t
+        errors a wrap only happens after the locator has converged, when every later d is 0, so
+        c = 0 and neither the update nor a swap reads the wrapped value; see the README.)
         With nu = 0 errors there is no swap and Lam_0 = 1.  This holds for the verifier's
         promised inputs (syndromes of <= t errors; the decoder is only claimed correct there).
         For an arbitrary non-codeword syndrome the BM analysis above does not apply and Lam_0 = 0
