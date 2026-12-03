@@ -164,6 +164,12 @@ def validate_table(table: dict, brot: int, base: dict[str, np.ndarray]) -> dict[
         raise ValueError(f"tree_edges shape {tree.shape} != ({NUM_ANGLES}, 2)")
     if tree.min() < 0 or tree.max() > NUM_ANGLES:
         raise ValueError(f"tree_edges must index {NUM_ANGLES + 1} nodes")
+    visited = {0}  # rooted spanning tree, parents listed before children, no repeated child
+    for parent, child in tree.tolist():
+        if parent not in visited or child in visited:
+            raise ValueError("tree_edges must be a spanning tree rooted at 0 listing parents "
+                             "before children")
+        visited.add(child)
     if tree.shape != base["tree_edges"].shape:
         raise ValueError("tree_edges shape differs from the baseline")
     if w.shape != base["W"].shape or h2.shape != base["H2_I"].shape:

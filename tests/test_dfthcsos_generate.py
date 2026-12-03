@@ -276,6 +276,10 @@ class GeneratorTests(unittest.TestCase):
             "tree": lambda t: t.update(tree_edges=t["tree_edges"][:74]),
             "tree_range": lambda t: t["tree_edges"].__setitem__((0, 1), 76),
             "missing": lambda t: t.pop("W"),
+            "tree_dup_child": lambda t: t["tree_edges"].__setitem__((5, 1), 3),
+            "tree_cycle": lambda t: t["tree_edges"].__setitem__((5, 1), 0),
+            "tree_child_before_parent": lambda t: t.update(
+                tree_edges=t["tree_edges"][[1, 0, *range(2, 75)]]),
         }
         for name, mutate in cases.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp, \
