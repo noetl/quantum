@@ -4,6 +4,9 @@
     python tasks/dfthcsos/generate.py --words baseline12 --brot 12 --batch-size 8
     python tasks/dfthcsos/generate.py --words baseline12 --brot 12 --batch-size 9
     python tasks/dfthcsos/generate.py --words nearest --brot 13 --batch-size 8
+    python tasks/dfthcsos/generate.py --words codex --brot 11 --batch-size auto --ancillas auto
+    python tasks/dfthcsos/generate.py --words-npz ~/scratch/vqcc-runs/dfthcsos/words/b11.npz \\
+        --brot 11 --batch-size auto --ancillas auto
     python tasks/dfthcsos/generate.py --kickmix installed --shots-per-address 4   # dev run
 
 Same fail-closed behaviour as ``tasks/dqi/generate.py`` (shared helpers in
@@ -81,11 +84,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--salts", default=DEFAULT_SALTS,
                     help="comma-separated verifier salts; an empty item is the default seeding")
     ap.add_argument("--brot", type=int, default=12, help="bits per angle word")
-    ap.add_argument("--batch-size", type=int, default=8, dest="batch_size",
-                    help="J, words per circuit (K = ceil(75/J) circuits)")
+    ap.add_argument("--batch-size", default="8", dest="batch_size",
+                    help="J, words per circuit (K = ceil(75/J) circuits), or 'auto': minimise "
+                         "the predicted T_total*Q_total (vqcc/dfthcsos_plan.py)")
     ap.add_argument("--words", choices=("baseline12", "nearest", "codex"), default="baseline12")
-    ap.add_argument("--max-anc", type=int, dest="max_anc",
-                    help="ancilla budget of every loader (default: what the 128-qubit cap allows)")
+    ap.add_argument("--profile", default="default",
+                    help="quantizer profile passed to vqcc.dfthcsos_words.build_table "
+                         "(--words codex)")
+    ap.add_argument("--words-npz", dest="words_npz", metavar="PATH",
+                    help="prebuilt table npz (words, tree_edges, W, H2_I, brot) from outside the "
+                         "repo; replaces --words, its brot must equal --brot")
+    ap.add_argument("--ancillas", "--max-anc", default=None, dest="max_anc",
+                    help="ancilla budget of every loader (default: what the 128-qubit cap "
+                         "allows), or 'auto': the model's best budget for the chosen J")
     ap.add_argument("--shots-per-address", type=int, default=DEFAULT_SHOTS,
                     dest="shots_per_address", help="verifier shots (non-default = dev run)")
     ap.add_argument("--kickmix", choices=("official", "installed"), default="official",
@@ -94,6 +105,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout", type=int, default=3600, help="seconds per verifier run")
     ap.add_argument("--overwrite", action="store_true", help="replace an existing --out")
     args = ap.parse_args(argv)
+    try:
+        auto_j = str(args.batch_size).strip().lower() == "auto"
+        args.batch_size = None if auto_j else int(args.batch_size)
+        auto_anc = args.max_anc is not None and str(args.max_anc).strip().lower() == "auto"
+        args.max_anc = None if args.max_anc is None or auto_anc else int(args.max_anc)
+    except ValueError:
+        print("dfthcsos: refused. --batch-size / --ancillas take an integer or 'auto'. "
+              "Nothing was written.")
+        return 2
+    if args.words_npz is not None and args.words == "codex":
+        print("dfthcsos: refused. --words-npz replaces --words codex; pass only one. "
+              "Nothing was written.")
+        return 2
 
     root = _data_dir(args.data_dir, ROOT)
     script = root / OFFICIAL_SCRIPTS["dfthcsos"]
@@ -102,12 +126,13 @@ def main(argv: list[str] | None = None) -> int:
               "scripts/fetch_data.sh or pass --data-dir. Nothing was written.")
         return 2
     baseline = root / "sample_submission" / "dfthcsos" / "submission.npz"
-    if args.words != "codex" and not baseline.is_file():
+    if not baseline.is_file():
         print(f"dfthcsos: blocked. {baseline} is absent (the baseline factorization). "
               "Nothing was written.")
         return 2
-    if args.batch_size < 1 or args.brot < 1:
-        print("dfthcsos: refused. --batch-size and --brot must be positive. Nothing was written.")
+    if (args.batch_size is not None and args.batch_size < 1) or args.brot < 1 or (
+            args.max_anc is not None and args.max_anc < 1):
+        print("dfthcsos: refused. --batch-size, --ancillas and --brot must be positive. Nothing was written.")
         return 2
 
     fixture = (root / FIXTURE_MARKER).is_file()
@@ -171,16 +196,35 @@ def main(argv: list[str] | None = None) -> int:
     import numpy as np  # noqa: E402
 
     from vqcc import dfthcsos_baseline_words as provider  # noqa: E402
+    from vqcc import dfthcsos_plan as plan_model  # noqa: E402
     from vqcc import dfthcsos_qrom as qrom  # noqa: E402
     from vqcc import dfthcsos_submission as sub  # noqa: E402
 
     try:
-        words, tree_edges, weights = provider.get_words(root, args.brot, args.words)
-    except (ValueError, NotImplementedError, OSError) as exc:
+        table = provider.get_table(root, args.brot, args.words, args.profile, args.words_npz)
+    except (ValueError, NotImplementedError, OSError, KeyError) as exc:
         print(f"dfthcsos: refused. {exc}. Nothing was written.")
         return 2
+    words, tree_edges, weights = table["words"], table["tree_edges"], table["weights"]
     words = np.asarray(words, dtype=np.int64)
     sel_bits = qrom.selection_bits(words.shape[0])
+    predicted = None
+    if auto_j or auto_anc:
+        try:
+            j_auto, anc_auto, predicted = plan_model.choose(
+                args.brot, words.shape[0], j=None if auto_j else args.batch_size,
+                anc=None if auto_anc else args.max_anc)
+        except ValueError as exc:
+            print(f"dfthcsos: refused. {exc}. Nothing was written.")
+            return 2
+        print("dfthcsos: auto (J, ancillas) from the measured model; predicted "
+              "(lambda_eff factor omitted):\n" + plan_model.format_table(predicted), flush=True)
+        if auto_j:
+            args.batch_size = j_auto
+        if auto_anc:
+            args.max_anc = anc_auto
+        print(f"dfthcsos: auto picked J={args.batch_size}, ancilla budget {args.max_anc}",
+              flush=True)
     persistent = args.batch_size * args.brot
     budget = QUBIT_CAP - sel_bits - persistent
     max_anc = budget if args.max_anc is None else min(args.max_anc, budget)
@@ -254,6 +298,8 @@ def main(argv: list[str] | None = None) -> int:
             "official_verifier_files_sha256": OFFICIAL_VERIFIER_FILES,
             "verifier_args": extra,
             "salts": [r["salt"] for r in runs],
+            "words_table": table["info"],
+            "auto_prediction": predicted[:8] if predicted else None,
             "params": {"brot": args.brot, "batch_size": args.batch_size, "words": args.words,
                        "max_anc": max_anc, "selection_bits": sel_bits,
                        "circuits": len(circuits)},

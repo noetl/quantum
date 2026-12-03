@@ -18,7 +18,8 @@ Methods
                 angles come from the exact inverse of the verifier's decode (reverse-order
                 ``atan2`` on the tree).  No error-aware rounding and no weight refit; that is
                 ``vqcc/dfthcsos_words.py`` (``--words codex``).
-``codex``       delegates to ``vqcc.dfthcsos_words`` when that module exists.
+``codex``       ``vqcc.dfthcsos_words.build_table(data_dir, brot, profile)`` (lazy import; the
+                table is validated, fail closed); ``--words-npz`` loads a prebuilt table instead.
 
 Data provenance: the baseline factorization ``<data>/sample_submission/dfthcsos/submission.npz``
 is the organisers' provided starting point and is read at run time from ``--data-dir``; nothing
@@ -27,6 +28,7 @@ derived from it is stored in this repository.
 
 from __future__ import annotations
 
+import hashlib
 import sys
 from pathlib import Path
 
@@ -119,6 +121,138 @@ def nearest_words(data_dir: Path, brot: int, base: dict[str, np.ndarray]) -> np.
     return np.concatenate([one_body, two_body], axis=0)
 
 
+TABLE_KEYS = ("words", "tree_edges", "W", "H2_I")
+NUM_ANGLES = 75
+
+
+def table_fingerprint(words, tree_edges, w, h2_i) -> dict[str, str]:
+    """sha256 of the words (int64) and of the weights (W, H2_I float32, tree_edges int64)."""
+
+    def h(*arrays):
+        d = hashlib.sha256()
+        for a, dt in arrays:
+            d.update(np.ascontiguousarray(a, dtype=dt).tobytes())
+        return d.hexdigest()
+
+    return {"words_sha256": h((words, np.int64)),
+            "weights_sha256": h((w, np.float32), (h2_i, np.float32), (tree_edges, np.int64))}
+
+
+def validate_table(table: dict, brot: int, base: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """Fail closed (ValueError) unless ``table`` has the shapes/ranges of the baseline's shape.
+
+    Returns the normalised arrays ``words`` (int64), ``tree_edges`` (int64), ``W``/``H2_I``
+    (float32).
+    """
+
+    try:
+        words = np.asarray(table["words"])
+        tree = np.asarray(table["tree_edges"])
+        w = np.asarray(table["W"])
+        h2 = np.asarray(table["H2_I"])
+    except KeyError as exc:
+        raise ValueError(f"words table lacks key {exc}") from exc
+    for name, a in (("words", words), ("tree_edges", tree)):
+        if a.dtype.kind not in "iu":
+            raise ValueError(f"{name} must be an integer array, got {a.dtype}")
+    for name, a in (("W", w), ("H2_I", h2)):
+        if a.dtype.kind != "f":
+            raise ValueError(f"{name} must be a float array, got {a.dtype}")
+        if not np.isfinite(a).all():
+            raise ValueError(f"{name} has non-finite entries")
+    if tree.shape != (NUM_ANGLES, 2):
+        raise ValueError(f"tree_edges shape {tree.shape} != ({NUM_ANGLES}, 2)")
+    if tree.min() < 0 or tree.max() > NUM_ANGLES:
+        raise ValueError(f"tree_edges must index {NUM_ANGLES + 1} nodes")
+    if tree.shape != base["tree_edges"].shape:
+        raise ValueError("tree_edges shape differs from the baseline")
+    if w.shape != base["W"].shape or h2.shape != base["H2_I"].shape:
+        raise ValueError(f"W/H2_I shapes {w.shape}/{h2.shape} differ from the baseline's "
+                         f"{base['W'].shape}/{base['H2_I'].shape}")
+    rank, bases = w.shape[0], w.shape[1]
+    expected_rows = NUM_ANGLES + 1 + rank * bases
+    if words.shape != (expected_rows, NUM_ANGLES):
+        raise ValueError(f"words shape {words.shape} != ({expected_rows}, {NUM_ANGLES})")
+    if words.min() < 0 or words.max() >= (1 << brot):
+        raise ValueError(f"words must lie in [0, 2**{brot})")
+    return {"words": words.astype(np.int64), "tree_edges": tree.astype(np.int64),
+            "W": w.astype(np.float32), "H2_I": h2.astype(np.float32)}
+
+
+def load_words_npz(path, brot: int) -> dict:
+    """Load a prebuilt table npz (keys ``words, tree_edges, W, H2_I, brot``); brot must match."""
+
+    path = Path(path)
+    with np.load(path, allow_pickle=False) as z:
+        missing = [k for k in (*TABLE_KEYS, "brot") if k not in z.files]
+        if missing:
+            raise ValueError(f"{path} lacks keys {missing}")
+        table = {k: np.array(z[k]) for k in (*TABLE_KEYS, "brot")}
+    file_brot = int(np.asarray(table.pop("brot")).reshape(-1)[0])
+    if file_brot != brot:
+        raise ValueError(f"{path} was built for brot {file_brot}, but --brot is {brot}")
+    table["metrics"] = {"source": "words-npz"}
+    return table
+
+
+def build_submission_weights(table: dict, brot: int, base: dict[str, np.ndarray]) -> dict:
+    """Submission arrays from a validated table: decoded ``U`` plus the baseline's one-body data."""
+
+    rank, bases = table["W"].shape[:2]
+    decoded = decode_words(table["words"], table["tree_edges"], brot)
+    two_body = decoded[NUM_ANGLES + 1:].reshape(rank, bases, NUM_ANGLES + 1)
+    return {"U": two_body.astype(np.float32), "W": table["W"], "H2_I": table["H2_I"],
+            "H1_I": base["H1_I"], "Hsym_lower": base["Hsym_lower"]}
+
+
+def get_table(data_dir, brot: int, method: str = "baseline12", profile: str = "default",
+              words_npz=None) -> dict:
+    """``get_words`` plus provenance: ``words``, ``tree_edges``, ``weights``, ``info`` dict."""
+
+    data_dir = Path(data_dir)
+    if method not in METHODS:
+        raise ValueError(f"unknown words method {method!r}; choose from {METHODS}")
+    if words_npz is not None and method == "codex":
+        raise ValueError("--words-npz and --words codex are mutually exclusive")
+    info: dict = {"method": "words-npz" if words_npz is not None else method}
+    if words_npz is not None or method == "codex":
+        base = load_baseline(data_dir)
+        if words_npz is not None:
+            table = load_words_npz(words_npz, brot)
+            info["words_npz"] = str(words_npz)
+        else:
+            try:
+                from vqcc import dfthcsos_words  # type: ignore
+            except ImportError as exc:
+                raise ValueError(
+                    "--words codex needs vqcc/dfthcsos_words.py (the separate quantizer job); "
+                    "it is not in this checkout") from exc
+            table = dfthcsos_words.build_table(data_dir, brot, profile)
+            info["profile"] = profile
+        clean = validate_table(table, brot, base)
+        info["metrics"] = _jsonable(table.get("metrics", {}))
+        info.update(table_fingerprint(clean["words"], clean["tree_edges"], clean["W"],
+                                      clean["H2_I"]))
+        weights = build_submission_weights(clean, brot, base)
+        return {"words": clean["words"], "tree_edges": clean["tree_edges"],
+                "weights": weights, "info": info}
+    words, tree, weights = get_words(data_dir, brot, method)
+    info.update(table_fingerprint(words, tree, weights["W"], weights["H2_I"]))
+    return {"words": words, "tree_edges": tree, "weights": weights, "info": info}
+
+
+def _jsonable(obj):
+    if isinstance(obj, dict):
+        return {str(k): _jsonable(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_jsonable(v) for v in obj]
+    if isinstance(obj, np.generic):
+        return obj.item()
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    return obj
+
+
 def get_words(data_dir, brot: int, method: str = "baseline12"):
     """``(words, tree_edges, weights)`` for ``brot``-bit angle words (see the module doc)."""
 
@@ -126,13 +260,8 @@ def get_words(data_dir, brot: int, method: str = "baseline12"):
     if method not in METHODS:
         raise ValueError(f"unknown words method {method!r}; choose from {METHODS}")
     if method == "codex":
-        try:
-            from vqcc import dfthcsos_words  # type: ignore
-        except ImportError as exc:
-            raise NotImplementedError(
-                "--words codex needs vqcc/dfthcsos_words.py (the separate quantizer job); it is "
-                "not in this checkout") from exc
-        return dfthcsos_words.get_words(data_dir, brot)
+        table = get_table(data_dir, brot, "codex")
+        return table["words"], table["tree_edges"], table["weights"]
     base = load_baseline(data_dir)
     tree = base["tree_edges"].astype(np.int64)
     weights = {k: base[k] for k in WEIGHT_KEYS}
