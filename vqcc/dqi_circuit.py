@@ -1,0 +1,318 @@
+"""Original dqi decoder circuit generator ("Bennett BM"), parametrised by (m, n, degree).
+
+Design (see tasks/dqi/README.md and vqcc/dqi_decoder_model.py, which is its exact
+classical register-level model):
+
+A. forward unnormalised Berlekamp-Massey over S_0..S_{n-1}; every step keeps its
+   discrepancy ("slot_r") and its swap flag ("f_r") as garbage;
+B. Omega = Lam * S mod x^t (sum of products, uncomputed later by measurement);
+C. Chien search over all m positions, constant in-place multipliers, a zero test, one
+   field inverse, and ``gf2_phase_by_product(w, 1/u, mask=E_j)`` (0 Toffoli);
+D. uncompute Omega;
+E. the exact reverse of A.
+
+Physical validity: no syndrome-dependent qubit is ever measured in the Z basis.  The only
+measurements are X-basis ``HMR`` / ``del_and`` / ``del_gf2_*`` measurement-based
+uncomputations whose outcomes feed Clifford/phase fix-ups.  Classical control uses only
+the E_j input bits (``mask=``) and those uncomputation outcomes.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+from typing import Callable
+
+import kickmix as km
+
+
+@dataclasses.dataclass(frozen=True)
+class DqiParams:
+    m: int = 4095
+    n: int = 70
+    degree: int = 12
+    inverse: str = "auto"  # "auto" | "codex" (degree 12 only, 75 Toffoli) | "kickmix" (315)
+
+    @property
+    def t(self) -> int:
+        return self.n // 2
+
+    @property
+    def lbits(self) -> int:
+        return max(1, self.t.bit_length())
+
+    @property
+    def order(self) -> int:
+        return (1 << self.degree) - 1
+
+    @property
+    def inverse_impl(self) -> str:
+        if self.inverse == "auto":
+            return "codex" if self.degree == 12 else "kickmix"
+        return self.inverse
+
+
+class _Inverse:
+    """Small interface over the two inverse implementations (``init`` / ``delete``)."""
+
+    def __init__(self, builder, field, impl: str):
+        self.b = builder
+        self.field = field
+        self.impl = impl
+        if impl == "codex":
+            from vqcc.gf4096_inverse import del_gf_inverse, init_gf_inverse
+            self._init, self._del = init_gf_inverse, del_gf_inverse
+
+    def init(self, x):
+        if self.impl == "codex":
+            h = self._init(self.b, x, self.field)
+            return h.y, h
+        y, scaffold = self.b.init_gf2_inverse_with_scaffold(x, field=self.field)
+        return y, (y, scaffold)
+
+    def delete(self, x, token):
+        if self.impl == "codex":
+            self._del(self.b, x, token, self.field)
+        else:
+            y, scaffold = token
+            self.b.del_gf2_inverse_with_scaffold(x, target=y, scaffold=scaffold, field=self.field)
+            self.b.free(y)
+            self.b.free(scaffold)
+
+
+class _Builder:
+    def __init__(self, p: DqiParams, hook: Callable | None = None, stop_after: str | None = None):
+        self.p = p
+        self.stop_after = stop_after
+        self.hook = hook
+        self.b = km.CircuitBuilder()
+        self.field = km.GF2Field(p.degree)
+        if self.field.primitive_element != 2:
+            raise ValueError("alpha = 2 must be primitive")
+        self.inv = _Inverse(self.b, self.field, p.inverse_impl)
+        b, d, t = self.b, p.degree, p.t
+        self.S = [b.create_quantum_register(d, name=f"S{i}") for i in range(p.n)]
+        self.E = [b.create_classical_register(d, name=f"E{j}") for j in range(p.m)]
+        self.peak = 0
+
+    # -- helpers -----------------------------------------------------------------
+    def alloc(self, count: int):
+        a = self.b.alloc_qubits(count)
+        self.b.reset(a)
+        self.peak = max(self.peak, self.b.num_allocated_qubits)
+        return a
+
+    def stage(self, name: str) -> bool:
+        """Report a stage boundary; True means ``stop_after`` asks to cut the build here."""
+
+        if self.hook:
+            self.hook(name, self)
+        return self.stop_after == name
+
+    def mul_acc(self, pairs, target):
+        for x, y in pairs:
+            self.b.ixor_gf2_mul(x, y, target=target, field=self.field)
+
+    def mbu_sum(self, target, pairs):
+        """Uncompute ``target = sum x*y`` for free: HMR + one phase fix-up per product."""
+
+        b = self.b
+        bits = b.alloc_bits(self.p.degree)
+        b.hmr(target, bits)
+        for x, y in pairs:
+            b.gf2_phase_by_product(x, y, mask=bits, field=self.field)
+        b.free(bits)
+
+    def const_mul(self, c: int, reg):
+        if c != 1:
+            self.b.gf2_imul(c, target=reg, field=self.field)
+
+    # -- zero test -----------------------------------------------------------------
+    def zero_test_compute(self, x):
+        """Return (flag qubit, tree handle); ``x`` bits stay negated until ``zero_test_delete``."""
+
+        b = self.b
+        d = len(x)
+        b.x(x)
+        tree = self.alloc(d - 1)
+        b.init_and(x[0], x[1], tree[0])
+        for k in range(2, d):
+            b.init_and(tree[k - 2], x[k], tree[k - 1])
+        return tree[d - 2], tree
+
+    def zero_test_delete(self, x, tree):
+        b = self.b
+        d = len(x)
+        for k in range(d - 1, 1, -1):
+            b.del_and(tree[k - 2], x[k], tree[k - 1])
+        b.del_and(x[0], x[1], tree[0])
+        b.free(tree)
+        b.x(x)
+
+    # -- Berlekamp-Massey step ---------------------------------------------------------
+    def xor_flag(self, f, d, L, r: int):
+        """f ^= (d != 0) and (2L <= r)."""
+
+        b, p = self.b, self.p
+        z, tree = self.zero_test_compute(d)
+        b.x(z)
+        if r == 0:
+            b.cx(z, f)
+        else:
+            b.flip_if_less_than(L, r // 2 + 1, target=f, control=z)
+        b.x(z)
+        self.zero_test_delete(d, tree)
+
+    def bm_core(self, r, lam, bt, slot, bq, f, Lreg, forward: bool):
+        """Steps 3-5 of forward step r (and, being an involution per step, of its reverse).
+
+        Forward order: swap, update, L; reverse order: L, update, swap.
+        """
+
+        p, b = self.p, self.b
+        t = p.t
+        top = min(r + 1, t)
+
+        def swap():
+            for i in range(top + 1):
+                b.cswap(f, lam[i], bt[i])
+            b.cswap(f, bq, slot)
+
+        def update():
+            binv, tok = self.inv.init(bq)
+            c = self.alloc(p.degree)
+            b.init_gf2_mul(slot, binv, target=c, field=self.field)
+            for i in range(top + 1):
+                b.ixor_gf2_mul(c, bt[i], target=lam[i], field=self.field)
+            b.del_gf2_mul(slot, binv, target=c, field=self.field)
+            b.free(c)
+            self.inv.delete(bq, tok)
+
+        def update_L():
+            b.cx(f, Lreg)
+            b.iadd((r + 2) % (1 << p.lbits), target=Lreg, control=f)
+
+        for fn in ((swap, update, update_L) if forward else (update_L, update, swap)):
+            fn()
+
+    def build(self) -> km.Circuit:
+        p, b = self.p, self.b
+        t, n, d = p.t, p.n, p.degree
+        W = t + 1
+        S = self.S
+        with b.mark("alloc"):
+            lam = [self.alloc(d) for _ in range(W)]
+            bt = [self.alloc(d) for _ in range(W)]
+            bq = self.alloc(d)
+            Lreg = self.alloc(p.lbits)
+            slots = [self.alloc(d) for _ in range(n)]
+            flags = [self.alloc(1)[0] for _ in range(n)]
+            b.x(lam[0][0])
+            b.x(bt[1 % W][0])
+            b.x(bq[0])
+        if self.stage("alloc"):
+            return b.finish_circuit()
+
+        # ---- A: forward BM -------------------------------------------------------
+        for r in range(n):
+            with b.mark(f"bm_fwd_{r}"):
+                self.mul_acc([(lam[i], S[r - i]) for i in range(min(r, t) + 1)], slots[r])
+                self.xor_flag(flags[r], slots[r], Lreg, r)
+                self.bm_core(r, lam, bt, slots[r], bq, flags[r], Lreg, True)
+                bt = [bt[(k - 1) % W] for k in range(W)]
+        if self.stage("bm_forward"):
+            return b.finish_circuit()
+
+        # ---- B: Omega -----------------------------------------------------------
+        with b.mark("omega"):
+            om = [self.alloc(d) for _ in range(t)]
+            for k in range(t):
+                self.mul_acc([(lam[i], S[k - i]) for i in range(k + 1)], om[k])
+        if self.stage("omega"):
+            return b.finish_circuit()
+
+        # ---- C: Chien ---------------------------------------------------------------
+        for j in range(p.m):
+            with b.mark("chien"):
+                self.chien_position(j, lam, om)
+        if self.stage("chien"):
+            return b.finish_circuit()
+
+        # ---- D: uncompute Omega ---------------------------------------------------------
+        with b.mark("omega_del"):
+            for k in reversed(range(t)):
+                self.mbu_sum(om[k], [(lam[i], S[k - i]) for i in range(k + 1)])
+            for reg in om:
+                b.free(reg)
+        if self.stage("omega_del"):
+            return b.finish_circuit()
+
+        # ---- E: reverse BM ---------------------------------------------------------
+        for r in reversed(range(n)):
+            with b.mark(f"bm_rev_{r}"):
+                bt = [bt[(k + 1) % W] for k in range(W)]
+                self.bm_core(r, lam, bt, slots[r], bq, flags[r], Lreg, False)
+                self.xor_flag(flags[r], slots[r], Lreg, r)
+                self.mbu_sum(slots[r], [(lam[i], S[r - i]) for i in range(min(r, t) + 1)])
+        if self.stage("bm_reverse"):
+            return b.finish_circuit()
+        with b.mark("final"):
+            b.x(lam[0][0])
+            b.x(bt[1 % W][0])
+            b.x(bq[0])
+        if self.stage("final"):
+            return b.finish_circuit()
+        return b.finish_circuit()
+
+    # -- Chien position --------------------------------------------------------------------
+    def chien_position(self, j: int, lam, om):
+        """One position; Lam_i / Omega_k hold Lam_i x^i / Omega_k x^(k+1) with x = alpha^-j."""
+
+        p, b = self.p, self.b
+        t, d = p.t, p.degree
+        W = t + 1
+        # in-place sums: lam[1] <- u (odd terms), lam[0] <- v = even terms + u, om[0] <- w
+        for i in range(3, W, 2):
+            b.cx(lam[i], lam[1])
+        for i in range(2, W, 2):
+            b.cx(lam[i], lam[0])
+        b.cx(lam[1], lam[0])
+        for k in range(1, t):
+            b.cx(om[k], om[0])
+        v, u, w = lam[0], lam[1], om[0]
+
+        flag, tree = self.zero_test_compute(v)
+        mu = self.alloc(d)
+        for k in range(d):
+            b.init_and(flag, u[k], mu[k])
+        y, tok = self.inv.init(mu)
+        b.gf2_phase_by_product(w, y, mask=self.E[j], field=self.field)
+        self.inv.delete(mu, tok)
+        for k in reversed(range(d)):
+            b.del_and(flag, u[k], mu[k])
+        b.free(mu)
+        self.zero_test_delete(v, tree)
+
+        for k in range(1, t):
+            b.cx(om[k], om[0])
+        b.cx(lam[1], lam[0])
+        for i in range(2, W, 2):
+            b.cx(lam[i], lam[0])
+        for i in range(3, W, 2):
+            b.cx(lam[i], lam[1])
+        order = p.order
+        for i in range(1, W):
+            self.const_mul(self.field.pow(2, order - i % order), lam[i])
+        for k in range(t):
+            self.const_mul(self.field.pow(2, order - (k + 1) % order), om[k])
+
+
+def build_dqi_circuit(params: DqiParams | None = None, hook: Callable | None = None,
+                      stop_after: str | None = None) -> km.Circuit:
+    """Build the circuit; ``stop_after`` (a stage name) returns a partial circuit for accounting."""
+
+    return _Builder(params or DqiParams(), hook, stop_after).build()
+
+
+def canonical_fingerprint(circuit: km.Circuit) -> str:
+    return hashlib.sha256(str(circuit).encode()).hexdigest()
