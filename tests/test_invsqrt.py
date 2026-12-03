@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -35,11 +36,12 @@ def _generate_module():
     return module
 
 
-def _fake_data(root: Path, status: str, log: Path) -> Path:
+def _fake_data(root: Path, status: str, log: Path, stub_kickmix: bool = True) -> Path:
     script = root / OFFICIAL_SCRIPTS["invsqrt"]
     script.parent.mkdir(parents=True)
     body = (
-        "import json, sys\n"
+        "import json, os, sys\n"
+        f"open({str(log) + '.pp'!r}, 'a').write( os.environ.get('PYTHONPATH', '') + '\\n')\n"
         f"open({str(log)!r}, 'a').write(' '.join(sys.argv[2:]) + '\\n')\n"
         f"status = {status!r}\n"
         "print(json.dumps({'status': status, 'score': 123456.0, 'num_qubits': 1}))\n"
@@ -47,6 +49,10 @@ def _fake_data(root: Path, status: str, log: Path) -> Path:
     )
     script.write_text(body, encoding="utf-8")
     (root / FIXTURE_MARKER).write_text("fixture\n", encoding="utf-8")
+    if stub_kickmix:
+        kx = root / "kickmix"
+        kx.mkdir()
+        (kx / "kickmix.py").write_text("VERSION = 'stub'\n", encoding="utf-8")
     return root
 
 
@@ -178,6 +184,61 @@ class GeneratorTests(unittest.TestCase):
             circuit = km.Circuit.from_file(str(dev), format="kmb")
             self.assertEqual(list(circuit.register_data), ["x"])
             self.assertEqual([p.name for p in (tmp / "out").iterdir() if p.suffix == ".part"], [])
+
+    def test_official_kickmix_is_first_on_pythonpath_and_probed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / "calls.log"
+            data = _fake_data(tmp / "data", "PASS", log)
+            target = tmp / "out" / "invsqrt.kmb"
+            code, _ = self._run(["--data-dir", str(data), "--out", str(target),
+                                 "--shots-per-x", "1", "--salts", ","])
+            self.assertEqual(code, 0)
+            first = Path(str(log) + ".pp").read_text().splitlines()[0].split(os.pathsep)[0]
+            self.assertEqual(first, str(data / "kickmix"))
+            report = json.loads((tmp / "out" / "invsqrt.dev.report.json").read_text())
+            self.assertEqual(report["kickmix_source"], "official")
+            self.assertTrue(report["kickmix_file"].startswith(str(data.resolve() / "kickmix"))
+                            or report["kickmix_file"].startswith(str(data / "kickmix")))
+            self.assertFalse(report["official_full"])
+            self.assertEqual(len(report["verifier_sha256"]), 64)
+            self.assertTrue(report["python_version"])
+
+    def test_probe_failure_refuses_and_writes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            (data / "kickmix" / "kickmix.py").write_text("raise ImportError('wrong arch')\n")
+            target = tmp / "out" / "invsqrt.kmb"
+            code, text = self._run(["--data-dir", str(data), "--out", str(target)])
+            self.assertEqual(code, 2)
+            self.assertIn("refused", text)
+            self.assertIn("AMD box", text)
+            self.assertFalse((tmp / "out").exists())
+            self.assertFalse((tmp / "calls.log").exists())
+
+    def test_missing_official_so_refuses(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log", stub_kickmix=False)
+            code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "i.kmb")])
+            self.assertEqual(code, 2)
+            self.assertFalse((tmp / "o").exists())
+
+    def test_installed_kickmix_is_dev_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log", stub_kickmix=False)
+            target = tmp / "out" / "invsqrt.kmb"
+            code, _ = self._run(["--data-dir", str(data), "--out", str(target),
+                                 "--kickmix", "installed", "--salts", ""])
+            self.assertEqual(code, 0)
+            self.assertFalse(target.exists())
+            report = json.loads((tmp / "out" / "invsqrt.dev.report.json").read_text())
+            self.assertEqual(report["kickmix_source"], "installed")
+            self.assertFalse(report["official_full"])
+            self.assertNotEqual(Path(str(tmp / "calls.log.pp")).read_text().split(os.pathsep)[0],
+                                str(data / "kickmix"))
 
 
 if __name__ == "__main__":

@@ -33,7 +33,20 @@ the verifier; do not re-implement them here.
 ```
 python tasks/invsqrt/generate.py [--data-dir DIR] [--out submissions/invsqrt.kmb]
                                  [--salts ",noetl-s1,noetl-s2"] [--shots-per-x N --max-x M --batch-size B]
+                                 [--kickmix official|installed]
 ```
+
+Usage:
+
+- **Mac dev run** (the official `kickmix.so` is a Linux x86-64 CPython 3.13 build and does
+  not load on macOS): `python tasks/invsqrt/generate.py --kickmix installed --shots-per-x 1 --batch-size 4`.
+  Uses the interpreter's pip kickmix, is recorded `official_full: false` and only writes
+  `*.dev.kmb`.
+- **Official run**: on the AMD box with Python 3.13, `python tasks/invsqrt/generate.py`
+  (`--kickmix official` is the default). It prepends `<data>/kickmix` to the verifier's
+  `PYTHONPATH`, first probes that `import kickmix` resolves under `<data>/kickmix`, and
+  refuses (exit 2, nothing written) otherwise. The report records `kickmix_source`,
+  `kickmix_file`, `python_version` and the verifier script's sha256.
 
 It builds the circuit into a temporary file, runs the **official** verifier for every
 salt (default: the empty salt, `noetl-s1`, `noetl-s2`) and writes `--out` plus

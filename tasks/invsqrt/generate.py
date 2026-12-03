@@ -2,13 +2,16 @@
 """Generate the invsqrt circuit and write it only if the official verifier passes.
 
     python tasks/invsqrt/generate.py                       # full official runs, 3 salts
-    python tasks/invsqrt/generate.py --shots-per-x 1 --batch-size 4   # reduced (dev) run
+    python tasks/invsqrt/generate.py --kickmix installed --shots-per-x 1 --batch-size 4   # reduced (dev) run
 
 The circuit is built into a temporary file and checked with the OFFICIAL verifier
 (``<data>/verifiers/invsqrt/verify_submission_invsqrt.py``) once per salt.  Nothing is
 written to ``--out`` unless every run prints status PASS.  A reduced run (``--shots-per-x``
 or ``--max-x``) is marked ``"official_full": false`` and may only be written to a
-``*.dev.kmb`` name.  Scores come from the verifier's JSON; nothing is estimated here.
+``*.dev.kmb`` name.
+By default (``--kickmix official``) the verifier runs against ``<data>/kickmix/kickmix.so``
+(probed first; refuses if it cannot be imported from there); ``--kickmix installed`` uses the
+interpreter's kickmix and is always a dev run.  Scores come from the verifier's JSON; nothing is estimated here.
 """
 
 from __future__ import annotations
@@ -40,11 +43,43 @@ def _data_dir(arg: str | None) -> Path:
     return Path(env) if env else ROOT / "data"
 
 
-def run_verifier(script: Path, root: Path, circuit: Path, salt: str, extra: list[str],
-                 timeout: int | None) -> dict:
-    """One official run; returns {"ok": bool, "json": dict|None, "stderr": str, ...}."""
+def launch_env(root: Path, script: Path, official: bool) -> tuple[Path, dict[str, str]]:
+    """cwd and env of the verifier; official puts ``<data>/kickmix`` first on PYTHONPATH."""
 
     cwd, env, _ = _launch_environment(root, script)
+    if official:
+        previous = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = str(root / "kickmix") + (os.pathsep + previous if previous else "")
+    return cwd, env
+
+
+def probe_kickmix(cwd: Path, env: dict[str, str], root: Path) -> tuple[str | None, str | None]:
+    """Import kickmix in a subprocess with the verifier's env: (file, None) or (None, error)."""
+
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", "import kickmix; print(kickmix.__file__)"],
+            cwd=str(cwd), env=env, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"probe could not run: {exc}"
+    lines = (proc.stdout or "").strip().splitlines()
+    if proc.returncode != 0 or not lines:
+        return None, f"import kickmix failed: {(proc.stderr or '').strip()[-300:]}"
+    file = lines[-1]
+    try:
+        inside = Path(file).resolve().is_relative_to((root / "kickmix").resolve())
+    except (OSError, ValueError):
+        inside = False
+    if not inside:
+        return file, f"kickmix resolved to {file}, not under {root / 'kickmix'}"
+    return file, None
+
+
+def run_verifier(script: Path, root: Path, circuit: Path, salt: str, extra: list[str],
+                 timeout: int | None, official: bool = False) -> dict:
+    """One official run; returns {"ok": bool, "json": dict|None, "stderr": str, ...}."""
+
+    cwd, env = launch_env(root, script, official)
     command = [sys.executable, str(script), str(circuit), *extra]
     if salt:
         command += ["--salt", salt]
@@ -83,6 +118,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-x", type=int, help="reduced run (marks the output dev)")
     ap.add_argument("--batch-size", type=int)
     ap.add_argument("--max-workers", type=int)
+    ap.add_argument("--kickmix", choices=("official", "installed"), default="official",
+                    help="official: verify with <data>/kickmix/kickmix.so (what Kaggle scores "
+                         "with; Linux x86-64 CPython 3.13); installed: the interpreter's "
+                         "kickmix (dev run, never official_full)")
     ap.add_argument("--timeout", type=int, default=7200, help="seconds per verifier run")
     args = ap.parse_args(argv)
 
@@ -93,12 +132,32 @@ def main(argv: list[str] | None = None) -> int:
               "scripts/fetch_data.sh or pass --data-dir. No circuit was written.")
         return 2
 
+    fixture = (root / FIXTURE_MARKER).is_file()
+    official_kx = args.kickmix == "official"
+    kickmix_file = None
+    if official_kx:
+        so = root / "kickmix" / "kickmix.so"
+        if not so.is_file() and not (fixture and any((root / "kickmix").glob("kickmix*"))):
+            print(f"invsqrt: refused. {so} is absent. The official kickmix.so is a Linux "
+                  "x86-64 CPython 3.13 build; run on the AMD box or pass --kickmix installed "
+                  "for a dev run. No circuit was written.")
+            return 2
+        cwd, env = launch_env(root, script, True)
+        kickmix_file, err = probe_kickmix(cwd, env, root)
+        if err:
+            print(f"invsqrt: refused. {err}. The official kickmix.so is a Linux x86-64 "
+                  "CPython 3.13 build; run on the AMD box or pass --kickmix installed for a "
+                  "dev run. No circuit was written.")
+            return 2
+    else:
+        _, env = launch_env(root, script, False)
+        kickmix_file, _ = probe_kickmix(root, env, root)
+
     from vqcc.invsqrt_circuit import InvSqrtParams, build_invsqrt_circuit, make_design
 
     params = InvSqrtParams()
     reduced = args.shots_per_x is not None or args.max_x is not None
-    fixture = (root / FIXTURE_MARKER).is_file()
-    official_full = not reduced and not fixture
+    official_full = not reduced and not fixture and official_kx
     out = Path(args.out)
     if not official_full and not out.name.endswith(".dev.kmb"):
         out = out.with_name(out.stem + ".dev.kmb")
@@ -117,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:
         circuit.to_file(str(candidate), format="kmb")
         for salt in args.salts.split(","):
             print(f"invsqrt: verifying with salt {salt!r} ...", flush=True)
-            run = run_verifier(script, root, candidate, salt, extra, args.timeout)
+            run = run_verifier(script, root, candidate, salt, extra, args.timeout, official_kx)
             runs.append(run)
             if not run["ok"]:
                 print(f"invsqrt: FAIL ({run['reason']}). No circuit was written.")
@@ -132,6 +191,10 @@ def main(argv: list[str] | None = None) -> int:
         "official_full": official_full,
         "reduced_run": reduced,
         "fixture_verifier": fixture,
+        "kickmix_source": args.kickmix,
+        "kickmix_file": kickmix_file,
+        "python_version": sys.version.split()[0],
+        "verifier_sha256": hashlib.sha256(script.read_bytes()).hexdigest(),
         "verifier_args": extra,
         "salts": [r["salt"] for r in runs],
         "params": {"k": params.k, "degree": params.degree, "f": list(params.f),
@@ -143,8 +206,8 @@ def main(argv: list[str] | None = None) -> int:
         "reference_score": REFERENCE_SCORE,
         "improvement_vs_reference": REFERENCE_SCORE / worst if worst > 0 else None,
         "score_note": ("official full-range run" if official_full else
-                       "reduced run: the score is NOT comparable to the official one "
-                       "(fewer x give a larger tolerance margin)"),
+                       "not official: reduced and/or non-official kickmix; the score is NOT "
+                       "comparable to the official one (fewer x give a larger margin)"),
         "runs": [r["json"] for r in runs],
     }
     tmp_out = out.with_name(out.name + ".part")
