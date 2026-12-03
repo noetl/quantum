@@ -17,7 +17,7 @@ no separate product-output registers are needed.  The final GF(8) inverse is
 the three-AND quadratic map ``x -> x^6``.
 
 All nonlinear work is emitted with :meth:`kickmix.CircuitBuilder.init_and`.
-The handle retains its 75 AND targets and a 12-qubit linear copy of the input;
+The handle retains its 75 AND targets and (unless ``in_place``) a 12-qubit linear copy of the input;
 ``del_gf_inverse`` reverses the Clifford network and clears every AND with
 ``del_and``.  Thus deletion contains only X-basis ``HMR`` measurements and
 their Clifford/classically-controlled phase corrections--never a Z-basis
@@ -331,7 +331,7 @@ def init_gf_inverse(
     by :func:`del_gf_inverse`.  The caller must not read or write ``x`` in between.  This
     saves 12 qubits and no Toffoli.  Otherwise ``x`` is left unchanged throughout.
 
-    Zero maps to zero.  The returned handle owns all 87 extra qubits and must
+    Zero maps to zero.  The returned handle owns all 87 extra qubits (75 when ``in_place``) and must
     eventually be passed to :func:`del_gf_inverse` with the same builder and
     input register.
     """
