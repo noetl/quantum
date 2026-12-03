@@ -45,8 +45,8 @@ class InvSqrtParams:
 
     k: int = 9                              # address bits (intervals: 3 * 2**(k-2))
     degree: int = 2                         # polynomial degree d
-    f: tuple[int, ...] = (28, 31, 31)       # fractional bits of r_0 .. r_d
-    drop: tuple[int, ...] = (0, 3)          # lowest row index kept, per level j = 0..d-1
+    f: tuple[int, ...] = (28, 29, 26)       # fractional bits of r_0 .. r_d
+    drop: tuple[int, ...] = (0, 4)          # lowest row index kept, per level j = 0..d-1
     phase_bits: int = 36                    # F: resolution of the applied phase, 2**-F turns
     offsets: int = 4                        # search +-offsets around the b_0 trim estimate
 
@@ -92,8 +92,13 @@ def normalise(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return s, cur
 
 
-def evaluate_levels(params: InvSqrtParams, tables: list[np.ndarray], x: np.ndarray):
-    """Run the fixed-point pipeline; returns (s, X, [R_0..R_d]) as int64 arrays."""
+def evaluate_levels(params: InvSqrtParams, tables: list[np.ndarray], x: np.ndarray,
+                    collect: dict | None = None):
+    """Run the fixed-point pipeline; returns (s, X, [R_0..R_d]) as int64 arrays.
+
+    ``collect``, if given, receives the largest value of every add-row (key (j, i)) and the
+    largest sum of the rows of every level (key j), which size the circuit's registers.
+    """
 
     k, d, w, f = params.k, params.degree, params.w, params.f
     s, X = normalise(x)
@@ -102,12 +107,17 @@ def evaluate_levels(params: InvSqrtParams, tables: list[np.ndarray], x: np.ndarr
     R = [None] * (d + 1)
     R[d] = tables[d][A].copy()
     for j in range(d - 1, -1, -1):
-        r = tables[j][A].copy()
+        total = np.zeros_like(A)
         for i in range(params.drop[j], w):
             sh = w + f[j + 1] - f[j] - i
             add = (R[j + 1] >> min(sh, 62)) if sh >= 0 else (R[j + 1] << -sh)
-            r += ((V >> i) & 1) * add
-        R[j] = r
+            add = ((V >> i) & 1) * add
+            total += add
+            if collect is not None:
+                collect[(j, i)] = int(add.max())
+        R[j] = tables[j][A] + total
+        if collect is not None:
+            collect[j] = int(total.max())
     return s, X, R
 
 
@@ -129,6 +139,8 @@ class Design:
     params: InvSqrtParams
     tables: list            # d+1 int64 arrays of length 2**k
     widths: list            # register width of r_0..r_d
+    win: list               # bits of the row sum of level j (window = win + 1 carry bit)
+    row_bits: dict          # (j, i) -> bit length of the largest add-row
     worst_ratio: float
     min_margin_turns: float
     stats: dict
@@ -194,13 +206,16 @@ def make_design(params: InvSqrtParams) -> Design:
             best_ratio = np.where(better, per, best_ratio)
             best_off[keys[better]] = centre[keys[better]] + delta
     tables[0] = np.maximum(tables[0] + best_off, 0)
-    s, X, R = evaluate_levels(params, tables, x)
-    theta = theta_of(params, s, R[0] << 0)
+    collect: dict = {}
+    s, X, R = evaluate_levels(params, tables, x, collect)
+    theta = theta_of(params, s, R[0])
     err, tol = error_ratio(params, x, theta)
     ratio = np.abs(err) / tol
     widths = [int(R[j].max()).bit_length() for j in range(d + 1)]
     stats = {"worst_x": int(x[np.argmax(ratio)]), "mean_ratio": float(ratio.mean())}
-    return Design(params, tables, widths, float(ratio.max()),
+    win = [int(collect[j]).bit_length() for j in range(d)]
+    row_bits = {key: int(v).bit_length() for key, v in collect.items() if isinstance(key, tuple)}
+    return Design(params, tables, widths, win, row_bits, float(ratio.max()),
                   float(np.min(tol - np.abs(err))), stats)
 
 
@@ -228,14 +243,26 @@ def predicted_cost(design: Design, toffoli: float, qubits: int) -> dict:
 # Circuit.
 
 
-def _stage_slices(w0: int):
-    """(shift, slice width) of the denormaliser stages 8, 4, 2, 1 (s <= 10)."""
+def _shift_left(b, reg, sh: int, control, length: int):
+    """Controlled ``reg[:length] <<= sh`` for data whose top ``sh`` qubits (of the slice that
+    the caller guarantees, ``length + sh`` qubits) are zero: a chain of controlled swaps."""
+
+    for p in range(length - 1, -1, -1):
+        b.cswap(control, reg[p], reg[p + sh])
+
+
+def _shift_right(b, reg, sh: int, control, length: int):
+    for p in range(length):
+        b.cswap(control, reg[p], reg[p + sh])
+
+
+def _denorm_chain_lengths(w0: int) -> list[tuple[int, int]]:
+    """(shift, chain length) of the denormaliser stages 8, 4, 2, 1 for s in 0..10."""
 
     out = []
-    cum = 0
     for sh in (8, 4, 2, 1):
-        cum = min(10, cum + sh)
-        out.append((sh, w0 + cum))
+        before = max(s & ~(2 * sh - 1) for s in range(11) if s & sh)
+        out.append((sh, w0 + before))
     return out
 
 
@@ -247,21 +274,17 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
     params = params or InvSqrtParams()
     design = make_design(params)
     k, d, w, f = params.k, params.degree, params.w, params.f
-    widths = design.widths
-    F = params.F
+    widths, win = design.widths, design.win
 
     b = km.CircuitBuilder()
     x = b.create_quantum_register(WIDTH, name="x")
     flags = b.alloc_qubits(len(PAIR_STAGES))
-    b.reset(flags) if hasattr(b, "reset") else None
 
     def normalise_stage(j: int, inverse: bool):
         sh = PAIR_STAGES[j]
         top = x[WIDTH - sh:]
         if inverse:
-            b.right_rotate(x, sh, control=flags[j])
-        else:
-            pass
+            _shift_right(b, x, sh, flags[j], WIDTH - sh)
         b.x(top)
         if len(top) == 1:
             b.cx(top[0], flags[j])
@@ -269,97 +292,143 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
             b.multi_controlled_x(top, flags[j])
         b.x(top)
         if not inverse:
-            b.left_rotate(x, sh, control=flags[j])
+            _shift_left(b, x, sh, flags[j], WIDTH - sh)
 
-    # --- forward
     for j in range(len(PAIR_STAGES)):
         normalise_stage(j, False)
-
-    if _stop == 'norm':
+    if _stop == "norm":
         return b.finish_circuit()
+
     addr = x[w:]
     low = x[:w]
     b.x(low)  # V = complement of the low bits
 
-    regs = [b.alloc_qubits(widths[j]) for j in range(d + 1)]
-    offs = []
-    pos = 0
+    # Level registers.  A level whose rows sum to < 2**win is added into a window of
+    # win + 1 qubits (the top one starts at 0 and catches the carry); the bits above the
+    # window form H and receive that carry once, with a controlled increment.
+    lr, tg, carry = [], [], []
     for j in range(d + 1):
-        offs.append(pos)
-        pos += widths[j]
-    table_words = [
-        sum(int(design.tables[j][a]) << offs[j] for j in range(d + 1))
-        for a in range(1 << k)
-    ]
-    target = km.array([q for j in range(d + 1) for q in regs[j]])
-    b.init_lookup(table=table_words, address=addr, target=target)
+        n = widths[j]
+        if j < d and win[j] + 1 < n:
+            c = win[j]
+            low_q = b.alloc_qubits(c)
+            cy = b.alloc_qubits(1)
+            high_q = b.alloc_qubits(n - c)
+            lr.append(list(low_q) + list(high_q))
+            tg.append(list(low_q) + list(cy))
+            carry.append((cy[0], list(high_q)))
+        else:
+            q = b.alloc_qubits(n)
+            lr.append(list(q))
+            tg.append(list(q))
+            carry.append(None)
 
-    if _stop == 'lookup':
+    table_words = [0] * (1 << k)
+    for a in range(1 << k):
+        word = 0
+        pos = 0
+        for j in range(d + 1):
+            word |= int(design.tables[j][a]) << pos
+            pos += widths[j]
+        table_words[a] = word
+    target = km.array([q for j in range(d + 1) for q in lr[j]])
+    nbits = len(target)
+    # Own QROM over the 3/4 of the address space that occurs (A >= 2**(k-2)).  Its inverse
+    # is the library's del_lookup, which uses measurement-based uncomputation.
+    with b.unary_iteration(addr, range(1 << (k - 2), 1 << k)) as it:
+        for value, match in it:
+            word = table_words[value]
+            for bit in range(nbits):
+                if (word >> bit) & 1:
+                    b.cx(match, target[bit])
+    if _stop == "lookup":
         return b.finish_circuit()
+
     tmp_len = 0
-    plan = []  # (level, row, src_slice, dst_offset)
+    plan = []  # (level, row index, source low bit, target offset, AND length)
     for j in range(d - 1, -1, -1):
         for i in range(params.drop[j], w):
             sh = w + f[j + 1] - f[j] - i
-            m = widths[j + 1]
-            if sh >= m:
+            length = design.row_bits.get((j, i), 0)
+            if length == 0:
                 continue
-            if sh >= 0:
-                lo, off = sh, 0
-            else:
-                lo, off = 0, -sh
-            length = m - lo
+            lo, off = (sh, 0) if sh >= 0 else (0, -sh)
+            length = min(length, len(lr[j + 1]) - lo)
             plan.append((j, i, lo, off, length))
-            tmp_len = max(tmp_len, length)
+            tmp_len = max(tmp_len, len(tg[j]) - off)
     tmp = b.alloc_qubits(tmp_len) if tmp_len else None
 
     def row(item, inverse):
         j, i, lo, off, length = item
-        src = regs[j + 1][lo:lo + length]
+        src = lr[j + 1][lo:lo + length]
         t = tmp[:length]
-        b.init_and(x[i], src, t)
+        b.init_and(x[i], km.array(src), t)
+        # The adder is cheaper when the (always zero) upper part of the offset is explicit.
+        full = tmp[:len(tg[j]) - off]
+        target_j = km.array(tg[j][off:])
         if inverse:
-            b.isub(t, target=regs[j][off:])
+            b.isub(full, target=target_j)
         else:
-            b.iadd(t, target=regs[j][off:])
-        b.del_and(x[i], src, t)
+            b.iadd(full, target=target_j)
+        b.del_and(x[i], km.array(src), t)
 
+    def settle(j, inverse):
+        if carry[j] is None:
+            return
+        cy, high_q = carry[j]
+        if inverse:
+            b.isub(1, target=km.array(high_q), control=cy)
+        else:
+            b.iadd(1, target=km.array(high_q), control=cy)
+
+    last = None
     for item in plan:
+        if last is not None and item[0] != last:
+            settle(last, False)
         row(item, False)
+        last = item[0]
+    if last is not None:
+        settle(last, False)
     if tmp is not None:
         b.free(tmp)
-
-    if _stop == 'rows':
+    if _stop == "rows":
         return b.finish_circuit()
-    # --- denormalise: Theta = y << s ; register Theta has w0 + 10 qubits
+
+    # --- denormalise: Theta = y << s ; the register has w0 + 10 qubits
     w0 = widths[0]
-    extra = b.alloc_qubits(10)
-    theta_reg = km.array(list(regs[0]) + list(extra))
-    # s bit for shift 8 is flags[0] (16-bit normaliser stage), 4 -> flags[1], 2 -> flags[2], 1 -> flags[3]
-    slices = _stage_slices(w0)
-    for idx, (sh, width) in enumerate(slices):
-        b.left_rotate(theta_reg[:width], sh, control=flags[idx])
-
-    if _stop == 'denorm':
+    extra = b.alloc_qubits(10)  # y <= 1 and s <= 10: y << s has at most f0 + 11 bits
+    theta_reg = km.array(lr[0] + list(extra))
+    # s bit of weight 8 is flags[0] (the 16-bit normaliser stage), 4 -> flags[1], ...
+    chains = _denorm_chain_lengths(w0)
+    for idx, (sh, length) in enumerate(chains):
+        _shift_left(b, theta_reg, sh, flags[idx], length)
+    if _stop == "denorm":
         return b.finish_circuit()
-    # --- phase
-    top = f[0] + 10  # bit j has weight 2**(j - top) turns; bit `top` is a whole turn
+
+    # --- phase: bit j of Theta has weight 2**(j - top) turns; bit `top` is a whole turn
+    top = f[0] + 10
     for jbit in range(params.guard, top):
         b.z_pow(theta_reg[jbit], Fraction(1, 2 ** (top - jbit - 1)))
 
     # --- undo
-    for idx, (sh, width) in reversed(list(enumerate(slices))):
-        b.right_rotate(theta_reg[:width], sh, control=flags[idx])
+    for idx, (sh, length) in reversed(list(enumerate(chains))):
+        _shift_right(b, theta_reg, sh, flags[idx], length)
     b.free(extra)
 
     tmp = b.alloc_qubits(tmp_len) if tmp_len else None
+    last = None
     for item in reversed(plan):
+        if item[0] != last:
+            settle(item[0], True)  # undo this level's carry increment before its rows
         row(item, True)
+        last = item[0]
     if tmp is not None:
         b.free(tmp)
     b.del_lookup(table=table_words, address=addr, target=target)
     for j in range(d + 1):
-        b.free(regs[j])
+        if carry[j] is not None:
+            b.free(km.array([carry[j][0]]))
+        b.free(km.array(lr[j]))
     b.x(low)
     for j in reversed(range(len(PAIR_STAGES))):
         normalise_stage(j, True)
