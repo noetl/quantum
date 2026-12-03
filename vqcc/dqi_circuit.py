@@ -5,10 +5,11 @@ classical register-level model):
 
 A. forward unnormalised Berlekamp-Massey over S_0..S_{n-1}; every step keeps its
    discrepancy ("slot_r") and its swap flag ("f_r") as garbage;
-B. Omega = Lam * S mod x^t (sum of products, uncomputed later by measurement);
+B. Omega = Lam * S mod x^t, stored IN PLACE in S_0..S_{t-1} (no fresh register; S is restored
+   by an exact reverse in D);
 C. Chien search over all m positions, constant in-place multipliers, a zero test, one
    field inverse, and ``gf2_phase_by_product(w, 1/u, mask=E_j)`` (0 Toffoli);
-D. uncompute Omega;
+D. undo the in-place Omega (S restored);
 E. the exact reverse of A.
 
 Physical validity: no syndrome-dependent qubit is ever measured in the Z basis.  The only
@@ -62,9 +63,12 @@ class _Inverse:
             from vqcc.gf4096_inverse import del_gf_inverse, init_gf_inverse
             self._init, self._del = init_gf_inverse, del_gf_inverse
 
-    def init(self, x):
+    def init(self, x, in_place: bool = True):
+        """``y = 1/x``.  ``in_place`` (default) rewrites ``x`` (idle while the inverse lives);
+        ``in_place=False`` leaves ``x`` readable (12 more qubits)."""
+
         if self.impl == "codex":
-            h = self._init(self.b, x, self.field, in_place=True)  # x is idle while the inverse lives
+            h = self._init(self.b, x, self.field, in_place=in_place)
             return h.y, h
         y, scaffold = self.b.init_gf2_inverse_with_scaffold(x, field=self.field)
         return y, (y, scaffold)
@@ -227,13 +231,12 @@ class _Builder:
         if self.stage("bm_forward"):
             return b.finish_circuit()
 
-        # ---- B: Omega -----------------------------------------------------------
+        # ---- B: Omega in place in S_0..S_{t-1} -------------------------------------------
         with b.mark("omega"):
-            om = [self.alloc(d) for _ in range(t)]
-            for k in range(t):
-                self.mul_acc([(lam[i], S[k - i]) for i in range(k + 1)], om[k])
+            self.omega_inplace(lam, forward=True)
         if self.stage("omega"):
             return b.finish_circuit()
+        om = S[:t]
 
         # ---- C: Chien ---------------------------------------------------------------
         for j in range(p.m):
@@ -242,12 +245,9 @@ class _Builder:
         if self.stage("chien"):
             return b.finish_circuit()
 
-        # ---- D: uncompute Omega ---------------------------------------------------------
+        # ---- D: undo the in-place Omega ---------------------------------------------------------
         with b.mark("omega_del"):
-            for k in reversed(range(t)):
-                self.mbu_sum(om[k], [(lam[i], S[k - i]) for i in range(k + 1)])
-            for reg in om:
-                b.free(reg)
+            self.omega_inplace(lam, forward=False)
         if self.stage("omega_del"):
             return b.finish_circuit()
 
@@ -267,6 +267,37 @@ class _Builder:
         if self.stage("final"):
             return b.finish_circuit()
         return b.finish_circuit()
+
+    # -- in-place Omega ------------------------------------------------------------------
+    def rescale(self, sk, c, cinv, tmp):
+        """``sk := c * sk`` in place (c, cinv readable, c != 0): tmp = c sk; sk ^= cinv tmp (= 0);
+        swap tmp into sk's qubits (the verifier needs the S{i} qubits themselves).  ``tmp`` is a
+        caller-owned 12-qubit register that is |0> before and after; 2 x 63 Toffoli."""
+
+        b = self.b
+        b.init_gf2_mul(c, sk, target=tmp, field=self.field)
+        b.ixor_gf2_mul(cinv, tmp, target=sk, field=self.field)
+        for q in range(self.p.degree):
+            b.swap(sk[q], tmp[q])  # tmp is exactly |0> again; reused for the next k (no R)
+
+    def omega_inplace(self, lam, forward: bool):
+        """Forward: S_k := Omega_k = Lam_0 S_k + sum_{i>=1} Lam_i S_{k-i}, k descending (the lower
+        S are still original).  Reverse: ascending, exact inverse.  g = 1/Lam_0 is held (out of
+        place, so Lam_0 stays readable) during the whole pass; Lam_0 != 0 (classical model)."""
+
+        t, S = self.p.t, self.S
+        g, tok = self.inv.init(lam[0], in_place=False)
+        tmp = self.alloc(self.p.degree)
+        if forward:
+            for k in reversed(range(t)):
+                self.rescale(S[k], lam[0], g, tmp)
+                self.mul_acc([(lam[i], S[k - i]) for i in range(1, k + 1)], S[k])
+        else:
+            for k in range(t):
+                self.mul_acc([(lam[i], S[k - i]) for i in range(1, k + 1)], S[k])
+                self.rescale(S[k], g, lam[0], tmp)
+        self.b.free(tmp)
+        self.inv.delete(lam[0], tok)
 
     # -- Chien position --------------------------------------------------------------------
     def chien_position(self, j: int, lam, om):
