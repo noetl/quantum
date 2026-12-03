@@ -79,15 +79,22 @@ used, never `--seed`.
 
 `tasks/invsqrt/generate.py` builds our own piecewise-minimax design (see
 `tasks/invsqrt/README.md`) and writes it only if the official verifier passes at every
-salt. The coefficient table is frozen in `vqcc/data/invsqrt_coeffs_k9_d2.json`, so every
-machine builds the same circuit (sha256 `908a66d8...3f8980`).
+salt. The coefficient table is frozen in `vqcc/data/invsqrt_coeffs_k9_d2.json`, so the
+coefficients no longer depend on float rounding. The canonical fingerprint (sha256 of the
+kmx text with classical bit ids renumbered by first appearance; `canonical_fingerprint`)
+is identical on every machine: `c72e26f704d526eeb95df8c893ced40702045a3e2bb065ff7db39d06363a1055`. The raw `.kmb` bytes are NOT: the pip kickmix build
+numbers classical bits differently per platform (Mac `908a66d8...3f8980`, Linux
+`7711afb1...80f0e`; only the bit labels in the measurement-based uncomputation differ, e.g.
+`HMR q85 b0` vs `HMR q85 b511`; operations, gate counts and the score are identical). The
+artifact to use is the one `generate.py` writes on the AMD box (Linux `7711afb1`,
+`official_full: true`, PASS on `""`, `noetl-s1`, `noetl-s2`, 200,540,928 shots each).
 
 **Official local runs** (not Kaggle leaderboard scores; nothing was submitted): AMD box
 `kadyapam-MS-A2`, Python 3.13.18, the competition's `kickmix.so`, full default shots
 (200,540,928 per salt). Circuit `908a66d8` (Mac build): PASS on salts `""`, `noetl-s1`,
 `noetl-s2`, `alexey-check-a`, `alexey-check-b`. Linux build `7711afb1` via `generate.py`
-(`official_full: true`): PASS on `""`, `noetl-s1`, `noetl-s2` (the two hashes differed
-only through float64 fit rounding, fixed by freezing the table). Every run: Q 127,
+(`official_full: true`): PASS on `""`, `noetl-s1`, `noetl-s2` (the two builds differed in
+float64 fit rounding, fixed by freezing the table, and then only in classical bit numbering). Every run: Q 127,
 Toffoli 2114, `t_base` 1, 34 rotations, `rotation_eps` 3.2301199649000896e-13,
 `toffoli_equivalent` 2356.8089528367477, score **299314.737010267**, worst error /
 tolerance 0.9013, **6.938x** better than the reference 2076774.233715282. It is original

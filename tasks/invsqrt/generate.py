@@ -177,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
         _, env = launch_env(root, script, False)
         kickmix_file, _ = probe_kickmix(root, env, root)
 
-    from vqcc.invsqrt_circuit import InvSqrtParams, build_invsqrt_circuit, make_design
+    from vqcc.invsqrt_circuit import InvSqrtParams, build_invsqrt_circuit, canonical_fingerprint, make_design
 
     params = InvSqrtParams()
     reduced = args.shots_per_x is not None or args.max_x is not None
@@ -246,6 +246,7 @@ def main(argv: list[str] | None = None) -> int:
                    "drop": list(params.drop), "phase_bits": params.phase_bits},
         "model_worst_error_over_tolerance": design.worst_ratio,
         "sha256": hashlib.sha256(data).hexdigest(),
+        "canonical_fingerprint": canonical_fingerprint(circuit),
         "scores": scores,
         "score": worst,
         "reference_score": REFERENCE_SCORE,

@@ -28,6 +28,8 @@ import functools
 import hashlib
 import json
 import math
+import re
+import tempfile
 from fractions import Fraction
 from pathlib import Path
 
@@ -517,3 +519,31 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
         normalise_stage(j, True)
     b.free(flags)
     return b.finish_circuit()
+
+
+_BIT_TOKEN = re.compile(r"(?<![A-Za-z0-9_])b(\d+)(?![A-Za-z0-9_])")
+
+
+def canonical_kmx_text(kmx: str) -> str:
+    """``kmx`` with classical bit ids ``b<i>`` renumbered ``b0, b1, ...`` in order of first
+    appearance.  Nothing else changes."""
+    ids: dict[str, int] = {}
+
+    def renumber(m: re.Match) -> str:
+        return "b%d" % ids.setdefault(m.group(1), len(ids))
+
+    return _BIT_TOKEN.sub(renumber, kmx)
+
+
+def canonical_fingerprint(circuit) -> str:
+    """Platform-independent build fingerprint: sha256 of the circuit's kmx text with the
+    classical bit ids renumbered in order of first appearance.
+
+    The raw ``.kmb`` bytes depend on how the installed kickmix build numbers classical bits
+    in the measurement-based uncomputation (it differs between the macOS and Linux wheels);
+    the quantum operations do not.  This fingerprint is identical on every machine."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "c.kmx"
+        circuit.to_file(str(path), format="kmx")
+        text = path.read_text(encoding="utf-8")
+    return hashlib.sha256(canonical_kmx_text(text).encode("utf-8")).hexdigest()

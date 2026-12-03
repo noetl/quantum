@@ -124,7 +124,7 @@ The cost model is exactly the verifier's: with the model's minimum tolerance mar
 **Official local runs** (the competition's own `kickmix.so`, Python 3.13.18, AMD box
 `kadyapam-MS-A2`, the verifier's full default shot count, 200,540,928 shots per salt):
 
-- circuit sha256 `908a66d8...3f8980` (the Mac build): `PASS` on salts `""`, `noetl-s1`,
+- circuit sha256 `908a66d8...3f8980` (the Mac build, 5 salts): `PASS` on salts `""`, `noetl-s1`,
   `noetl-s2`, `alexey-check-a`, `alexey-check-b`;
 - circuit sha256 `7711afb1...80f0e` (the Linux build, written by `generate.py`,
   `official_full: true`): `PASS` on `""`, `noetl-s1`, `noetl-s2`.
@@ -135,12 +135,19 @@ Every run reports Q 127, Toffoli 2114, `t_base` 1, 34 rotations, `rotation_eps`
 reference 2076774.233715282. These are local official-verifier runs, **not** Kaggle
 leaderboard scores; nothing was submitted.
 
-The two hashes differed only because the float64 Remez fit rounded a few coefficients
-differently on the two machines. The quantised coefficient table is now frozen in
-`vqcc/data/invsqrt_coeffs_k9_d2.json` (with its parameters and a sha256), so **every machine
-now builds `908a66d8...`**. The model's prediction (`predicted_cost`, from the static gate
-count and the exhaustive model margin) was 299,314.738, i.e. it agrees with the verifier
-to 7 digits.
+The two hashes first differed because the float64 Remez fit rounded a few coefficients
+differently on the two machines; that is fixed by freezing the quantised table in
+`vqcc/data/invsqrt_coeffs_k9_d2.json` (with its parameters and a sha256). They still differ
+today, but only in classical bit numbering: the pip kickmix build allocates the classical bits
+of the measurement-based uncomputation differently per platform (Mac `HMR q85 b0` / `CZ q20
+q86 if b0`, Linux `HMR q85 b511` / `CZ q20 q86 if b511`; 94 differing `.kmx` lines, nothing
+else). Quantum operations, gate counts and the official score are identical. The
+platform-independent identity is `canonical_fingerprint` (kmx text with classical bit ids
+renumbered by first appearance), `c72e26f704d526eeb95df8c893ced40702045a3e2bb065ff7db39d06363a1055` on every machine, recorded in the generator report
+next to `sha256`. The raw `.kmb` sha256 is platform-dependent (Mac `908a66d8...`, Linux
+`7711afb1...`). The artifact to use is the one `generate.py` writes on the AMD box (Linux
+`7711afb1`, `official_full: true`). The model's prediction (`predicted_cost`) was 299,314.738,
+i.e. it agrees with the verifier to 7 digits.
 
 Breakdown of the 2114 Toffolis (static):
 
@@ -166,7 +173,8 @@ kickmix `Simulator` on edge cases and random inputs.
 `vqcc/data/invsqrt_coeffs_k9_d2.json` whenever the parameters match the ones recorded in it
 (the file carries a sha256 of its canonical content and is checked on load). Everything
 after the table is integer or `Fraction` arithmetic (fixed-point rows, register widths,
-`z_pow` exponents), so the circuit bytes do not depend on libm or BLAS. The float64 fitter
+`z_pow` exponents), so the circuit's operations do not depend on libm or BLAS (the raw bytes still depend on the
+kickmix build's classical-bit numbering; compare `canonical_fingerprint` instead). The float64 fitter
 and the `b_0` trim only run when refitting: `make_design(params, refit=True)`,
 `build_invsqrt_circuit(params, refit=True)`, the tuner (any parameters that do not match the
 file), or `python scripts/freeze_invsqrt_coeffs.py`, which rewrites the file and therefore
