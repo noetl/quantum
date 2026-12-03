@@ -1,0 +1,184 @@
+"""Tests for the original invsqrt generator. No competition data is needed."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from fractions import Fraction
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+try:
+    import kickmix as km
+    import numpy as np
+except ImportError:  # pragma: no cover
+    km = None
+
+from vqcc.official_verifier import FIXTURE_MARKER, OFFICIAL_SCRIPTS
+
+GENERATE = ROOT / "tasks" / "invsqrt" / "generate.py"
+
+
+def _generate_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("invsqrt_generate", GENERATE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _fake_data(root: Path, status: str, log: Path) -> Path:
+    script = root / OFFICIAL_SCRIPTS["invsqrt"]
+    script.parent.mkdir(parents=True)
+    body = (
+        "import json, sys\n"
+        f"open({str(log)!r}, 'a').write(' '.join(sys.argv[2:]) + '\\n')\n"
+        f"status = {status!r}\n"
+        "print(json.dumps({'status': status, 'score': 123456.0, 'num_qubits': 1}))\n"
+        "sys.exit(0 if status == 'PASS' else 1)\n"
+    )
+    script.write_text(body, encoding="utf-8")
+    (root / FIXTURE_MARKER).write_text("fixture\n", encoding="utf-8")
+    return root
+
+
+@unittest.skipIf(km is None, "kickmix is not installed")
+class ModelAndCircuitTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        from vqcc import invsqrt_circuit as ic
+
+        cls.ic = ic
+        cls.params = ic.InvSqrtParams()
+        cls.design = ic.make_design(cls.params)
+        cls.circuit = ic.build_invsqrt_circuit(cls.params)
+
+    def test_model_is_within_tolerance_for_every_x(self) -> None:
+        # make_design already ran the bit-exact model over all 3,133,452 inputs.
+        self.assertLess(self.design.worst_ratio, 1.0)
+        self.assertGreater(self.design.min_margin_turns, 0.0)
+        ic = self.ic
+        xs = np.arange(1, ic.MAX_X + 1, 997, dtype=np.int64)  # independent strided re-check
+        s, _, levels = ic.evaluate_levels(self.params, self.design.tables, xs)
+        err, tol = ic.error_ratio(self.params, xs, ic.theta_of(self.params, s, levels[0]))
+        self.assertLess(float(np.max(np.abs(err) / tol)), 1.0)
+
+    def test_register_schema(self) -> None:
+        regs = self.circuit.register_data
+        self.assertEqual(list(regs), ["x"])
+        self.assertEqual(len(regs["x"]), 22)
+        self.assertTrue(all(isinstance(q, km.q) for q in regs["x"]))
+
+    def test_cost_beats_the_reference(self) -> None:
+        stats = self.circuit.operation_statistics()
+        cost = self.ic.predicted_cost(self.design, stats.num_toffoli_like,
+                                      self.circuit.num_qubits)
+        self.assertLess(cost["score"], self.ic.REFERENCE_SCORE)
+
+    def test_circuit_matches_the_model_bit_exactly(self) -> None:
+        ic = self.ic
+        rng = np.random.default_rng(7)
+        edges = [1, 2, 3, 4, 5, ic.MAX_X, ic.MAX_X - 1, 2**20, 2**20 - 1, 2**21, 2**21 + 1]
+        for e in range(1, 11):
+            edges += [4**e - 1, 4**e, 4**e + 1, 2 * 4**e]
+        # interval boundaries: first and last x of several intervals of the top-k split
+        w = self.params.w
+        for a in (1 << (self.params.k - 2), 300, 511):
+            edges += [a << w, (a << w) - 1, ((a + 1) << w) - 1]
+        xs = np.unique(np.r_[[e for e in edges if 1 <= e <= ic.MAX_X],
+                             rng.integers(1, ic.MAX_X + 1, 1500)]).astype(np.int64)
+        batch = 128
+        pad = (-len(xs)) % batch
+        run = np.r_[xs, np.ones(pad, dtype=np.int64)].astype(np.uint64)
+        reg = km.array(list(self.circuit.register_data["x"]))
+        scratch = km.array([km.q(i) for i in range(self.circuit.num_qubits)
+                            if km.q(i) not in set(reg)])
+        sim = km.Simulator(batch_size=batch, seed=3)
+        phases = []
+        for start in range(0, len(run), batch):
+            chunk = run[start:start + batch]
+            sim.clear_for_shot()
+            sim.write_across_shots(reg, (chunk[None, :] >> np.arange(22, dtype=np.uint64)[:, None]) & 1 == 1)
+            sim.do(self.circuit)
+            got = sim.read_across_shots(reg)
+            back = (got.astype(np.uint64) << np.arange(22, dtype=np.uint64)[:, None]).sum(axis=0)
+            self.assertTrue(np.array_equal(back, chunk), "x was not restored")
+            self.assertFalse(sim.read_across_shots(scratch).any(), "scratch is not clean")
+            phases += [sim.read_shot_phase(i) for i in range(batch)]
+        s, _, levels = ic.evaluate_levels(self.params, self.design.tables, xs)
+        theta = ic.theta_of(self.params, s, levels[0])
+        for x, t, phase in zip(xs, theta, phases[:len(xs)]):
+            expect = Fraction(int(t), 2**self.params.F)  # turns
+            self.assertEqual((Fraction(phase) / 2 - expect) % 1, 0, f"x={x}")
+
+
+@unittest.skipIf(km is None, "kickmix is not installed")
+class GeneratorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.module = _generate_module()
+
+    def _run(self, argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.module.main(argv)
+        return code, out.getvalue()
+
+    def test_refuses_without_data(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "invsqrt.kmb"
+            code, text = self._run(["--data-dir", str(Path(tmp) / "nope"), "--out", str(target)])
+            self.assertEqual(code, 2)
+            self.assertIn("blocked", text)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_refuses_when_the_verifier_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "FAIL", tmp / "calls.log")
+            target = tmp / "outdir" / "invsqrt.dev.kmb"
+            code, _ = self._run(["--data-dir", str(data), "--out", str(target),
+                                 "--shots-per-x", "1", "--salts", ",s1"])
+            self.assertEqual(code, 1)
+            self.assertFalse(target.exists())
+            self.assertEqual(list(target.parent.glob("*")), [])
+            # it stopped at the first failing salt
+            self.assertEqual(len((tmp / "calls.log").read_text().splitlines()), 1)
+
+    def test_writes_only_after_every_salt_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / "calls.log"
+            data = _fake_data(tmp / "data", "PASS", log)
+            target = tmp / "out" / "invsqrt.kmb"  # reduced run -> forced to a .dev.kmb name
+            code, _ = self._run(["--data-dir", str(data), "--out", str(target),
+                                 "--max-x", "1024", "--shots-per-x", "2", "--batch-size", "4",
+                                 "--salts", ",s1,s2"])
+            self.assertEqual(code, 0)
+            self.assertFalse(target.exists())
+            dev = tmp / "out" / "invsqrt.dev.kmb"
+            self.assertTrue(dev.is_file())
+            calls = log.read_text().splitlines()
+            self.assertEqual(len(calls), 3)
+            self.assertNotIn("--salt", calls[0])
+            self.assertIn("--salt s1", calls[1])
+            self.assertIn("--salt s2", calls[2])
+            self.assertTrue(all("--max-x 1024" in c for c in calls))
+            report = json.loads((tmp / "out" / "invsqrt.dev.report.json").read_text())
+            self.assertFalse(report["official_full"])
+            self.assertEqual(report["scores"], [123456.0] * 3)
+            self.assertAlmostEqual(report["improvement_vs_reference"], 2076774.233715282 / 123456.0)
+            circuit = km.Circuit.from_file(str(dev), format="kmb")
+            self.assertEqual(list(circuit.register_data), ["x"])
+            self.assertEqual([p.name for p in (tmp / "out").iterdir() if p.suffix == ".part"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

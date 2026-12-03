@@ -1,20 +1,163 @@
 #!/usr/bin/env python3
-"""Stop before writing an invsqrt circuit.
+"""Generate the invsqrt circuit and write it only if the official verifier passes.
 
-Real generation needs kickmix and the competition verifiers in data/.
+    python tasks/invsqrt/generate.py                       # full official runs, 3 salts
+    python tasks/invsqrt/generate.py --shots-per-x 1 --batch-size 4   # reduced (dev) run
+
+The circuit is built into a temporary file and checked with the OFFICIAL verifier
+(``<data>/verifiers/invsqrt/verify_submission_invsqrt.py``) once per salt.  Nothing is
+written to ``--out`` unless every run prints status PASS.  A reduced run (``--shots-per-x``
+or ``--max-x``) is marked ``"official_full": false`` and may only be written to a
+``*.dev.kmb`` name.  Scores come from the verifier's JSON; nothing is estimated here.
 """
 
 from __future__ import annotations
 
+import argparse
+import hashlib
+import json
+import os
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from vqcc.generate import refuse_unimplemented  # noqa: E402
+from vqcc.official_verifier import (  # noqa: E402
+    FIXTURE_MARKER, OFFICIAL_SCRIPTS, _launch_environment, parse_verifier_stdout)
+
+REFERENCE_SCORE = 2076774.233715282
+DEFAULT_SALTS = ",noetl-s1,noetl-s2"  # the empty salt is the verifier's default seeding
+
+
+def _data_dir(arg: str | None) -> Path:
+    if arg:
+        return Path(arg)
+    env = os.environ.get("VQCC_DATA_DIR")
+    return Path(env) if env else ROOT / "data"
+
+
+def run_verifier(script: Path, root: Path, circuit: Path, salt: str, extra: list[str],
+                 timeout: int | None) -> dict:
+    """One official run; returns {"ok": bool, "json": dict|None, "stderr": str, ...}."""
+
+    cwd, env, _ = _launch_environment(root, script)
+    command = [sys.executable, str(script), str(circuit), *extra]
+    if salt:
+        command += ["--salt", salt]
+    try:
+        proc = subprocess.run(command, cwd=str(cwd), env=env, capture_output=True,
+                              text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "salt": salt, "reason": f"verifier exceeded {timeout}s",
+                "json": None}
+    except OSError as exc:
+        return {"ok": False, "salt": salt, "reason": f"could not start verifier: {exc}",
+                "json": None}
+    parsed = parse_verifier_stdout(proc.stdout or "")
+    payload = None
+    try:
+        payload = json.loads(proc.stdout)
+    except (ValueError, TypeError):
+        pass
+    ok = (proc.returncode == 0 and parsed["cost_parse"] == "json_score"
+          and isinstance(payload, dict) and payload.get("status") == "PASS")
+    return {"ok": ok, "salt": salt, "exit_code": proc.returncode, "json": payload,
+            "reason": None if ok else f"verifier exit {proc.returncode}, "
+                                     f"parse {parsed['cost_parse']}: "
+                                     f"{(proc.stdout or proc.stderr or '').strip()[:400]}",
+            "stderr_tail": (proc.stderr or "")[-400:]}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out", default=str(ROOT / "submissions" / "invsqrt.kmb"))
+    ap.add_argument("--data-dir", help="competition data (default: $VQCC_DATA_DIR or ./data)")
+    ap.add_argument("--salts", default=DEFAULT_SALTS,
+                    help="comma-separated verifier salts; an empty item is the default seeding")
+    ap.add_argument("--shots-per-x", type=int, help="reduced run (marks the output dev)")
+    ap.add_argument("--max-x", type=int, help="reduced run (marks the output dev)")
+    ap.add_argument("--batch-size", type=int)
+    ap.add_argument("--max-workers", type=int)
+    ap.add_argument("--timeout", type=int, default=7200, help="seconds per verifier run")
+    args = ap.parse_args(argv)
+
+    root = _data_dir(args.data_dir)
+    script = root / OFFICIAL_SCRIPTS["invsqrt"]
+    if not script.is_file():
+        print(f"invsqrt: blocked. {script} is absent. Fetch the competition data with "
+              "scripts/fetch_data.sh or pass --data-dir. No circuit was written.")
+        return 2
+
+    from vqcc.invsqrt_circuit import InvSqrtParams, build_invsqrt_circuit, make_design
+
+    params = InvSqrtParams()
+    reduced = args.shots_per_x is not None or args.max_x is not None
+    fixture = (root / FIXTURE_MARKER).is_file()
+    official_full = not reduced and not fixture
+    out = Path(args.out)
+    if not official_full and not out.name.endswith(".dev.kmb"):
+        out = out.with_name(out.stem + ".dev.kmb")
+    extra: list[str] = []
+    for flag, val in (("--shots-per-x", args.shots_per_x), ("--max-x", args.max_x),
+                      ("--batch-size", args.batch_size), ("--max-workers", args.max_workers)):
+        if val is not None:
+            extra += [flag, str(val)]
+
+    circuit = build_invsqrt_circuit(params)
+    design = make_design(params)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    runs = []
+    with tempfile.TemporaryDirectory(prefix="invsqrt-") as tmp:
+        candidate = Path(tmp) / "invsqrt.kmb"
+        circuit.to_file(str(candidate), format="kmb")
+        for salt in args.salts.split(","):
+            print(f"invsqrt: verifying with salt {salt!r} ...", flush=True)
+            run = run_verifier(script, root, candidate, salt, extra, args.timeout)
+            runs.append(run)
+            if not run["ok"]:
+                print(f"invsqrt: FAIL ({run['reason']}). No circuit was written.")
+                return 1
+            print(f"invsqrt:   PASS score={run['json'].get('score')}", flush=True)
+        data = candidate.read_bytes()
+
+    scores = [float(r["json"]["score"]) for r in runs]
+    worst = max(scores)
+    report = {
+        "task": "invsqrt",
+        "official_full": official_full,
+        "reduced_run": reduced,
+        "fixture_verifier": fixture,
+        "verifier_args": extra,
+        "salts": [r["salt"] for r in runs],
+        "params": {"k": params.k, "degree": params.degree, "f": list(params.f),
+                   "drop": list(params.drop), "phase_bits": params.phase_bits},
+        "model_worst_error_over_tolerance": design.worst_ratio,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "scores": scores,
+        "score": worst,
+        "reference_score": REFERENCE_SCORE,
+        "improvement_vs_reference": REFERENCE_SCORE / worst if worst > 0 else None,
+        "score_note": ("official full-range run" if official_full else
+                       "reduced run: the score is NOT comparable to the official one "
+                       "(fewer x give a larger tolerance margin)"),
+        "runs": [r["json"] for r in runs],
+    }
+    tmp_out = out.with_name(out.name + ".part")
+    tmp_out.write_bytes(data)
+    os.replace(tmp_out, out)
+    report_path = out.with_name(out.stem + ".report.json")
+    tmp_rep = report_path.with_name(report_path.name + ".part")
+    tmp_rep.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp_rep, report_path)
+    print(f"invsqrt: wrote {out} and {report_path} (official_full={official_full}); "
+          f"score {worst:.1f}, {report['improvement_vs_reference']:.2f}x vs reference")
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(refuse_unimplemented("invsqrt", ROOT))
+    raise SystemExit(main())
