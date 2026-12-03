@@ -164,15 +164,15 @@ class FullInstanceSchema(unittest.TestCase):
         for name, reg in regs.items():
             self.assertEqual(len(reg), 12)
             self.assertTrue(all(isinstance(x, km.q if name[0] == "S" else km.b) for x in reg))
-        self.assertEqual(circuit.operation_statistics().num_toffoli_like, 275584)
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like, 275116)
         self.assertNotIn("Z_POW", str(circuit.operation_statistics()))
 
     def test_inplace_omega_cost(self):
         """Stage B: 595 products + 35 rescales (2 x 63) + one non-in-place inverse (75), no fresh Omega."""
         circuit = build_dqi_circuit(DqiParams(), stop_after="omega")
-        self.assertEqual(circuit.operation_statistics().num_toffoli_like - 275584,
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like - 275116,
                          595 * 63 + 35 * 126 + 75)
-        self.assertEqual(circuit.num_qubits, 2631 + 1 + 99)  # alloc 2632 + inverse 87 + tmp 12
+        self.assertEqual(circuit.num_qubits, 2630 + 1 + 99)  # alloc 2631 (no f_69) + inverse 87 + tmp 12
 
 
 if __name__ == "__main__":

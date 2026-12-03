@@ -182,6 +182,8 @@ class _Builder:
         top = min(r + 1, t)
 
         def swap():
+            if f is None:
+                return
             for i in range(top + 1):
                 b.cswap(f, lam[i], bt[i])
             b.cswap(f, bq, slot)
@@ -197,6 +199,8 @@ class _Builder:
             self.inv.delete(bq, tok)
 
         def update_L():
+            if f is None:
+                return
             b.cx(f, Lreg)
             b.iadd((r + 2) % (1 << p.lbits), target=Lreg, control=f)
 
@@ -214,7 +218,8 @@ class _Builder:
             bq = self.alloc(d)
             Lreg = self.alloc(p.lbits)
             slots = [self.alloc(d) for _ in range(n)]
-            flags = [self.alloc(1)[0] for _ in range(n)]
+            # f_{n-1} is provably 0 for <= t errors (see decoder model): no qubit, no swap, no L update
+            flags = [self.alloc(1)[0] for _ in range(n - 1)] + [None]
             b.x(lam[0][0])
             b.x(bt[1 % W][0])
             b.x(bq[0])
@@ -225,7 +230,8 @@ class _Builder:
         for r in range(n):
             with b.mark(f"bm_fwd_{r}"):
                 self.mul_acc([(lam[i], S[r - i]) for i in range(min(r, t) + 1)], slots[r])
-                self.xor_flag(flags[r], slots[r], Lreg, r)
+                if flags[r] is not None:
+                    self.xor_flag(flags[r], slots[r], Lreg, r)
                 self.bm_core(r, lam, bt, slots[r], bq, flags[r], Lreg, True)
                 bt = [bt[(k - 1) % W] for k in range(W)]
         if self.stage("bm_forward"):
@@ -256,7 +262,8 @@ class _Builder:
             with b.mark(f"bm_rev_{r}"):
                 bt = [bt[(k + 1) % W] for k in range(W)]
                 self.bm_core(r, lam, bt, slots[r], bq, flags[r], Lreg, False)
-                self.xor_flag(flags[r], slots[r], Lreg, r)
+                if flags[r] is not None:
+                    self.xor_flag(flags[r], slots[r], Lreg, r)
                 self.mbu_sum(slots[r], [(lam[i], S[r - i]) for i in range(min(r, t) + 1)])
         if self.stage("bm_reverse"):
             return b.finish_circuit()

@@ -108,6 +108,10 @@ def bm_forward(f: Field, S: list[int], trace=None):
             d ^= f.mul(Lam[i], S[r - i])
         slots.append(d)
         fl = int(d != 0 and 2 * L <= r)
+        if r == p.n - 1:
+            # Last step never swaps for <= t errors: a swap needs 2L <= n-1 (so L <= t-1 for
+            # n = 2t, L <= t for n = 2t+1) and gives L' = n - L >= t+1 > t = max final L.
+            assert fl == 0, "last-step swap: more than t errors"
         flags.append(fl)
         sw_top = min(r + 1, t)
         if fl:

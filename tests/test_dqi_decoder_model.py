@@ -120,6 +120,25 @@ class FullInstance(unittest.TestCase):
             out.append((Lam[:], Bsh, disc(Lam, r + 1) if r + 1 < n else 0))
         return out
 
+    def test_last_swap_flag_zero(self):
+        """f_{n-1} == 0 for every <= t error pattern (any weight, targeted and random, several
+        (m, n, degree)), so the circuit drops its qubit, swap and L update.  bm_forward also
+        asserts it."""
+        rng = np.random.default_rng(11)
+        for p in (FULL, Params(m=15, n=6, degree=4), Params(m=31, n=8, degree=5)):
+            f = Field(p)
+            for w in range(p.t + 1):
+                for _ in range(max(2, SHOTS // 36)):
+                    S = syndromes(f, random_error(f, rng, w))
+                    flags = bm_forward(f, S)[5]
+                    self.assertEqual(flags[-1], 0, f"{p} w={w}")
+        # targeted: consecutive positions, and positions at the field's wrap-around
+        f = Field(FULL)
+        for w in (FULL.t - 1, FULL.t):
+            for start in (0, FULL.m - w):
+                e = {start + k: 1 + k for k in range(w)}
+                self.assertEqual(bm_forward(f, syndromes(f, e))[5][-1], 0)
+
     def test_bound_windows(self):
         """deg Lam <= L, L monotone <= nu; the cyclic Bt never wraps when it is used.
 
