@@ -23,11 +23,38 @@ def _sha256_file(path: Path) -> str | None:
         return None
 
 
-def _data_dir(arg: str | None) -> Path:
+#: Repository root (the generators' own ``ROOT``: ``tasks/<name>/generate.py`` -> parents[2]).
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _data_dir(arg: str | None, default_root: Path | None = None) -> Path:
     if arg:
         return Path(arg)
     env = os.environ.get("VQCC_DATA_DIR")
-    return Path(env) if env else ROOT / "data"
+    return Path(env) if env else (default_root or REPO_ROOT) / "data"
+
+
+def builder_kickmix_reason(pinned_so: Path, pinned_sha256: str) -> str | None:
+    """None if the kickmix imported INTO THIS process (the one that builds the circuit) is exactly
+    the pinned ``kickmix.so`` (realpath and sha256); else a ``not_official_reasons`` entry."""
+
+    try:
+        import kickmix as mod  # the very import the builder performs (cached in sys.modules)
+    except ImportError as exc:
+        return f"builder cannot import kickmix: {exc}"
+    file = getattr(mod, "__file__", None)
+    if not file:
+        return "builder kickmix is not imported or has no __file__"
+    try:
+        same = os.path.realpath(file) == os.path.realpath(pinned_so)
+    except OSError:
+        same = False
+    if not same:
+        return f"builder kickmix {file} is not the pinned {pinned_so}"
+    sha = _sha256_file(Path(file))
+    if sha != pinned_sha256:
+        return f"builder kickmix sha256 {sha} != pinned {pinned_sha256}"
+    return None
 
 
 def launch_env(root: Path, script: Path, official: bool) -> tuple[Path, dict[str, str]]:

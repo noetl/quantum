@@ -40,7 +40,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from vqcc.generate_common import (  # noqa: E402
-    _data_dir, _sha256_file, launch_env, probe_kickmix, run_verifier)
+    _data_dir, _sha256_file, builder_kickmix_reason, launch_env, probe_kickmix, run_verifier)
 from vqcc.official_verifier import FIXTURE_MARKER, OFFICIAL_SCRIPTS  # noqa: E402
 
 REFERENCE_SCORE = 24439466758900.453
@@ -73,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout", type=int, default=7200, help="seconds per verifier run")
     args = ap.parse_args(argv)
 
-    root = _data_dir(args.data_dir)
+    root = _data_dir(args.data_dir, ROOT)
     script = root / OFFICIAL_SCRIPTS["dqi"]
     if not script.is_file():
         print(f"dqi: blocked. {script} is absent. Fetch the competition data with "
@@ -129,6 +129,9 @@ def main(argv: list[str] | None = None) -> int:
             exact = False
         if not exact:
             reasons.append(f"imported kickmix {kickmix_file} is not exactly the pinned {so}")
+        why = builder_kickmix_reason(so, OFFICIAL_KICKMIX_SHA256)
+        if why:
+            reasons.append(why)
         if (root / "verifier_launch.json").is_file():
             reasons.append("unpinned verifier_launch.json override present")
     dropped_pythonpath = bool(official_kx and os.environ.get("PYTHONPATH"))
