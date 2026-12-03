@@ -290,7 +290,19 @@ class _Builder:
     def omega_inplace(self, lam, forward: bool):
         """Forward: S_k := Omega_k = Lam_0 S_k + sum_{i>=1} Lam_i S_{k-i}, k descending (the lower
         S are still original).  Reverse: ascending, exact inverse.  g = 1/Lam_0 is held (out of
-        place, so Lam_0 stays readable) during the whole pass; Lam_0 != 0 (classical model)."""
+        place, so Lam_0 stays readable) during the whole pass.
+
+        Invariant Lam_0 != 0 (needed for g and for ``tmp`` to end exactly |0>).  Proof: Lam_0 = 1
+        and Bt_0 = 0 initially (Bt starts as x).  Bt := x*Bt keeps Bt_0 = 0 after every step, and a
+        swap exchanges Lam and Bt only before the update, with the update then adding c*Bt, so
+        (i) with no swap Lam_0 += c*Bt_0 = Lam_0 is unchanged, (ii) with a swap the new Lam is
+        the old Bt (whose constant term is 0) plus (b_old/d)*(old Lam): Lam_0 = (b_old/d)*Lam_0_old
+        != 0, since d != 0 (swap condition) and b_old is 1 or an earlier nonzero discrepancy.
+        (Bt_0 = 0 at every update because Bt := x*Bt closes each step, also after a swap.)
+        With nu = 0 errors there is no swap and Lam_0 = 1.  This holds for the verifier's
+        promised inputs (syndromes of <= t errors; the decoder is only claimed correct there).
+        For an arbitrary non-codeword syndrome the BM analysis above does not apply and Lam_0 = 0
+        could occur, leaving ``tmp`` dirty: outside the official distribution."""
 
         t, S = self.p.t, self.S
         g, tok = self.inv.init(lam[0], in_place=False)

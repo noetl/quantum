@@ -78,8 +78,15 @@ A. **Forward BM, unnormalised, fixed 70-step schedule.**  Registers `Lam[0..35]`
    The classical model checks the decode on 30,000 verifier-distributed shots plus every weight.
 B. `Omega_k := sum_{i<=k} Lam_i S_{k-i}`, `k = 0..34`, stored **in place in the syndrome registers**
    `S_0..S_34` (no fresh 420-qubit register; Chien never reads `S`).  `Lam_0` is *not* 1 (a swap
-   step makes `Lam = Bt_old + (b_old/d) Lam_old`), but it is nonzero (model: 36 weights x many
-   shots, never 0).  `g = 1/Lam_0` is computed out of place (`init_gf_inverse(in_place=False)`, 75
+   step makes `Lam = Bt_old + (b_old/d) Lam_old`), but it is nonzero.  **Invariant `Lam_0 != 0`**: `Lam_0 = 1`, `Bt_0 = 0` at the start, and
+   `Bt := x Bt` closes every step so `Bt_0 = 0` whenever the update runs.  No swap: `Lam_0 += c Bt_0`
+   leaves it unchanged.  Swap (needs `d != 0`): `Lam_new = Bt_old + (b_old/d) Lam_old`, so
+   `Lam_0 = (b_old/d) Lam_0_old != 0` (`b_old` is 1 or an earlier nonzero discrepancy).  `nu = 0`
+   never swaps, `Lam_0 = 1`.  This holds for the verifier's promised inputs (syndromes of <= t = 35
+   errors); for an arbitrary non-codeword syndrome it could fail (`Lam_0 = 0` leaves the rescale
+   scratch dirty) but those are outside the official distribution.  The model also checks it on 36
+   weights x many shots, and `RescaleScratch` checks directly that `tmp` is exactly 0 after every
+   rescale.  `g = 1/Lam_0` is computed out of place (`init_gf_inverse(in_place=False)`, 75
    Toffoli) so `Lam_0` stays readable and is held for the whole pass.  For `k = 34..0`
    (descending, so `S_{k-i}`, `i >= 1`, are still the original syndromes): rescale `S_k := Lam_0 S_k`
    (`tmp = Lam_0 S_k`; `S_k ^= g tmp` zeroes it; SWAP `tmp` into the `S_k` qubits, the verifier

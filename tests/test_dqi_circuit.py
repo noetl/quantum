@@ -16,7 +16,7 @@ except ImportError:  # pragma: no cover
 from vqcc.dqi_decoder_model import Field, Params, random_error, syndromes
 
 if km is not None:
-    from vqcc.dqi_circuit import DqiParams, build_dqi_circuit
+    from vqcc.dqi_circuit import DqiParams, _Builder, build_dqi_circuit
 
 
 def simulate(circuit, p: Params, f: Field, errors, mbuc, batch=None):
@@ -89,6 +89,37 @@ class SmallInstances(unittest.TestCase):
 
 
 @unittest.skipIf(km is None, "kickmix not installed")
+class RescaleScratch(unittest.TestCase):
+    def test_tmp_exactly_zero_before_free(self):
+        """``rescale`` on its own: S0 := c*S0 for every nonzero c and every S0 value, and the
+        scratch register ``tmp`` is exactly 0 afterwards (read before anything frees it)."""
+        dp = DqiParams(m=15, n=4, degree=4, inverse="kickmix")
+        f = Field(Params(m=15, n=4, degree=4))
+        bd = _Builder(dp)
+        tmp = bd.alloc(4)
+        bd.rescale(bd.S[0], bd.S[1], bd.S[2], tmp)
+        circuit = bd.b.finish_circuit()
+        cs = [c for c in range(1, 16) for _ in range(16)]
+        xs = [x for _ in range(1, 16) for x in range(16)]
+        batch = len(cs)
+
+        def bits(vals):
+            v = np.array(vals, dtype=np.int64)
+            return ((v[:, None] >> np.arange(4)) & 1 == 1).T
+
+        regs = circuit.register_data
+        sim = km.Simulator(batch_size=batch, debug_print=False, counting_operations=True, seed=7)
+        sim.use_same_registers_as(circuit)
+        for name, vals in (("S0", xs), ("S1", cs), ("S2", [f.inv(c) for c in cs])):
+            sim.write_across_shots(km.array(list(regs[name])), bits(vals))
+        sim.do(circuit)
+        self.assertFalse(sim.read_across_shots(km.array(list(tmp))).any(), "tmp not zero")
+        out = sim.read_across_shots(km.array(list(regs["S0"])))
+        expect = bits([f.mul(c, x) for c, x in zip(cs, xs)])
+        self.assertTrue((out == expect).all())
+
+
+@unittest.skipIf(km is None, "kickmix not installed")
 class OpStreamProvenance(unittest.TestCase):
     """Scan every operation of a full small circuit.
 
@@ -141,8 +172,8 @@ class OpStreamProvenance(unittest.TestCase):
                 self.assertNotIn(q, syn, f"op {k}: R on a syndrome qubit")
                 if last.get(q) == "SWAP":
                     # in-place Omega: a scratch qubit that just swapped with an S qubit holds
-                    # what that S qubit held, which is exactly |0> after ``S ^= g*tmp``.  Its
-                    # zero-ness is checked by the shot simulations (S restored, ancillas 0).
+                    # what that S qubit held, which is |0> after ``S ^= g*tmp`` (checked directly
+                    # in RescaleScratch; the shot simulations only corroborate it end to end).
                     self.assertIn(swapped_with[q], syn, f"op {k}: R after a non-S SWAP")
                 else:
                     self.assertIn(last.get(q), (None, "HMR", "R"), f"op {k}: R on a dirty qubit")
