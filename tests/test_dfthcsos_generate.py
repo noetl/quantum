@@ -142,6 +142,75 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn("exists", text)
 
+    def _official_data(self, tmp):
+        """Fake data whose files match (fake) pins, with the launch/probe helpers stubbed."""
+
+        data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+        (data / FIXTURE_MARKER).unlink()
+        so = data / "kickmix" / "kickmix.so"
+        so.write_bytes(b"fake-so")
+        pins = {}
+        for rel in self.module.OFFICIAL_VERIFIER_FILES:
+            f = data / "verifiers" / rel
+            if not f.exists():
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(f"# {rel}\n", encoding="utf-8")
+            pins[rel] = hashlib.sha256(f.read_bytes()).hexdigest()
+        m = self.module
+        saved = (m.OFFICIAL_VERIFIER_FILES, m.OFFICIAL_KICKMIX_SHA256, m.launch_env,
+                 m.probe_kickmix, m.builder_kickmix_reason)
+        m.OFFICIAL_VERIFIER_FILES = pins
+        m.OFFICIAL_KICKMIX_SHA256 = hashlib.sha256(b"fake-so").hexdigest()
+        m.launch_env = lambda root, script, official: (root, dict(__import__("os").environ))
+        m.probe_kickmix = lambda cwd, env, root: (str(so), None)
+        m.builder_kickmix_reason = lambda so_path, sha: None
+
+        def restore():
+            (m.OFFICIAL_VERIFIER_FILES, m.OFFICIAL_KICKMIX_SHA256, m.launch_env,
+             m.probe_kickmix, m.builder_kickmix_reason) = saved
+
+        self.addCleanup(restore)
+        return data, pins
+
+    def _official_run(self, tmp, data):
+        out = tmp / "out" / "dfthcsos"
+        code, text = self._run(["--data-dir", str(data), "--out", str(out), "--salts", ""])
+        self.assertEqual(code, 0, text)
+        for path in (out, out.with_name("dfthcsos.dev")):
+            if path.exists():
+                rep = json.loads(path.with_name(path.name + ".report.json").read_text())
+                return path, rep
+        self.fail("no output written")
+
+    def test_official_full_when_every_pin_matches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data, _ = self._official_data(tmp)
+            path, rep = self._official_run(tmp, data)
+            self.assertEqual(path.name, "dfthcsos")
+            self.assertTrue(rep["official_full"])
+            self.assertEqual(rep["not_official_reasons"], [])
+
+    def test_each_pin_mismatch_is_a_dev_run_with_its_reason(self):
+        for rel in self.module.OFFICIAL_VERIFIER_FILES:
+            with self.subTest(verifier_file=rel), tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                data, pins = self._official_data(tmp)
+                self.module.OFFICIAL_VERIFIER_FILES = {**pins, rel: "0" * 64}
+                path, rep = self._official_run(tmp, data)
+                self.assertEqual(path.name, "dfthcsos.dev")
+                self.assertFalse(rep["official_full"])
+                self.assertEqual(len(rep["not_official_reasons"]), 1)
+                self.assertIn(f"verifier file {rel} sha256", rep["not_official_reasons"][0])
+        with self.subTest(kickmix="sha"), tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data, _ = self._official_data(tmp)
+            self.module.OFFICIAL_KICKMIX_SHA256 = "0" * 64
+            path, rep = self._official_run(tmp, data)
+            self.assertEqual(path.name, "dfthcsos.dev")
+            self.assertEqual(len(rep["not_official_reasons"]), 1)
+            self.assertIn("kickmix.so sha256 mismatch", rep["not_official_reasons"][0])
+
     def test_reduced_shots_forwarded_and_dev(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
