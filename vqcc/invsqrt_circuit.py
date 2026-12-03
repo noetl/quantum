@@ -45,9 +45,9 @@ class InvSqrtParams:
 
     k: int = 9                              # address bits (intervals: 3 * 2**(k-2))
     degree: int = 2                         # polynomial degree d
-    f: tuple[int, ...] = (28, 29, 26)       # fractional bits of r_0 .. r_d
+    f: tuple[int, ...] = (28, 28, 26)       # fractional bits of r_0 .. r_d
     drop: tuple[int, ...] = (0, 4)          # lowest row index kept, per level j = 0..d-1
-    phase_bits: int = 36                    # F: resolution of the applied phase, 2**-F turns
+    phase_bits: int = 37                    # F: resolution of the applied phase, 2**-F turns
     offsets: int = 4                        # search +-offsets around the b_0 trim estimate
 
     def __post_init__(self):

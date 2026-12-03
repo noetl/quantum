@@ -73,7 +73,7 @@ def parse_start(text: str) -> InvSqrtParams:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--rounds", type=int, default=3, help="local-search rounds (default 3)")
+    ap.add_argument("--rounds", type=int, default=2, help="local-search rounds (default 2)")
     ap.add_argument("--start", help="k,d,f0..fd,phase_bits (default: shipped defaults)")
     args = ap.parse_args(argv)
     best = parse_start(args.start) if args.start else InvSqrtParams()
@@ -81,17 +81,18 @@ def main(argv=None) -> int:
     best_score, design, cost, note = evaluate(best)
     print(f"start  {best}\n       score={best_score:.0f} {note}", flush=True)
     for rnd in range(args.rounds):
-        improved = False
-        for cand in neighbours(best):
+        round_best = None
+        for cand in neighbours(best):  # steepest descent: look at every neighbour
             score, design_c, cost_c, note_c = evaluate(cand)
-            if score < best_score:
-                best, best_score, design, cost, note = cand, score, design_c, cost_c, note_c
-                improved = True
-                print(f"round {rnd}: {cand.k=} {cand.degree=} f={cand.f} drop={cand.drop} "
-                      f"F={cand.phase_bits} score={score:.0f} worst={design_c.worst_ratio:.3f} "
-                      f"{note_c} ({time.time() - t0:.0f}s)", flush=True)
-        if not improved:
+            if score < best_score and (round_best is None or score < round_best[0]):
+                round_best = (score, cand, design_c, cost_c, note_c)
+        if round_best is None:
+            print(f"round {rnd}: no neighbour improves; local optimum", flush=True)
             break
+        best_score, best, design, cost, note = round_best
+        print(f"round {rnd}: k={best.k} d={best.degree} f={best.f} drop={best.drop} "
+              f"F={best.phase_bits} score={best_score:.0f} worst={design.worst_ratio:.3f} "
+              f"{note} ({time.time() - t0:.0f}s)", flush=True)
     print("\nbest:", best)
     print(f"worst error/tol = {design.worst_ratio:.4f}   {note}")
     print(f"predicted: C={cost['C']:.1f} eps={cost['eps']:.3e} rotations={cost['rotations']} "

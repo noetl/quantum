@@ -75,6 +75,15 @@ used, never `--seed`.
 - **Ranking only. Not original work, not prize-eligible.** Credits:
   `portfolio/CREDITS.md`.
 
+## Original invsqrt generator (branch `feat/invsqrt-original-generator`, not merged)
+
+`tasks/invsqrt/generate.py` builds our own piecewise-minimax design (see
+`tasks/invsqrt/README.md`) and writes it only if the official verifier passes at every
+salt. **local**, Mac, `--shots-per-x 1` over the full range, salts `""`, `noetl-s1`,
+`noetl-s2`: PASS, Q 127, 2114 Toffoli, 34 rotations, score **299,314.7** = **6.94x**
+better than the reference. Not a Kaggle measurement, not a 200M-shot run (the reviewer
+runs that on the AMD box), nothing submitted. It is original work (Track A).
+
 ## Submission status
 
 - **Account `kadyapam` has 8 submissions (2026-10-23 to 2026-10-27), best

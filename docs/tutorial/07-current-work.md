@@ -8,6 +8,15 @@
 > [Decisions Log](https://github.com/noetl/quantum/wiki/Decisions-Log). "What main does now" and "What version 9 measured"
 > describe the version 9 tree and are kept as history.
 
+> **Original invsqrt generator (branch `feat/invsqrt-original-generator`).** Unlike the
+> rewrite pass, this is a new circuit of our own: normalise by bit pairs, one QROM of
+> per-interval minimax coefficients, a truncated fixed-point Horner evaluation by
+> add-rows, then one `z_pow` per bit of the denormalised value. `python
+> tasks/invsqrt/generate.py` builds it and writes it only if the official verifier
+> passes at every salt. On a local reduced run (1 shot per x, full range, three salts)
+> it scored 299,314.7, 6.94x better than the reference. Details, the cost table and the
+> list of untried ideas: [tasks/invsqrt/README.md](../../tasks/invsqrt/README.md).
+
 At the time of version 9, main was `da8490eed953875d6e7bb3a2f306554f41620905`, the merge of
 [PR #20](https://github.com/noetl/quantum/pull/20). That PR is the structural
 pass for [issue #19](https://github.com/noetl/quantum/issues/19), and it
