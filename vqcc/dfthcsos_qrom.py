@@ -46,6 +46,9 @@ import itertools
 from dataclasses import dataclass
 from math import ceil
 
+#: nodes built from at most this many selection literals get their phase fix deferred
+DEFER_MAX_CONTROLS = 6
+
 SELECTION_REGISTER = "selection"
 WORD_REGISTER_PREFIX = "word_"
 
@@ -150,6 +153,21 @@ class _CountEmit:
     def pop(self) -> None:
         self._depth -= 1
 
+    def new_bit(self):
+        return object()
+
+    def bit_zero(self, bit) -> None:
+        pass
+
+    def bit_xor(self, src, dst) -> None:
+        pass
+
+    def z(self, q) -> None:
+        pass
+
+    def neg_if(self, bit) -> None:
+        pass
+
 
 class _KmEmit:
     """Emits into a ``kickmix.CircuitBuilder``."""
@@ -191,6 +209,21 @@ class _KmEmit:
 
     def pop(self) -> None:
         self.b.pop_condition()
+
+    def new_bit(self):
+        return self.b.alloc_bits(1)[0]
+
+    def bit_zero(self, bit) -> None:
+        self.b.bit_store(bit, False)
+
+    def bit_xor(self, src, dst) -> None:
+        self.b.cx(src, dst)  # classical: dst ^= src
+
+    def z(self, q) -> None:
+        self.b.z(q)
+
+    def neg_if(self, bit) -> None:
+        self.b.neg_if(bit)
 
 
 # --------------------------------------------------------------------------------------------
@@ -235,6 +268,7 @@ class _Walker:
         for i in range(1, len(vals)):
             ch.append(ch[-1] + (vals[i] != vals[i - 1]))
         self.ch = ch  # ch[i] = #{1 <= j < i : vals[j] != vals[j-1]} (ch has length L+1)
+        self.deferred: list = []  # (controls, HMR bit) of nodes built from selection bits only
 
     # -- gate helpers ------------------------------------------------------------------
     def _flip(self, lits):
@@ -313,9 +347,56 @@ class _Walker:
             em.free(inter[idx])
         then(_Ctl(final))
         bit = em.hmr(final)
+        em.free(final)
+        if ctl.base is None and 3 <= c <= DEFER_MAX_CONTROLS:
+            # every control is a selection bit: the phase fix is a function of the (unchanged)
+            # selection register, so it is merged with the other nodes' fixes at the very end
+            self.deferred.append((ctrls, bit))
+            return
         self._cond_mcz(bit, ctrls)
         em.free_bit(bit)
-        em.free(final)
+
+    def flush_deferred(self) -> None:
+        """Apply the summed phase ``(-1)^(sum_n m_n AND(ctrls_n))`` of the deferred nodes.
+
+        Expanding negated literals ``(1 + s)``, the sum is a GF(2) polynomial in the selection
+        bits.  Each monomial's coefficient is the XOR (classical, free) of the HMR outcomes that
+        contribute, i.e. a uniformly random bit, so a monomial of degree ``d`` costs ``d - 2``
+        Toffoli-like gates on half of the shots (degree <= 2 is Clifford).
+        """
+
+        em = self.em
+        key = lambda q: getattr(q, "id", q)  # noqa: E731
+        poly: dict[frozenset, list] = {}
+        qubit_of: dict = {}
+        for ctrls, bit in self.deferred:
+            pos = [q for q, p in ctrls if p]
+            neg = [q for q, p in ctrls if not p]
+            for q, _ in ctrls:
+                qubit_of[key(q)] = q
+            for r in range(len(neg) + 1):
+                for sub in itertools.combinations(neg, r):
+                    mono = frozenset(key(q) for q in (*pos, *sub))
+                    poly.setdefault(mono, []).append(bit)
+        for mono in sorted(poly, key=lambda m: (len(m), sorted(map(str, m)))):
+            sources = poly[mono]
+            acc = em.new_bit()
+            em.bit_zero(acc)
+            for src in sources:
+                em.bit_xor(src, acc)
+            qs = [qubit_of[k] for k in sorted(mono, key=str)]
+            if not qs:
+                em.neg_if(acc)
+            elif len(qs) == 1:
+                em.push(acc)
+                em.z(qs[0])
+                em.pop()
+            else:
+                self._cond_mcz(acc, [(q, 1) for q in qs])
+            em.free_bit(acc)
+        for _, bit in self.deferred:
+            em.free_bit(bit)
+        self.deferred = []
 
     # -- data --------------------------------------------------------------------------
     def _fan(self, ctl, value: int) -> None:
@@ -395,7 +476,9 @@ class _Walker:
 
 
 def _walk(em, vals, num_addresses, n, sel, targets, kept) -> None:
-    _Walker(em, vals, num_addresses, n, sel, targets, kept).visit(_Ctl(), 0, 0)
+    walker = _Walker(em, vals, num_addresses, n, sel, targets, kept)
+    walker.visit(_Ctl(), 0, 0)
+    walker.flush_deferred()
 
 
 # --------------------------------------------------------------------------------------------
