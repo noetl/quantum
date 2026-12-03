@@ -32,6 +32,12 @@ error_2 19.37 mHa (limit 20); Lambda 308.5176, E_gap 4.0244, lambda_eff 49.6689;
 2,797,746,585.77 = 1.19939x** the reference 3,355,599,588.3155. Build plus 3 verifies take about
 3.5 minutes.
 
+Measured hashes of the headline run (MS-A2, official, 3 salts, run twice, identical):
+`submission_sha256` 033611ddab7d2cb7eccec20b4f71c45741e51966e83e3779f194688c41249423,
+`words_sha256` 13495fe39d64b957201b969ac38bb27c3cd1495be2a7528ef4feef71bdaa38ea,
+`weights_sha256` 49e8f59e8f3fe58e7dbb8e5e202b51377488fe3655b700e74f22b53d724ebb80.
+Test suite before the follow-up: 248 tests OK (1 skipped).
+
 Margin note: at brot 10 error_2 is 0.63 mHa under the 20 mHa limit. The quantizer is
 deterministic and the number above was verified by the official verifier; it is not a
 tolerance-sensitive result, but any change to the quantizer or its profile must be re-verified.
