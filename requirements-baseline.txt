@@ -13,3 +13,6 @@ kickmix==1.0.0
 # Kaggle images already require PyYAML>=6.0.3. Do not pin 6.0.2.
 PyYAML>=6.0.3
 jsonschema>=4.20
+# SciPy is required by vqcc/dfthcsos_words.py (error-aware quantizer).
+# NumPy arrives transitively via kickmix; SciPy does not.
+scipy>=1.11
