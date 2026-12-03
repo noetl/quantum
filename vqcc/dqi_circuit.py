@@ -64,7 +64,7 @@ class _Inverse:
 
     def init(self, x):
         if self.impl == "codex":
-            h = self._init(self.b, x, self.field)
+            h = self._init(self.b, x, self.field, in_place=True)  # x is idle while the inverse lives
             return h.y, h
         y, scaffold = self.b.init_gf2_inverse_with_scaffold(x, field=self.field)
         return y, (y, scaffold)

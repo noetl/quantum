@@ -21,6 +21,9 @@ except ImportError:  # pragma: no cover - kickmix is available on MS-A2
 
 @unittest.skipIf(km is None, "kickmix is not installed")
 class GF4096InverseTests(unittest.TestCase):
+    IN_PLACE = False
+    EXTRA = "PEAK_EXTRA_QUBITS"
+
     @classmethod
     def setUpClass(cls) -> None:
         from vqcc import gf4096_inverse as gi
@@ -33,7 +36,7 @@ class GF4096InverseTests(unittest.TestCase):
         cls.copy = builder.create_quantum_register(12, "inverse_copy")
         baseline = builder.num_allocated_qubits
 
-        cls.handle = gi.init_gf_inverse(builder, cls.x, cls.field)
+        cls.handle = gi.init_gf_inverse(builder, cls.x, cls.field, in_place=cls.IN_PLACE)
         cls.init_circuit = builder.finish_circuit()
         cls.peak_extra = builder.num_allocated_qubits - baseline
 
@@ -66,8 +69,9 @@ class GF4096InverseTests(unittest.TestCase):
         self.assertEqual(init_toffoli, gi.INVERSE_TOFFOLI)
         self.assertEqual(total_toffoli, gi.INVERSE_TOFFOLI)
         self.assertEqual(total_toffoli - init_toffoli, 0)
-        self.assertEqual(self.peak_extra, gi.PEAK_EXTRA_QUBITS)
-        self.assertEqual(self.handle.extra_qubits, gi.PEAK_EXTRA_QUBITS)
+        extra = getattr(gi, self.EXTRA)
+        self.assertEqual(self.peak_extra, extra)
+        self.assertEqual(self.handle.extra_qubits, extra)
         self.assertEqual(self.allocated_after_del, 24)  # x and inverse_copy only
 
         before_lines = str(self.before_del_circuit).splitlines()
@@ -102,6 +106,17 @@ class GF4096InverseTests(unittest.TestCase):
             simulator.read_phase_flipped_across_shots().any(),
             "measurement uncomputation left phase garbage",
         )
+
+
+@unittest.skipIf(km is None, "kickmix is not installed")
+class GF4096InverseInPlaceTests(GF4096InverseTests):
+    """Destructive-input variant: x is rewritten in place, restored on deletion (-12 Q)."""
+
+    IN_PLACE = True
+    EXTRA = "PEAK_EXTRA_QUBITS_IN_PLACE"
+
+    def test_saves_twelve_qubits(self) -> None:
+        self.assertEqual(self.gi.PEAK_EXTRA_QUBITS - self.gi.PEAK_EXTRA_QUBITS_IN_PLACE, 12)
 
 
 if __name__ == "__main__":

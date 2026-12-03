@@ -40,6 +40,9 @@ INVERSE_TOFFOLI = 75
 PEAK_EXTRA_QUBITS = 87
 """Live qubits added by one inverse, including its 12-qubit result."""
 
+PEAK_EXTRA_QUBITS_IN_PLACE = 75
+"""Same, for ``in_place=True`` (the input itself is rewritten into tower coordinates)."""
+
 
 # Rows of the linear map from kickmix polynomial coordinates to tower coordinates.
 # Bit j of a row says that polynomial-basis input bit j contributes to that output.
@@ -319,9 +322,14 @@ def _validate(field: km.GF2Field, x: Sequence[object]) -> None:
 
 
 def init_gf_inverse(
-    builder: km.CircuitBuilder, x: km.array, field: km.GF2Field
+    builder: km.CircuitBuilder, x: km.array, field: km.GF2Field, in_place: bool = False
 ) -> GFInverseHandle:
-    """Allocate and return ``y = x^-1`` while leaving ``x`` unchanged.
+    """Allocate and return ``y = x^-1``.
+
+    With ``in_place=True`` the 12-qubit linear copy of ``x`` is dropped: ``x`` itself is
+    rewritten into tower coordinates (a CNOT network) while the handle lives and is restored
+    by :func:`del_gf_inverse`.  The caller must not read or write ``x`` in between.  This
+    saves 12 qubits and no Toffoli.  Otherwise ``x`` is left unchanged throughout.
 
     Zero maps to zero.  The returned handle owns all 87 extra qubits and must
     eventually be passed to :func:`del_gf_inverse` with the same builder and
@@ -332,7 +340,11 @@ def init_gf_inverse(
     tape = _Tape(builder)
 
     # Polynomial basis -> a + b*w, with a,b in GF(64).
-    tower_x = _linear_copy(tape, list(x), _TOWER_FROM_POLY_ROWS)
+    if in_place:
+        tower_x = list(x)
+        _apply_matrix_in_place(tape, tower_x, _TOWER_FROM_POLY_ROWS)
+    else:
+        tower_x = _linear_copy(tape, list(x), _TOWER_FROM_POLY_ROWS)
     a, b = tower_x[:6], tower_x[6:]
 
     # n = a^2 + a*b + v*b^2 in GF(64).  The a*b product pool itself stores n.
@@ -369,10 +381,9 @@ def init_gf_inverse(
     _apply_matrix_in_place(tape, y_qubits, _POLY_FROM_TOWER_ROWS)
     y = km.array(y_qubits)
 
-    if len(tape.qubits) != PEAK_EXTRA_QUBITS:
-        raise AssertionError(
-            f"inverse allocation drift: {len(tape.qubits)} != {PEAK_EXTRA_QUBITS}"
-        )
+    expected = PEAK_EXTRA_QUBITS_IN_PLACE if in_place else PEAK_EXTRA_QUBITS
+    if len(tape.qubits) != expected:
+        raise AssertionError(f"inverse allocation drift: {len(tape.qubits)} != {expected}")
     return GFInverseHandle(
         y=y,
         _builder=builder,
