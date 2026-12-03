@@ -454,3 +454,4 @@ kaggle.json
 # Local virtualenv
 .venv/
 venv/
+/out-dqi/

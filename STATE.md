@@ -1,6 +1,6 @@
 # VQCC state: the single source of truth
 
-**As of 2026-11-20 (UTC).** This file is the canonical snapshot. The wiki
+**As of 2026-12-02 (UTC).** This file is the canonical snapshot. The wiki
 [Status](https://github.com/noetl/quantum/wiki/Status) page, issues
 [#19](https://github.com/noetl/quantum/issues/19),
 [#9](https://github.com/noetl/quantum/issues/9) and
@@ -74,6 +74,15 @@ used, never `--seed`.
   circuits.
 - **Ranking only. Not original work, not prize-eligible.** Credits:
   `portfolio/CREDITS.md`.
+
+## Original dqi generator (branch `feat/dqi-original-decoder`, not merged)
+
+`tasks/dqi/generate.py` builds our own Berlekamp-Massey + Forney/Chien decoder (see
+`tasks/dqi/README.md`; classical model `vqcc/dqi_decoder_model.py`) and writes it only if the
+official verifier passes at every salt. Official local runs on the AMD box (not Kaggle; nothing
+submitted): Q 3,150, T 873,098, 0 failures in 102,400 shots at `""`, `noetl-s1`, `noetl-s2`,
+score 10,320,264,540,539, **2.37x** the reference (24,439,466,758,900). Circuit sha256
+`875b0624f4a7ae48074f6918f45f44d676153204b41d41aa141d7ba7d6f306bc`.
 
 ## Original invsqrt generator (branch `feat/invsqrt-original-generator`, not merged)
 

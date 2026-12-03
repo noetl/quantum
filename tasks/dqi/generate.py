@@ -1,20 +1,216 @@
 #!/usr/bin/env python3
-"""Stop before writing a dqi circuit.
+"""Generate the original dqi decoder circuit; write it only if the official verifier passes.
 
-Real generation needs kickmix and the competition verifiers in data/.
+    python tasks/dqi/generate.py                          # full official runs, 3 salts
+    python tasks/dqi/generate.py --kickmix installed --num-shots 2560   # reduced (dev) run
+
+Same fail-closed behaviour as ``tasks/invsqrt/generate.py`` (the helpers are shared in
+``vqcc/generate_common.py``).  The circuit is built into a temporary file and checked with the
+OFFICIAL verifier (``<data>/verifiers/dqi/verify_submission_dqi.py``) once per salt at the
+default 102,400 shots.  Nothing is written to ``--out`` unless every run prints status PASS.
+A reduced run (``--num-shots``, a non-default ``--m/--n/--degree``) is marked
+``"official_full": false`` and may only be written to a ``*.dev.kmb`` name.
+
+``official_full`` is true only when ALL of these hold: default shots and instance, no fixture
+marker, ``--kickmix official`` imported from under ``--data-dir``, the verifier script and
+``kickmix.so`` match the pinned sha256 of the competition dataset files of 2026-10-22, the
+imported kickmix is exactly that pinned ``kickmix.so`` (realpath), no
+``<data>/verifier_launch.json`` override exists, the salt list includes the empty salt, and
+``--batch-size`` is not given.  Official mode drops the caller's PYTHONPATH.
+
+The report (per-salt verifier JSON, circuit sha256, score, ratio against the reference score)
+is written ``.part`` first, then the circuit ``.part``, then the circuit is renamed, then the
+report; a ``*.report.json`` next to a circuit means that circuit was verified.  The report's
+``canonical_fingerprint`` is only computed with ``--fingerprint`` (the SSA-rewritten kmx text
+of the full circuit has ~42M lines; the raw ``.kmb`` sha256 is always recorded).
 """
 
 from __future__ import annotations
 
+import argparse
+import hashlib
+import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from vqcc.generate import refuse_unimplemented  # noqa: E402
+from vqcc.generate_common import (  # noqa: E402
+    _data_dir, _sha256_file, builder_kickmix_reason, launch_env, probe_kickmix, run_verifier)
+from vqcc.official_verifier import FIXTURE_MARKER, OFFICIAL_SCRIPTS  # noqa: E402
+
+REFERENCE_SCORE = 24439466758900.453
+OFFICIAL_VERIFIER_SHA256 = "f14274bc0943fb9769ddb01131be6063191a15009fe1caf1d4bdd9fd25194e65"
+OFFICIAL_KICKMIX_SHA256 = "c66b3216c4029e0cdfd09054306aa0feadf53ab2f50c1164e37f752874e5005e"
+DEFAULT_SALTS = ",noetl-s1,noetl-s2"  # the empty salt is the verifier's default seeding
+DEFAULT_SHOTS = 102400
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out", default=str(ROOT / "submissions" / "dqi.kmb"))
+    ap.add_argument("--data-dir", help="competition data (default: $VQCC_DATA_DIR or ./data)")
+    ap.add_argument("--salts", default=DEFAULT_SALTS,
+                    help="comma-separated verifier salts; an empty item is the default seeding")
+    ap.add_argument("--num-shots", type=int, help="reduced run (marks the output dev)")
+    ap.add_argument("--m", type=int, default=4095, help="instance size (non-default = dev run)")
+    ap.add_argument("--n", type=int, default=70, help="instance size (non-default = dev run)")
+    ap.add_argument("--degree", type=int, default=12, help="instance size (non-default = dev run)")
+    ap.add_argument("--inverse", choices=("auto", "codex", "kickmix"), default="auto")
+    ap.add_argument("--batch-size", type=int)
+    ap.add_argument("--max-workers", type=int)
+    ap.add_argument("--kickmix", choices=("official", "installed"), default="official",
+                    help="official: verify with <data>/kickmix/kickmix.so (what Kaggle scores "
+                         "with; Linux x86-64 CPython 3.13); installed: the interpreter's "
+                         "kickmix (dev run, never official_full)")
+    ap.add_argument("--fingerprint", action="store_true",
+                    help="also record the canonical SSA fingerprint (slow for the full circuit)")
+    ap.add_argument("--timeout", type=int, default=7200, help="seconds per verifier run")
+    args = ap.parse_args(argv)
+
+    root = _data_dir(args.data_dir, ROOT)
+    script = root / OFFICIAL_SCRIPTS["dqi"]
+    if not script.is_file():
+        print(f"dqi: blocked. {script} is absent. Fetch the competition data with "
+              "scripts/fetch_data.sh or pass --data-dir. No circuit was written.")
+        return 2
+
+    fixture = (root / FIXTURE_MARKER).is_file()
+    official_kx = args.kickmix == "official"
+    kickmix_file = None
+    if official_kx:
+        so = root / "kickmix" / "kickmix.so"
+        if not so.is_file() and not (fixture and any((root / "kickmix").glob("kickmix*"))):
+            print(f"dqi: refused. {so} is absent. The official kickmix.so is a Linux "
+                  "x86-64 CPython 3.13 build; run on the AMD box or pass --kickmix installed "
+                  "for a dev run. No circuit was written.")
+            return 2
+        cwd, env = launch_env(root, script, True)
+        kickmix_file, err = probe_kickmix(cwd, env, root)
+        if err:
+            print(f"dqi: refused. {err}. The official kickmix.so is a Linux x86-64 "
+                  "CPython 3.13 build; run on the AMD box or pass --kickmix installed for a "
+                  "dev run. No circuit was written.")
+            return 2
+    else:
+        _, env = launch_env(root, script, False)
+        kickmix_file, _ = probe_kickmix(root, env, root)
+
+    from vqcc.dqi_circuit import DqiParams, build_dqi_circuit, canonical_fingerprint
+
+    params = DqiParams(m=args.m, n=args.n, degree=args.degree, inverse=args.inverse)
+    reduced = args.num_shots is not None
+    salts = args.salts.split(",")
+    verifier_sha = _sha256_file(script)
+    kickmix_sha = _sha256_file(root / "kickmix" / "kickmix.so")
+    reasons: list[str] = []
+    if reduced:
+        reasons.append("reduced run (--num-shots)")
+    if (args.m, args.n, args.degree) != (4095, 70, 12):
+        reasons.append("non-default instance (--m/--n/--degree)")
+    if fixture:
+        reasons.append("fixture data dir")
+    if not official_kx:
+        reasons.append("--kickmix installed")
+    if verifier_sha != OFFICIAL_VERIFIER_SHA256:
+        reasons.append(f"verifier sha256 mismatch: {verifier_sha} != {OFFICIAL_VERIFIER_SHA256}")
+    if kickmix_sha != OFFICIAL_KICKMIX_SHA256:
+        reasons.append(f"kickmix.so sha256 mismatch: {kickmix_sha} != {OFFICIAL_KICKMIX_SHA256}")
+    if official_kx:
+        so = root / "kickmix" / "kickmix.so"
+        try:
+            exact = kickmix_file is not None and os.path.realpath(kickmix_file) == os.path.realpath(so)
+        except OSError:
+            exact = False
+        if not exact:
+            reasons.append(f"imported kickmix {kickmix_file} is not exactly the pinned {so}")
+        why = builder_kickmix_reason(so, OFFICIAL_KICKMIX_SHA256)
+        if why:
+            reasons.append(why)
+        if (root / "verifier_launch.json").is_file():
+            reasons.append("unpinned verifier_launch.json override present")
+    dropped_pythonpath = bool(official_kx and os.environ.get("PYTHONPATH"))
+    if "" not in salts:
+        reasons.append("salt list lacks the empty (default) salt")
+    if args.batch_size is not None:
+        reasons.append("--batch-size changes the seeded outcomes (non-default)")
+    official_full = not reasons
+    out = Path(args.out)
+    if not official_full and not out.name.endswith(".dev.kmb"):
+        out = out.with_name(out.stem + ".dev.kmb")
+    extra: list[str] = []
+    for flag, val in (("--m", None if args.m == 4095 else args.m),
+                      ("--n", None if args.n == 70 else args.n),
+                      ("--degree", None if args.degree == 12 else args.degree),
+                      ("--num-shots", args.num_shots), ("--batch-size", args.batch_size),
+                      ("--max-workers", args.max_workers)):
+        if val is not None:
+            extra += [flag, str(val)]
+
+    circuit = build_dqi_circuit(params)
+    runs = []
+    with tempfile.TemporaryDirectory(prefix="dqi-") as tmp:
+        candidate = Path(tmp) / "dqi.kmb"
+        circuit.to_file(str(candidate), format="kmb")
+        for salt in salts:
+            print(f"dqi: verifying with salt {salt!r} ...", flush=True)
+            run = run_verifier(script, root, candidate, salt, extra, args.timeout, official_kx)
+            runs.append(run)
+            if not run["ok"]:
+                print(f"dqi: FAIL ({run['reason']}). No circuit was written.")
+                return 1
+            print(f"dqi:   PASS score={run['json'].get('score')}", flush=True)
+        data = candidate.read_bytes()
+
+    scores = [float(r["json"]["score"]) for r in runs]
+    worst = max(scores)
+    report = {
+        "task": "dqi",
+        "official_full": official_full,
+        "reduced_run": reduced,
+        "fixture_verifier": fixture,
+        "kickmix_source": args.kickmix,
+        "kickmix_file": kickmix_file,
+        "inherited_pythonpath_dropped": dropped_pythonpath,
+        "python_version": sys.version.split()[0],
+        "not_official_reasons": reasons,
+        "verifier_sha256": verifier_sha,
+        "kickmix_so_sha256": kickmix_sha,
+        "official_verifier_sha256": OFFICIAL_VERIFIER_SHA256,
+        "official_kickmix_sha256": OFFICIAL_KICKMIX_SHA256,
+        "verifier_args": extra,
+        "salts": [r["salt"] for r in runs],
+        "params": {"m": params.m, "n": params.n, "degree": params.degree,
+                   "inverse": params.inverse_impl},
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "canonical_fingerprint": canonical_fingerprint(circuit) if args.fingerprint else None,
+        "scores": scores,
+        "score": worst,
+        "reference_score": REFERENCE_SCORE,
+        "improvement_vs_reference": REFERENCE_SCORE / worst if worst > 0 else None,
+        "score_note": ("official full-range run" if official_full else
+                       "not official: reduced and/or non-official kickmix or instance; the "
+                       "score is NOT comparable to the official one"),
+        "runs": [r["json"] for r in runs],
+    }
+    # Only now, after every verification passed, touch the filesystem (see the docstring).
+    out.parent.mkdir(parents=True, exist_ok=True)
+    report_path = out.with_name(out.stem + ".report.json")
+    tmp_rep = report_path.with_name(report_path.name + ".part")
+    tmp_out = out.with_name(out.name + ".part")
+    tmp_rep.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    tmp_out.write_bytes(data)
+    os.replace(tmp_out, out)
+    os.replace(tmp_rep, report_path)
+    print(f"dqi: wrote {out} and {report_path} (official_full={official_full}); "
+          f"score {worst:.1f}, {report['improvement_vs_reference']:.2f}x vs reference")
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(refuse_unimplemented("dqi", ROOT))
+    raise SystemExit(main())

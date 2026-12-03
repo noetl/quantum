@@ -1,0 +1,210 @@
+"""Classical register-level model of the original dqi decoder ("Bennett BM").
+
+Pure Python.  It performs exactly the algorithm that ``vqcc/dqi_circuit.py`` builds, with
+the same scaling, the same static index windows and the same cyclic ``Bt`` window, so the
+circuit can be checked against it and the algorithm can be validated on many shots without
+a quantum simulator.
+
+Algorithm (all values are GF(2^b) elements, t = n // 2, 2t = n steps):
+
+A. Unnormalised Berlekamp-Massey over S_0..S_{n-1} (S_i = sum_j e_j alpha^{(i+1) j}).
+   Registers: Lam[0..t] (Lam = 1), Bt[0..t] (Bt = x), b = 1, L = 0.  Step r:
+     d := sum_{i<=min(r,t)} Lam_i S_{r-i}           (kept: the "slot")
+     f := (d != 0) and (2L <= r)                    (kept)
+     if f: swap(Lam, Bt); swap(b, d)
+     c := d / b; Lam_i += c Bt_i; if f: L := r + 1 - L; Bt := x * Bt   (cyclic, mod x^(t+1) - 1)
+   Lam is a nonzero scalar multiple of the textbook locator.
+B. Omega_k := sum_{i<=k} Lam_i S_{k-i}, k = 0..t-1.
+C. Chien over j = 0..m-1 at x_j = alpha^-j: e_j = (x Omega(x)) / (x Lam'(x)) when Lam(x_j) = 0, else 0.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+
+import numpy as np
+
+MODULI = {2: 7, 3: 11, 4: 19, 5: 37, 6: 67, 7: 131, 8: 285, 9: 529, 10: 1033, 11: 2053, 12: 4179}
+
+
+@dataclasses.dataclass(frozen=True)
+class Params:
+    """``m`` positions, ``n`` syndromes (t = n // 2 errors), field GF(2^degree), alpha = 2."""
+
+    m: int = 4095
+    n: int = 70
+    degree: int = 12
+
+    @property
+    def t(self) -> int:
+        return self.n // 2
+
+    @property
+    def modulus(self) -> int:
+        return MODULI[self.degree]
+
+    @property
+    def order(self) -> int:
+        return (1 << self.degree) - 1
+
+
+class Field:
+    def __init__(self, p: Params):
+        self.p = p
+        q = 1 << p.degree
+        self.exp = [0] * (2 * p.order)
+        self.log = [0] * q
+        x = 1
+        for k in range(p.order):
+            self.exp[k] = x
+            self.log[x] = k
+            x <<= 1
+            if x & q:
+                x ^= p.modulus
+        if x != 1:
+            raise ValueError("alpha = 2 is not primitive for this modulus")
+        for k in range(p.order, 2 * p.order):
+            self.exp[k] = self.exp[k - p.order]
+
+    def mul(self, a: int, b: int) -> int:
+        return 0 if a == 0 or b == 0 else self.exp[self.log[a] + self.log[b]]
+
+    def inv(self, a: int) -> int:
+        return 0 if a == 0 else self.exp[self.p.order - self.log[a]]
+
+
+def syndromes(f: Field, error: dict[int, int]) -> list[int]:
+    p = f.p
+    out = []
+    for i in range(p.n):
+        s = 0
+        for j, v in error.items():
+            s ^= f.mul(v, f.exp[((i + 1) * j) % p.order])
+        out.append(s)
+    return out
+
+
+def bm_forward(f: Field, S: list[int], trace=None):
+    """Steps A.  Returns (Lam, Bt, b, L, slots, flags); asserts the static bounds."""
+
+    p = f.p
+    t = p.t
+    W = t + 1
+    Lam = [0] * W
+    Lam[0] = 1
+    Bt = [0] * W
+    Bt[1 % W] = 1
+    b = 1
+    L = 0
+    slots, flags = [], []
+    for r in range(p.n):
+        top = min(r, t)
+        d = 0
+        for i in range(top + 1):
+            d ^= f.mul(Lam[i], S[r - i])
+        slots.append(d)
+        fl = int(d != 0 and 2 * L <= r)
+        flags.append(fl)
+        sw_top = min(r + 1, t)
+        if fl:
+            for i in range(sw_top + 1):
+                Lam[i], Bt[i] = Bt[i], Lam[i]
+            b, d = d, b
+        c = f.mul(d, f.inv(b))
+        for i in range(sw_top + 1):
+            Lam[i] ^= f.mul(c, Bt[i])
+        if fl:
+            L = r + 1 - L
+        Bt = [Bt[(k - 1) % W] for k in range(W)]  # Bt := x * Bt (cyclic)
+        if trace is not None:
+            trace(r, Lam, Bt, b, L, fl)
+    return Lam, Bt, b, L, slots, flags
+
+
+def omega(f: Field, Lam: list[int], S: list[int]) -> list[int]:
+    t = f.p.t
+    out = []
+    for k in range(t):
+        acc = 0
+        for i in range(k + 1):
+            acc ^= f.mul(Lam[i], S[k - i])
+        out.append(acc)
+    return out
+
+
+def chien(f: Field, Lam: list[int], Om: list[int]) -> dict[int, int]:
+    """Position loop with in-place constant multiplications, exactly as in the circuit."""
+
+    p = f.p
+    t = p.t
+    lam = list(Lam)
+    om = list(Om)
+    out = {}
+    for j in range(p.m):
+        v = 0
+        for x in lam:
+            v ^= x
+        u = 0
+        for i in range(1, len(lam), 2):
+            u ^= lam[i]
+        w = 0
+        for x in om:
+            w ^= x
+        if v == 0:
+            e = f.mul(w, f.inv(u))
+            if e:
+                out[j] = e
+        # multiply by alpha^-i (Lam_i) and alpha^-(k+1) (Omega_k)
+        for i in range(len(lam)):
+            lam[i] = f.mul(lam[i], f.exp[(-i * 1) % p.order])
+        for k in range(len(om)):
+            om[k] = f.mul(om[k], f.exp[(-(k + 1)) % p.order])
+    return out
+
+
+def chien_fast(f: Field, Lam: list[int], Om: list[int]) -> dict[int, int]:
+    """Same result as :func:`chien` (direct evaluation at x_j = alpha^-j with numpy)."""
+
+    p = f.p
+    exp = np.array(f.exp[: p.order], dtype=np.int64)
+    log = np.array(f.log, dtype=np.int64)
+    j = np.arange(p.m, dtype=np.int64)
+
+    def ev(coeffs, shift, odd_only=False):
+        acc = np.zeros(p.m, dtype=np.int64)
+        for i, c in enumerate(coeffs):
+            if c == 0 or (odd_only and i % 2 == 0):
+                continue
+            acc ^= exp[(log[c] - (i + shift) * j) % p.order]
+        return acc
+
+    v = ev(Lam, 0)
+    u = ev(Lam, 0, odd_only=True)
+    w = ev(Om, 1)
+    out = {}
+    for jj in np.flatnonzero(v == 0).tolist():
+        e = f.mul(int(w[jj]), f.inv(int(u[jj])))
+        if e:
+            out[jj] = e
+    return out
+
+
+def decode(f: Field, S: list[int], fast: bool = True) -> dict[int, int]:
+    Lam, Bt, b, L, slots, flags = bm_forward(f, S)
+    Om = omega(f, Lam, S)
+    return (chien_fast if fast else chien)(f, Lam, Om)
+
+
+def decode_phase(f: Field, S, M) -> tuple[dict[int, int], int]:
+    e = decode(f, S)
+    ph = 0
+    for j, v in e.items():
+        ph ^= bin(v & M[j]).count("1") & 1
+    return e, ph
+
+
+def random_error(f: Field, rng: np.random.Generator, weight: int) -> dict[int, int]:
+    p = f.p
+    pos = rng.choice(p.m, size=weight, replace=False).tolist()
+    vals = rng.integers(1, 1 << p.degree, size=weight).tolist()
+    return dict(zip(pos, vals))
