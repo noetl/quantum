@@ -75,6 +75,31 @@ used, never `--seed`.
 - **Ranking only. Not original work, not prize-eligible.** Credits:
   `portfolio/CREDITS.md`.
 
+## Original invsqrt generator (branch `feat/invsqrt-original-generator`, not merged)
+
+`tasks/invsqrt/generate.py` builds our own piecewise-minimax design (see
+`tasks/invsqrt/README.md`) and writes it only if the official verifier passes at every
+salt. The coefficient table is frozen in `vqcc/data/invsqrt_coeffs_k9_d2.json`, so the
+coefficients no longer depend on float rounding. The canonical fingerprint (sha256 of the
+kmx text rewritten SSA-style, every classical-bit write gets a fresh id; `canonical_fingerprint`)
+is identical on every machine: `993c925a2f1891efef7757cc902fe4d7cd8623c005593bb2eecdef3ba3527880`. The raw `.kmb` bytes are NOT: the pip kickmix build
+numbers classical bits differently per platform (Mac `908a66d8...3f8980`, Linux
+`7711afb1...80f0e`; only the bit labels in the measurement-based uncomputation differ, e.g.
+`HMR q85 b0` vs `HMR q85 b511`; operations, gate counts and the score are identical). The
+artifact to use is the one `generate.py` writes on the AMD box (Linux `7711afb1`,
+`official_full: true`, PASS on `""`, `noetl-s1`, `noetl-s2`, 200,540,928 shots each).
+
+**Official local runs** (not Kaggle leaderboard scores; nothing was submitted): AMD box
+`kadyapam-MS-A2`, Python 3.13.18, the competition's `kickmix.so`, full default shots
+(200,540,928 per salt). Circuit `908a66d8` (Mac build): PASS on salts `""`, `noetl-s1`,
+`noetl-s2`, `alexey-check-a`, `alexey-check-b`. Linux build `7711afb1` via `generate.py`
+(`official_full: true`): PASS on `""`, `noetl-s1`, `noetl-s2` (the two builds differed in
+float64 fit rounding, fixed by freezing the table, and then only in classical bit numbering). Every run: Q 127,
+Toffoli 2114, `t_base` 1, 34 rotations, `rotation_eps` 3.2301199649000896e-13,
+`toffoli_equivalent` 2356.8089528367477, score **299314.737010267**, worst error /
+tolerance 0.9013, **6.938x** better than the reference 2076774.233715282. It is original
+work (Track A).
+
 ## Submission status
 
 - **Account `kadyapam` has 8 submissions (2026-10-23 to 2026-10-27), best
@@ -173,3 +198,7 @@ the owner's explicit go.
 - Local verifier times on this machine: invsqrt (44 qubits) about 100 s,
   dqi (890 qubits) about 95 s, dfthcsos about 17 s. Kaggle runs are private
   Save & Run All from `main` (see `HANDOVER.md`).
+
+invsqrt provenance (job 6): official mode now pins the exact kickmix.so path, drops inherited
+`PYTHONPATH`, and a `verifier_launch.json` makes the run non-official; `canonical_kmx_text` raises
+on conditional bit writers. Follow-ups (not done): atomic two-file publish; a general semantic fingerprint.

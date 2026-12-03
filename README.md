@@ -207,3 +207,8 @@ hub marks unconfirmed, and the `λ_eff` conflict with the paper, are listed in
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
+
+**invsqrt generator provenance** (`tasks/invsqrt/generate.py`): `official_full` requires the
+imported kickmix to be exactly the pinned `<data>/kickmix/kickmix.so`, no
+`<data>/verifier_launch.json`, and official mode drops the caller's `PYTHONPATH`. The dataset
+dir itself (`<data>`, `<data>/verifiers`, the script dir) is trusted, as in the official notebook layout.
