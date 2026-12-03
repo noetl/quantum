@@ -16,7 +16,7 @@
 | `vqcc/packaging.py` | Zip layout checks. |
 | `vqcc/kickmix` usage | Inside the orchestrator, not a second service. |
 | `tests/` | Unit tests, `tests/test_playbook_e2e.py` (`noetl.run`), and `tests/test_playbook_cli.py` (the `noetl` CLI). |
-| `requirements-baseline.txt` | `noetl==5.3.2`, `kickmix==1.0.0`, `PyYAML==6.0.2`. |
+| `requirements-baseline.txt` | `noetl==5.3.2`, `kickmix==1.0.0`, `PyYAML>=6.0.3`, `jsonschema>=4.20`, `scipy>=1.11`. |
 | `.github/workflows/ci.yml` | Installs that file, runs unittest, and runs the literal CLI in job `cli-default`. |
 
 ## Tests

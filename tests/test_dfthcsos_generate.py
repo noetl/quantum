@@ -1,0 +1,488 @@
+"""tasks/dfthcsos/generate.py fails closed (fake verifiers, a tiny fake baseline)."""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import hashlib
+import json
+import sys
+import tempfile
+import types
+import unittest
+import zipfile
+from pathlib import Path
+
+import numpy as np
+
+try:
+    import kickmix as km
+except ImportError:  # pragma: no cover
+    km = None
+
+from vqcc.official_verifier import FIXTURE_MARKER, OFFICIAL_SCRIPTS
+
+ROOT = Path(__file__).resolve().parents[1]
+GENERATE = ROOT / "tasks" / "dfthcsos" / "generate.py"
+
+
+def _module():
+    spec = importlib.util.spec_from_file_location("dfthcsos_generate", GENERATE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _fake_data(root: Path, status: str, log: Path, bad_sha: bool = False) -> Path:
+    script = root / OFFICIAL_SCRIPTS["dfthcsos"]
+    script.parent.mkdir(parents=True)
+    script.write_text(
+        "import json, sys\n"
+        f"sys.path.insert(0, {str(ROOT)!r})\n"
+        "from vqcc.dfthcsos_submission import submission_sha256\n"
+        f"open({str(log)!r}, 'a').write(' '.join(sys.argv[2:]) + '\\n')\n"
+        f"status = {status!r}\n"
+        f"sha = 'bad' if {bad_sha!r} else submission_sha256(sys.argv[1])\n"
+        "print(json.dumps({'status': status, 'score': 1000.0, 'lambda_eff': 50.0,\n"
+        "                  'toffoli_count': 7.0, 'num_qubits': 9, 'submission_sha256': sha,\n"
+        "                  'metrics': {'Lambda': 1.0, 'E_gap': 2.0}, 'resources': {},\n"
+        "                  'angle_words': [[1]]}))\n"
+        "sys.exit(0 if status == 'PASS' else 1)\n", encoding="utf-8")
+    (root / FIXTURE_MARKER).write_text("fixture\n", encoding="utf-8")
+    kx = root / "kickmix"
+    kx.mkdir()
+    (kx / "kickmix.py").write_text("VERSION = 'stub'\n", encoding="utf-8")
+    base = root / "sample_submission" / "dfthcsos"
+    base.mkdir(parents=True)
+    rng = np.random.default_rng(0)
+    edges = np.array([[i, i + 1] for i in range(75)], dtype=np.int64)
+    np.savez(base / "submission.npz",
+             U=rng.normal(size=(2, 3, 76)).astype(np.float32),
+             W=rng.normal(size=(2, 3, 4)).astype(np.float32),
+             H2_I=rng.normal(size=(2, 4)).astype(np.float32),
+             H1_I=np.float32(1.0), Hsym_lower=rng.normal(size=2926).astype(np.float32),
+             tree_edges=edges, angle_words=rng.integers(0, 4096, size=(82, 75)))
+    return root
+
+
+@unittest.skipIf(km is None, "kickmix is not installed")
+class GeneratorTests(unittest.TestCase):
+    def setUp(self):
+        self.module = _module()
+
+    def _run(self, argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.module.main(argv)
+        return code, out.getvalue()
+
+    def test_refuses_without_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, text = self._run(["--data-dir", str(Path(tmp) / "nope"),
+                                    "--out", str(Path(tmp) / "out")])
+            self.assertEqual(code, 2)
+            self.assertIn("blocked", text)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_refuses_when_the_verifier_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "FAIL", tmp / "calls.log")
+            target = tmp / "outdir" / "dfthcsos"
+            code, _ = self._run(["--data-dir", str(data), "--out", str(target),
+                                 "--salts", ",s1"])
+            self.assertEqual(code, 1)
+            self.assertFalse(target.parent.exists())
+            self.assertEqual(len((tmp / "calls.log").read_text().splitlines()), 1)
+
+    def test_refuses_on_submission_sha_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log", bad_sha=True)
+            code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d")])
+            self.assertEqual(code, 1)
+            self.assertIn("submission_sha256", text)
+            self.assertFalse((tmp / "o").exists())
+
+    def test_writes_only_after_every_salt_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / "calls.log"
+            data = _fake_data(tmp / "data", "PASS", log)
+            target = tmp / "out" / "dfthcsos"  # fixture data -> forced to a .dev directory
+            code, _ = self._run(["--data-dir", str(data), "--out", str(target),
+                                 "--salts", ",s1,s2"])
+            self.assertEqual(code, 0)
+            self.assertFalse(target.exists())
+            dev = tmp / "out" / "dfthcsos.dev"
+            names = sorted(p.name for p in dev.iterdir())
+            self.assertEqual(names, sorted([f"angle_k_{k}.kmb" for k in range(10)]
+                                           + ["submission.npz"]))
+            calls = log.read_text().splitlines()
+            self.assertEqual(len(calls), 3)
+            self.assertNotIn("--salt", calls[0])
+            self.assertIn("--salt s2", calls[2])
+            report = json.loads((tmp / "out" / "dfthcsos.dev.report.json").read_text())
+            self.assertFalse(report["official_full"])
+            self.assertEqual(report["scores"], [1000.0] * 3)
+            self.assertAlmostEqual(report["ratio_vs_reference"], 3355599588.3155375 / 1000.0)
+            self.assertNotIn("angle_words", report["runs"][0])
+            self.assertEqual(report["params"]["circuits"], 10)
+            with zipfile.ZipFile(dev / "submission.npz") as z:
+                self.assertEqual(sorted(z.namelist()), sorted(
+                    f"{k}.npy" for k in ("U", "W", "H2_I", "H1_I", "Hsym_lower", "tree_edges")))
+            circuit = km.Circuit.from_file(str(dev / "angle_k_0.kmb"), format="kmb")
+            self.assertEqual(len(circuit.register_data["selection"]), 7)  # 82 addresses
+            self.assertEqual(len(circuit.register_data["word_7"]), 12)
+            self.assertEqual([p.name for p in (tmp / "out").iterdir() if p.suffix == ".part"], [])
+            # an existing output is not replaced without --overwrite
+            code, text = self._run(["--data-dir", str(data), "--out", str(target),
+                                    "--salts", ","])
+            self.assertEqual(code, 2)
+            self.assertIn("exists", text)
+
+    def _official_data(self, tmp):
+        """Fake data whose files match (fake) pins, with the launch/probe helpers stubbed."""
+
+        data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+        (data / FIXTURE_MARKER).unlink()
+        so = data / "kickmix" / "kickmix.so"
+        so.write_bytes(b"fake-so")
+        pins = {}
+        for rel in self.module.OFFICIAL_VERIFIER_FILES:
+            f = data / "verifiers" / rel
+            if not f.exists():
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(f"# {rel}\n", encoding="utf-8")
+            pins[rel] = hashlib.sha256(f.read_bytes()).hexdigest()
+        m = self.module
+        saved = (m.OFFICIAL_VERIFIER_FILES, m.OFFICIAL_KICKMIX_SHA256, m.launch_env,
+                 m.probe_kickmix, m.builder_kickmix_reason)
+        m.OFFICIAL_VERIFIER_FILES = pins
+        m.OFFICIAL_KICKMIX_SHA256 = hashlib.sha256(b"fake-so").hexdigest()
+        m.launch_env = lambda root, script, official: (root, dict(__import__("os").environ))
+        m.probe_kickmix = lambda cwd, env, root: (str(so), None)
+        m.builder_kickmix_reason = lambda so_path, sha: None
+
+        def restore():
+            (m.OFFICIAL_VERIFIER_FILES, m.OFFICIAL_KICKMIX_SHA256, m.launch_env,
+             m.probe_kickmix, m.builder_kickmix_reason) = saved
+
+        self.addCleanup(restore)
+        return data, pins
+
+    def _official_run(self, tmp, data):
+        out = tmp / "out" / "dfthcsos"
+        code, text = self._run(["--data-dir", str(data), "--out", str(out), "--salts", ""])
+        self.assertEqual(code, 0, text)
+        for path in (out, out.with_name("dfthcsos.dev")):
+            if path.exists():
+                rep = json.loads(path.with_name(path.name + ".report.json").read_text())
+                return path, rep
+        self.fail("no output written")
+
+    def test_official_full_when_every_pin_matches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data, _ = self._official_data(tmp)
+            path, rep = self._official_run(tmp, data)
+            self.assertEqual(path.name, "dfthcsos")
+            self.assertTrue(rep["official_full"])
+            self.assertEqual(rep["not_official_reasons"], [])
+
+    def test_each_pin_mismatch_is_a_dev_run_with_its_reason(self):
+        for rel in self.module.OFFICIAL_VERIFIER_FILES:
+            with self.subTest(verifier_file=rel), tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                data, pins = self._official_data(tmp)
+                self.module.OFFICIAL_VERIFIER_FILES = {**pins, rel: "0" * 64}
+                path, rep = self._official_run(tmp, data)
+                self.assertEqual(path.name, "dfthcsos.dev")
+                self.assertFalse(rep["official_full"])
+                self.assertEqual(len(rep["not_official_reasons"]), 1)
+                self.assertIn(f"verifier file {rel} sha256", rep["not_official_reasons"][0])
+        with self.subTest(kickmix="sha"), tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data, _ = self._official_data(tmp)
+            self.module.OFFICIAL_KICKMIX_SHA256 = "0" * 64
+            path, rep = self._official_run(tmp, data)
+            self.assertEqual(path.name, "dfthcsos.dev")
+            self.assertEqual(len(rep["not_official_reasons"]), 1)
+            self.assertIn("kickmix.so sha256 mismatch", rep["not_official_reasons"][0])
+
+    def test_reduced_shots_forwarded_and_dev(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / "calls.log"
+            data = _fake_data(tmp / "data", "PASS", log)
+            code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
+                                 "--shots-per-address", "4", "--salts", ""])
+            self.assertEqual(code, 0)
+            self.assertIn("--shots-per-address 4", log.read_text())
+            report = json.loads((tmp / "o" / "d.dev.report.json").read_text())
+            self.assertTrue(report["reduced_run"])
+
+    def test_cap_refusal_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
+                                    "--batch-size", "11"])  # 7 + 132 > 128
+            self.assertEqual(code, 2)
+            self.assertIn("refused", text)
+            self.assertFalse((tmp / "o").exists())
+
+    def test_baseline12_needs_brot_12(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
+                                    "--brot", "13"])
+            self.assertEqual(code, 2)
+            self.assertIn("baseline12", text)
+            self.assertFalse((tmp / "o").exists())
+
+    # --- word tables: codex (stubbed build_table), --words-npz, auto (J, ancillas) ------------
+
+    def _table(self, brot=12, seed=3, rows=82):
+        rng = np.random.default_rng(seed)
+        return {"words": rng.integers(0, 1 << brot, size=(rows, 75)),
+                "tree_edges": np.array([[i, i + 1] for i in range(75)], dtype=np.int64),
+                "W": rng.normal(size=(2, 3, 4)).astype(np.float32),
+                "H2_I": rng.normal(size=(2, 4)).astype(np.float32),
+                "metrics": {"err2_mHa": 18.1, "lambda_eff": 49.29}}
+
+    @contextlib.contextmanager
+    def _stub_words(self, table_fn):
+        calls = []
+        stub = types.ModuleType("vqcc.dfthcsos_words")
+
+        def build_table(data_dir, brot, profile):
+            calls.append((str(data_dir), brot, profile))
+            return table_fn(brot)
+
+        stub.build_table = build_table
+        import vqcc
+        saved = sys.modules.get("vqcc.dfthcsos_words", False)
+        sys.modules["vqcc.dfthcsos_words"] = stub
+        vqcc.dfthcsos_words = stub
+        try:
+            yield calls
+        finally:
+            if saved is False:
+                sys.modules.pop("vqcc.dfthcsos_words", None)
+            else:
+                sys.modules["vqcc.dfthcsos_words"] = saved
+            if hasattr(vqcc, "dfthcsos_words"):
+                del vqcc.dfthcsos_words
+
+    def test_words_codex_uses_build_table_and_reports_hashes(self):
+        table = self._table()
+        with tempfile.TemporaryDirectory() as tmp, self._stub_words(lambda b: table) as calls:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
+                                 "--words", "codex", "--profile", "fast", "--salts", ""])
+            self.assertEqual(code, 0)
+            self.assertEqual(calls[0][1:], (12, "fast"))
+            dev = tmp / "o" / "d.dev"
+            with np.load(dev / "submission.npz") as z:
+                self.assertEqual(z["U"].shape, (2, 3, 76))
+                self.assertEqual(z["U"].dtype, np.float32)
+                np.testing.assert_array_equal(z["W"], table["W"])
+                np.testing.assert_array_equal(z["H2_I"], table["H2_I"])
+                np.testing.assert_array_equal(z["tree_edges"], table["tree_edges"])
+                with np.load(data / "sample_submission" / "dfthcsos" / "submission.npz") as b:
+                    np.testing.assert_array_equal(z["H1_I"], b["H1_I"])
+                    np.testing.assert_array_equal(z["Hsym_lower"], b["Hsym_lower"])
+            report = json.loads((tmp / "o" / "d.dev.report.json").read_text())
+            info = report["words_table"]
+            self.assertEqual(info["method"], "codex")
+            self.assertEqual(info["profile"], "fast")
+            self.assertEqual(info["words_sha256"], hashlib.sha256(
+                np.ascontiguousarray(table["words"], dtype=np.int64).tobytes()).hexdigest())
+            digest = hashlib.sha256()
+            for a, dt in ((table["W"], np.float32), (table["H2_I"], np.float32),
+                          (table["tree_edges"], np.int64)):
+                digest.update(np.ascontiguousarray(a, dtype=dt).tobytes())
+            self.assertEqual(info["weights_sha256"], digest.hexdigest())
+            self.assertEqual(info["metrics"]["err2_mHa"], 18.1)
+
+    def test_words_codex_fails_closed_without_module(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            saved = sys.modules.get("vqcc.dfthcsos_words", False)
+            sys.modules["vqcc.dfthcsos_words"] = None  # makes the import raise ImportError
+            try:
+                code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
+                                        "--words", "codex"])
+            finally:
+                if saved is False:
+                    sys.modules.pop("vqcc.dfthcsos_words", None)
+                else:
+                    sys.modules["vqcc.dfthcsos_words"] = saved
+            self.assertEqual(code, 2)
+            self.assertIn("dfthcsos_words", text)
+            self.assertFalse((tmp / "o").exists())
+
+    def test_words_codex_rejects_bad_tables(self):
+        def broken(mutate):
+            def fn(brot):
+                t = self._table()
+                mutate(t)
+                return t
+            return fn
+
+        cases = {
+            "range": lambda t: t["words"].__setitem__((0, 0), 1 << 12),
+            "negative": lambda t: t["words"].__setitem__((0, 0), -1),
+            "rows": lambda t: t.update(words=t["words"][:-1]),
+            "cols": lambda t: t.update(words=t["words"][:, :74]),
+            "weights": lambda t: t.update(W=t["W"][:, :, :3]),
+            "nan": lambda t: t["H2_I"].__setitem__((0, 0), np.nan),
+            "tree": lambda t: t.update(tree_edges=t["tree_edges"][:74]),
+            "tree_range": lambda t: t["tree_edges"].__setitem__((0, 1), 76),
+            "missing": lambda t: t.pop("W"),
+            "tree_dup_child": lambda t: t["tree_edges"].__setitem__((5, 1), 3),
+            "tree_cycle": lambda t: t["tree_edges"].__setitem__((5, 1), 0),
+            "tree_child_before_parent": lambda t: t.update(
+                tree_edges=t["tree_edges"][[1, 0, *range(2, 75)]]),
+        }
+        for name, mutate in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp, \
+                    self._stub_words(broken(mutate)):
+                tmp = Path(tmp)
+                data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+                code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
+                                        "--words", "codex", "--salts", ""])
+                self.assertEqual(code, 2, text)
+                self.assertIn("refused", text)
+                self.assertFalse((tmp / "o").exists())
+                self.assertFalse((tmp / "calls.log").exists())  # the verifier never ran
+
+    def test_words_npz_round_trip_and_brot_mismatch(self):
+        table = self._table(brot=11, seed=5)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            path = tmp / "words" / "b11.npz"
+            path.parent.mkdir()
+            np.savez(path, words=table["words"], tree_edges=table["tree_edges"],
+                     W=table["W"], H2_I=table["H2_I"], brot=np.int64(11))
+            code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
+                                 "--words-npz", str(path), "--brot", "11", "--salts", ""])
+            self.assertEqual(code, 0)
+            report = json.loads((tmp / "o" / "d.dev.report.json").read_text())
+            self.assertEqual(report["words_table"]["method"], "words-npz")
+            self.assertEqual(report["words_table"]["words_npz"], str(path))
+            self.assertEqual(report["params"]["brot"], 11)
+            with np.load(tmp / "o" / "d.dev" / "submission.npz") as z:
+                np.testing.assert_array_equal(z["W"], table["W"])
+                self.assertEqual(z["U"].shape, (2, 3, 76))
+            circuit = km.Circuit.from_file(str(tmp / "o" / "d.dev" / "angle_k_0.kmb"),
+                                           format="kmb")
+            self.assertEqual(len(circuit.register_data["word_0"]), 11)
+            # a brot mismatch is refused and nothing is written
+            code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "p" / "d"),
+                                    "--words-npz", str(path), "--brot", "12"])
+            self.assertEqual(code, 2)
+            self.assertIn("brot", text)
+            self.assertFalse((tmp / "p").exists())
+            # --words-npz and --words codex are mutually exclusive
+            code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "q" / "d"),
+                                 "--words-npz", str(path), "--words", "codex", "--brot", "11"])
+            self.assertEqual(code, 2)
+
+    def test_profile_default_is_balanced_and_validated(self):
+        table = self._table()
+        with tempfile.TemporaryDirectory() as tmp, self._stub_words(lambda b: table) as calls:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
+                                 "--words", "codex", "--salts", ""])
+            self.assertEqual(code, 0)
+            self.assertEqual(calls[0][1:], (12, "balanced"))
+            report = json.loads((tmp / "o" / "d.dev.report.json").read_text())
+            self.assertEqual(report["words_table"]["profile"], "balanced")
+            self.assertEqual(report["params"]["words"], "codex")
+            code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "p" / "d"),
+                                    "--words", "codex", "--profile", "default", "--salts", ""])
+            self.assertEqual(code, 2)
+            self.assertIn("--profile", text)
+            self.assertFalse((tmp / "p").exists())
+            self.assertEqual(len(calls), 1)  # the quantizer never ran
+
+    def test_words_npz_codex_layout_and_report_source(self):
+        table = self._table(brot=11, seed=5)
+        extra = dict(U=np.zeros((2, 3, 76), np.float32), H1_I=np.zeros(3), Hsym_lower=np.zeros(3))
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            path = tmp / "cand.npz"
+            np.savez(path, angle_words=table["words"], tree_edges=table["tree_edges"],
+                     W=table["W"], H2_I=table["H2_I"], brot=np.int64(11), **extra)
+            code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
+                                 "--words-npz", str(path), "--brot", "11", "--salts", ""])
+            self.assertEqual(code, 0)
+            report = json.loads((tmp / "o" / "d.dev.report.json").read_text())
+            self.assertEqual(report["params"]["words"], "words-npz")
+            self.assertEqual(report["words_table"]["method"], "words-npz")
+            # both keys, equal: accepted; both keys, different: refused, nothing written
+            both = tmp / "both.npz"
+            np.savez(both, words=table["words"], angle_words=table["words"],
+                     tree_edges=table["tree_edges"], W=table["W"], H2_I=table["H2_I"],
+                     brot=np.int64(11))
+            code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "r" / "d"),
+                                 "--words-npz", str(both), "--brot", "11", "--salts", ""])
+            self.assertEqual(code, 0)
+            bad = tmp / "bad.npz"
+            np.savez(bad, words=table["words"], angle_words=table["words"] ^ 1,
+                     tree_edges=table["tree_edges"], W=table["W"], H2_I=table["H2_I"],
+                     brot=np.int64(11))
+            code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "q" / "d"),
+                                    "--words-npz", str(bad), "--brot", "11", "--salts", ""])
+            self.assertEqual(code, 2)
+            self.assertIn("differ", text)
+            self.assertFalse((tmp / "q").exists())
+
+    def test_auto_batch_and_ancillas(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
+                                    "--batch-size", "auto", "--ancillas", "auto",
+                                    "--salts", ""])
+            self.assertEqual(code, 0, text)
+            self.assertIn("predicted", text)
+            self.assertIn("pred T*Q", text)
+            report = json.loads((tmp / "o" / "d.dev.report.json").read_text())
+            params = report["params"]
+            self.assertEqual(params["batch_size"], report["auto_prediction"][0]["J"])
+            self.assertEqual(params["max_anc"], report["auto_prediction"][0]["anc"])
+            self.assertEqual(params["circuits"], -(-75 // params["batch_size"]))
+            # explicit values keep working next to auto
+            code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "p" / "d"),
+                                 "--batch-size", "8", "--ancillas", "auto", "--salts", ""])
+            self.assertEqual(code, 0)
+            report = json.loads((tmp / "p" / "d.dev.report.json").read_text())
+            self.assertEqual(report["params"]["batch_size"], 8)
+            code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "r" / "d"),
+                                    "--batch-size", "many"])
+            self.assertEqual(code, 2)
+            self.assertFalse((tmp / "r").exists())
+
+    def test_probe_failure_refuses_and_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            (data / "kickmix" / "kickmix.py").write_text("raise ImportError('wrong arch')\n")
+            code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "out" / "d")])
+            self.assertEqual(code, 2)
+            self.assertIn("refused", text)
+            self.assertFalse((tmp / "out").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
