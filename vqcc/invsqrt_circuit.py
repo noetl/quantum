@@ -25,8 +25,11 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import hashlib
+import json
 import math
 from fractions import Fraction
+from pathlib import Path
 
 import numpy as np
 
@@ -171,12 +174,10 @@ def _fit_tables(params: InvSqrtParams) -> list[np.ndarray]:
     return tables
 
 
-@functools.lru_cache(maxsize=32)
-def make_design(params: InvSqrtParams) -> Design:
-    """Fit, trim b_0 per interval against the exact model, and report exhaustive error."""
+def _trim_b0(params: InvSqrtParams, tables: list[np.ndarray]) -> list[np.ndarray]:
+    """Trim b_0 per interval against the exact model (float64; only used when refitting)."""
 
-    k, d = params.k, params.degree
-    tables = _fit_tables(params)
+    k = params.k
     x = np.arange(1, MAX_X + 1, dtype=np.int64)
     s, X, R = evaluate_levels(params, tables, x)
     A = X >> params.w
@@ -205,7 +206,85 @@ def make_design(params: InvSqrtParams) -> Design:
             better = per < best_ratio
             best_ratio = np.where(better, per, best_ratio)
             best_off[keys[better]] = centre[keys[better]] + delta
+    tables = [t.copy() for t in tables]
     tables[0] = np.maximum(tables[0] + best_off, 0)
+    return tables
+
+
+def refit_tables(params: InvSqrtParams) -> list[np.ndarray]:
+    """Fit and trim the quantised coefficient tables from scratch (float64 Remez fit)."""
+
+    return _trim_b0(params, _fit_tables(params))
+
+
+# ----------------------------------------------------------------------------------------
+# Frozen coefficient tables.  The fitter above uses float64 libm / LAPACK, whose last bits
+# differ between platforms; a one-ulp difference in a rounded coefficient changes the circuit.
+# The tables of the shipped parameters are therefore committed (our own fitter's output, not
+# dataset content) and the build uses them verbatim, with integer arithmetic from there on.
+
+DATA_DIR = Path(__file__).resolve().parent / "data"
+
+
+def params_key(params: InvSqrtParams) -> dict:
+    return {"k": params.k, "degree": params.degree, "f": list(params.f),
+            "drop": list(params.drop), "phase_bits": params.phase_bits,
+            "offsets": params.offsets}
+
+
+def frozen_path(params: InvSqrtParams) -> Path:
+    return DATA_DIR / f"invsqrt_coeffs_k{params.k}_d{params.degree}.json"
+
+
+def tables_sha256(params_dict: dict, tables: list[list[int]]) -> str:
+    """sha256 of the canonical JSON of {params, tables} (sorted keys, no whitespace)."""
+
+    canon = json.dumps({"params": params_dict, "tables": tables}, sort_keys=True,
+                       separators=(",", ":"))
+    return hashlib.sha256(canon.encode("ascii")).hexdigest()
+
+
+def freeze_tables(params: InvSqrtParams, path: Path | None = None) -> Path:
+    """Refit and write the frozen table file for ``params`` (run by scripts/freeze_invsqrt_coeffs.py)."""
+
+    tables = [[int(v) for v in t] for t in refit_tables(params)]
+    pk = params_key(params)
+    doc = {"schema": 1,
+           "description": "quantised minimax coefficients b_0..b_d per interval, output of "
+                          "vqcc/invsqrt_fit.py + trim; index = interval address A (unused "
+                          "addresses below 2**(k-2) are 0)",
+           "params": pk, "tables": tables, "sha256": tables_sha256(pk, tables)}
+    path = path or frozen_path(params)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc, indent=1) + "\n", encoding="ascii")
+    return path
+
+
+def load_frozen_tables(params: InvSqrtParams) -> list[np.ndarray] | None:
+    """The committed tables for ``params``, or None if no file matches these parameters.
+
+    Raises ValueError if a matching file exists but its sha256 does not verify."""
+
+    path = frozen_path(params)
+    if not path.is_file():
+        return None
+    doc = json.loads(path.read_text(encoding="ascii"))
+    if doc["params"] != params_key(params):
+        return None
+    if tables_sha256(doc["params"], doc["tables"]) != doc["sha256"]:
+        raise ValueError(f"{path}: sha256 does not match its content")
+    return [np.array(t, dtype=np.int64) for t in doc["tables"]]
+
+
+@functools.lru_cache(maxsize=32)
+def make_design(params: InvSqrtParams, refit: bool = False) -> Design:
+    """Frozen tables (default, when they exist for ``params``) or a refit; exhaustive error."""
+
+    d = params.degree
+    tables = None if refit else load_frozen_tables(params)
+    if tables is None:
+        tables = refit_tables(params)
+    x = np.arange(1, MAX_X + 1, dtype=np.int64)
     collect: dict = {}
     s, X, R = evaluate_levels(params, tables, x, collect)
     theta = theta_of(params, s, R[0])
@@ -266,13 +345,17 @@ def _denorm_chain_lengths(w0: int) -> list[tuple[int, int]]:
     return out
 
 
-def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None = None):
-    """Return the kickmix circuit for ``params`` (defaults: the tuned parameters)."""
+def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None = None,
+                          refit: bool = False):
+    """Return the kickmix circuit for ``params`` (defaults: the tuned parameters).
+
+    Uses the frozen coefficient table when one matches ``params``; ``refit=True`` (the tuner)
+    fits from scratch instead."""
 
     import kickmix as km
 
     params = params or InvSqrtParams()
-    design = make_design(params)
+    design = make_design(params, refit)
     k, d, w, f = params.k, params.degree, params.w, params.f
     widths, win = design.widths, design.win
 

@@ -79,10 +79,19 @@ used, never `--seed`.
 
 `tasks/invsqrt/generate.py` builds our own piecewise-minimax design (see
 `tasks/invsqrt/README.md`) and writes it only if the official verifier passes at every
-salt. **local**, Mac, `--shots-per-x 1` over the full range, salts `""`, `noetl-s1`,
-`noetl-s2`: PASS, Q 127, 2114 Toffoli, 34 rotations, score **299,314.7** = **6.94x**
-better than the reference. Not a Kaggle measurement, not a 200M-shot run (the reviewer
-runs that on the AMD box), nothing submitted. It is original work (Track A).
+salt. The coefficient table is frozen in `vqcc/data/invsqrt_coeffs_k9_d2.json`, so every
+machine builds the same circuit (sha256 `908a66d8...3f8980`).
+
+**Official local runs** (not Kaggle leaderboard scores; nothing was submitted): AMD box
+`kadyapam-MS-A2`, Python 3.13.18, the competition's `kickmix.so`, full default shots
+(200,540,928 per salt). Circuit `908a66d8` (Mac build): PASS on salts `""`, `noetl-s1`,
+`noetl-s2`, `alexey-check-a`, `alexey-check-b`. Linux build `7711afb1` via `generate.py`
+(`official_full: true`): PASS on `""`, `noetl-s1`, `noetl-s2` (the two hashes differed
+only through float64 fit rounding, fixed by freezing the table). Every run: Q 127,
+Toffoli 2114, `t_base` 1, 34 rotations, `rotation_eps` 3.2301199649000896e-13,
+`toffoli_equivalent` 2356.8089528367477, score **299314.737010267**, worst error /
+tolerance 0.9013, **6.938x** better than the reference 2076774.233715282. It is original
+work (Track A).
 
 ## Submission status
 

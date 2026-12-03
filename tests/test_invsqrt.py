@@ -126,6 +126,62 @@ class ModelAndCircuitTests(unittest.TestCase):
             self.assertEqual((Fraction(phase) / 2 - expect) % 1, 0, f"x={x}")
 
 
+FROZEN_CIRCUIT_SHA256 = "908a66d83055688e8a9a560d40378c31a7f3dde7f1538d81848b18c8316f8980"
+
+
+@unittest.skipIf(km is None, "kickmix is not installed")
+class FrozenTableTests(unittest.TestCase):
+    """Reproducibility: the shipped circuit comes from a committed integer table."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from vqcc import invsqrt_circuit as ic
+
+        cls.ic = ic
+        cls.params = ic.InvSqrtParams()
+
+    def test_frozen_file_checks_out(self) -> None:
+        ic = self.ic
+        path = ic.frozen_path(self.params)
+        self.assertTrue(path.is_file())
+        doc = json.loads(path.read_text(encoding="ascii"))
+        self.assertEqual(doc["params"], ic.params_key(self.params))
+        self.assertEqual(ic.tables_sha256(doc["params"], doc["tables"]), doc["sha256"])
+        self.assertEqual(len(doc["tables"]), self.params.degree + 1)
+        self.assertTrue(all(len(t) == 1 << self.params.k for t in doc["tables"]))
+        # tampering is detected
+        bad = [list(t) for t in doc["tables"]]
+        bad[0][300] += 1
+        self.assertNotEqual(ic.tables_sha256(doc["params"], bad), doc["sha256"])
+
+    def test_default_build_uses_the_frozen_table_and_has_the_pinned_hash(self) -> None:
+        import hashlib
+
+        ic = self.ic
+        design = ic.make_design(self.params)
+        frozen = ic.load_frozen_tables(self.params)
+        for got, want in zip(design.tables, frozen):
+            self.assertTrue(np.array_equal(got, want))
+        self.assertLess(design.worst_ratio, 1.0)
+        circuit = ic.build_invsqrt_circuit(self.params)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "invsqrt.kmb"
+            circuit.to_file(str(path), format="kmb")
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.assertEqual(digest, FROZEN_CIRCUIT_SHA256)
+        self.assertEqual(circuit.num_qubits, 127)
+
+    def test_non_matching_params_do_not_use_the_frozen_table(self) -> None:
+        other = self.ic.InvSqrtParams(f=(29, 28, 26))
+        self.assertIsNone(self.ic.load_frozen_tables(other))
+
+    def test_refit_passes_the_exhaustive_model_check(self) -> None:
+        ic = self.ic
+        design = ic.make_design(self.params, True)
+        self.assertLess(design.worst_ratio, 1.0)
+        self.assertGreater(design.min_margin_turns, 0.0)
+
+
 @unittest.skipIf(km is None, "kickmix is not installed")
 class GeneratorTests(unittest.TestCase):
     def setUp(self) -> None:
