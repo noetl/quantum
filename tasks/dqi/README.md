@@ -145,11 +145,18 @@ Peak is now in stage B/D (2,631 + 87 inverse + 12 `tmp` = 2,730; Chien alone is 
 
 ## Next ideas (not done)
 
-* **Lossless / in-place key equation** (EEA-style transform of the `S` registers into `(Lam, Omega)`
-  recording only degree sequences) would drop the 840 garbage slots + 70 flags (-29% Q => about -50% Q^2).
-* **Horiguchi-Koetter instead of Omega**: `e_j ~ x^k / (Lam'(x) B(x))` re-uses `Bt` (already held),
-  (its Omega-qubit saving is now already taken by the in-place Omega) drops 40k Toffoli but needs one 63-Toffoli product per position
-  (+258k); estimated net only ~6% better.
+* **Lossless Bezout-bank Euclid: studied, not built.** Keep `U, V` and a six-bit division count with
+  `A = P x^70 + U S`, `B = Q x^70 + V S`; `deg U < deg V` makes each quotient recoverable, and a
+  Horiguchi-style `e_j = x^70 / (U(x_j) V'(x_j))` removes Omega. This removes the 910 garbage qubits
+  (Q about 1,850-1,900) and was prototyped classically with 0/32,304 decode or reversal failures. But
+  the exact worst-case quotient erasure costs about 3.05-3.25M T (0.58-0.65x of the current design:
+  worse), and a partial-quotient-degree-2 cap costs about 1.67-1.87M T (estimated only 1.01-1.20x
+  better) with a measured 8.3e-7/shot tail (1 degree-3 quotient in 1.2M shots, about 8% chance of
+  at least one failure per official run). Neither was built. The remaining open lever is a cheaper
+  quotient erasure / routing.
+* **Horiguchi-Koetter instead of Omega** on the current BM design: `e_j ~ x^k / (Lam'(x) B(x))` re-uses
+  `Bt` (already held); its Omega-qubit saving is already taken by the in-place Omega, it drops 40k
+  Toffoli but needs one 63-Toffoli product per position (+258k); estimated net only ~6% better.
 * A cheaper per-position inverse / zero test (75 + 23 per position is 46% of T).
 * Bennett pebbling of the BM garbage (trade ~1.3x BM Toffoli for fewer slots): roughly neutral.
 * Static bounds from `L <= r/2 + ...` to drop part of the CSWAP / update ranges.

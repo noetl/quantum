@@ -1,6 +1,6 @@
 # Status
 
-**Last refreshed:** 2026-11-20 (UTC).
+**Last refreshed:** 2026-12-03 (UTC).
 **Canonical source:** [`STATE.md`](https://github.com/noetl/quantum/blob/main/STATE.md) in the repo. This page is a copy of its headline numbers. If they disagree, `STATE.md` wins.
 **Refresh cadence:** every Kaggle run, every merged pipeline PR, every submission and every retraction.
 
@@ -19,6 +19,22 @@
 | invsqrt / dqi / dfthcsos | 1.0039× (Kaggle) / 1.0× / 1.0× | 27.93× / 70.81× / 11.39× (local, all 5 salts PASS) |
 | Score | **≈ 1.0013** | **≈ 28.24 (local; worst salt 28.20)** |
 | Counts for | ranking and prizes | **ranking only. Not original, not prize-eligible.** |
+
+## Original generators (own circuits, prize-eligible track)
+
+Own circuits built by `tasks/*/generate.py`, each written only if the official verifier passes at
+every salt. All ratios are **local** (official verifier on our AMD box, not Kaggle); nothing was
+submitted. Detail: [`STATE.md`](https://github.com/noetl/quantum/blob/main/STATE.md).
+
+| Task | Local ratio vs reference | Where |
+| :-- | :-- | :-- |
+| invsqrt | **6.9384x** (score 299,314.74) | [PR #38](https://github.com/noetl/quantum/pull/38), merged |
+| dfthcsos | **1.1994x** (score 2,797,746,585.77) | [PR #40](https://github.com/noetl/quantum/pull/40), merged |
+| dqi | **3.0038x** (Q 2,730, T 916,412) | branch `feat/dqi-euclid-decoder` (this PR); 2.368x on main after [PR #39](https://github.com/noetl/quantum/pull/39) |
+| **Geometric mean** | **2.9239x** (local calculation; 2.7011x with dqi at main's 2.368x) | |
+
+The leaderboard score is the geometric mean of the three per-task ratios (per this page), so this
+is the number comparable to the Track A and B rows above, not a Kaggle measurement.
 
 ## Submission status
 
