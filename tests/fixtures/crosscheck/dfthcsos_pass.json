@@ -1,0 +1,3 @@
+{"status": "PASS", "score": 3355599588.3155365, "lambda_eff": 49.30136925057438,
+ "toffoli_count": 93237, "num_qubits": 730,
+ "metrics": {"Lambda": 308.4559397330944, "E_gap": 3.965477244291833}}

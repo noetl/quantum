@@ -152,7 +152,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(payload["cost"], 10.0)
         self.assertIn("Not a leaderboard score", payload["disclaimer"])
 
-    def test_dqi_requires_source(self) -> None:
+    def test_dqi_defaults_to_official_source(self) -> None:
         proc = subprocess.run(
             [
                 sys.executable,
@@ -164,11 +164,15 @@ class CliTests(unittest.TestCase):
                 "1",
                 "--epsilon-plus",
                 "0.0001",
+                "--json",
             ],
             capture_output=True,
             text=True,
         )
-        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["source"], "official")
+        self.assertIsNone(payload["leaderboard_score"])
 
     def test_aggregate_is_marked_unconfirmed(self) -> None:
         proc = subprocess.run(

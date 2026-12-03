@@ -1522,7 +1522,7 @@ def _cost_one(artifact: dict) -> dict:
             "unconfirmed": False,
             "note": (
                 "Task cost is the official verifier's JSON score. "
-                "FR-006 and FR-007 are not re-derived from hub or paper text. "
+                "FR-006 and FR-007 are resolved; the score is copied, and the OFFICIAL formulas are only a cross-check (scripts/crosscheck_verifier_json.py). "
                 "This number is not a leaderboard score."
             ),
         }
@@ -1577,7 +1577,7 @@ def _cost_one(artifact: dict) -> dict:
                 "status": "not_computed",
                 "reason": (
                     "dqi cost needs an epsilon-plus from the verifier. "
-                    "None was supplied. FR-006 remains open. "
+                    "None was supplied. The official R (FR-006) needs the verifier's effective_error_rate. "
                     "Measured counts are recorded and were not turned into R(eps)."
                 ),
                 "inputs": {
@@ -1596,7 +1596,7 @@ def _cost_one(artifact: dict) -> dict:
             "status": "not_computed",
             "reason": (
                 "dfthcsos cost needs operator-supplied E_gap, Lambda, T_tot, and Q_tot. "
-                "FR-007 remains open (hub product versus paper square root). "
+                "The official lambda_eff (FR-007) is the square-root form. "
                 "The qubit cap below uses the measured kickmix qubit count of this file only."
             ),
             "inputs": {"qubits": qubits, "toffoli_like": toffoli, "t_like": t_like},

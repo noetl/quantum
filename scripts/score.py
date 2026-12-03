@@ -2,8 +2,8 @@
 """Evaluate a labeled VQCC formula on numbers you supply.
 
 This does not read the competition data and it does not report a leaderboard
-score. dqi and dfthcsos require --source hub or --source paper because those
-write-ups disagree. The aggregate subcommand implements the hub's geometric
+score. dqi and dfthcsos default to --source official (the verifier source in
+the dataset's verifiers/, spec FR-006/FR-007); hub and paper stay selectable. The aggregate subcommand implements the hub's geometric
 mean and always labels it unconfirmed.
 """
 
@@ -97,9 +97,9 @@ def _add_common_output(parser: argparse.ArgumentParser) -> None:
 def _add_source(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--source",
-        required=True,
+        default=FormulaSource.OFFICIAL.value,
         choices=[source.value for source in FormulaSource],
-        help="hub or paper; required because the write-ups disagree",
+        help="official (default, matches the verifier), paper (same numbers), or hub (historical, disagrees)",
     )
 
 
@@ -109,7 +109,10 @@ def _invsqrt(args: argparse.Namespace) -> dict[str, object]:
         "task": "invsqrt",
         "source": "hub and paper agree on Q*(Toffoli+T/4)",
         "unconfirmed": False,
-        "rotation_pricing": "not applied; paper Z_POW pricing needs per-rotation error inputs",
+        "rotation_pricing": (
+            "not applied here; the official rotation pricing "
+            "(vqcc.formulas.invsqrt_official_cost) needs rotation_count and rotation_eps"
+        ),
         "inputs": {
             "qubits": args.qubits,
             "toffoli": args.toffoli,
@@ -134,8 +137,8 @@ def _dqi(args: argparse.Namespace) -> dict[str, object]:
         "cost": value,
         "leaderboard_score": None,
         "note": (
-            "Hub R is marked unconfirmed on the hub. "
-            "Paper T is a Toffoli count. See docs/open-questions.md."
+            "official and paper R agree (FR-006); hub R is historical and disagrees. "
+            "T is the mean per-shot Toffoli count. See docs/open-questions.md."
         ),
     }
 
@@ -157,7 +160,7 @@ def _dfthcsos(args: argparse.Namespace) -> dict[str, object]:
         "task": "dfthcsos",
         "source": args.source,
         "unconfirmed": False,
-        "conflict": "hub lambda_eff has no square root; paper equation 44 does",
+        "conflict": "hub lambda_eff has no square root; official and paper equation 44 do (FR-007)",
         "inputs": {
             "e_gap_ha": args.e_gap_ha,
             "lambda_ha": args.lambda_ha,
