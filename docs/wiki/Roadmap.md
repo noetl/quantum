@@ -23,9 +23,9 @@ the packaging gate. It is not an optimizer.
    not the leaderboard salt.
 3. [Issue 5](https://github.com/noetl/quantum/issues/5). A PASS JSON `score`
    from the official script is now the authoritative task cost (FR-004).
-   Diff `verifiers/` metric code against FR-006, FR-007, and FR-008 before
-   closing those markers. Until then dqi `R(ε)` and dfthcsos `λ_eff` stay
-   unapplied, and the hub geometric mean is not `leaderboard_score`.
+   FR-006, FR-007, and FR-008 were closed against `verifiers/` on 2026-12-02. The
+   pipeline still copies the JSON score; the hub geometric mean is not
+   `leaderboard_score` (hosted Kaggle metric, not local).
 4. [Issue 7](https://github.com/noetl/quantum/issues/7). After verification
    can pass, let the package step call `vqcc.packaging` on the accepted files.
 5. [Issue 9](https://github.com/noetl/quantum/issues/9). The optimization

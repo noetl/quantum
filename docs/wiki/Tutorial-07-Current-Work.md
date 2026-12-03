@@ -23,7 +23,7 @@ references [#17](https://github.com/noetl/quantum/issues/17) and
 one task. A candidate is written only when the charged weight or the qubit
 count drops. It is kept only on official `PASS` and a strictly lower JSON
 `score` (US2, FR-001, FR-003, FR-004, FR-010, FR-011). FR-006, FR-007, and
-FR-008 are unchanged.
+FR-008 are unchanged by that work; they were clarified on 2026-12-02.
 
 New on this commit, beyond PR #18:
 
@@ -74,8 +74,10 @@ still decides. No score from a later pass is claimed here.
    XORed onto the same wires. It is not a blocked uncompute and not headroom.
 4. Any optimizer change ships with regression tests and differential
    fuzzing, as in PR #30.
-5. Do not edit FR-006, FR-007, or FR-008 in the spec until the clarification
-   in [Open questions](Tutorial-09-Open-Questions) is accepted.
+5. FR-006, FR-007, and FR-008 were clarified on 2026-12-02 from the official
+   `verifiers/` source (see [Open questions](Tutorial-09-Open-Questions)). The
+   aggregate residual stays open until a leaderboard return or the hosted
+   metric is available.
 6. Submissions follow the owner's standing approval and its conditions (see
    `HANDOVER.md`). Submission status: the account's 8 October submissions (best 21.37712, Kaggle) were made by Dimitri outside this repo; nothing from this repo's pipelines has been submitted.
 

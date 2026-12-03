@@ -178,8 +178,9 @@ See [STATE.md](STATE.md) for the reasons.
 - There are stale `cursor/*` branches, all already merged by squash. They are
   safe to delete with the owner's OK.
 - Work only in this repository. Other repositories in the workspace are out
-  of scope. Spec step 2 (FR-006/FR-007/FR-008) is blocked until the owner
-  clarifies it.
+  of scope. Spec step 2 (FR-006/FR-007/FR-008) was clarified on 2026-12-02 from the
+  official `verifiers/` source and is no longer blocked. Residual: the
+  leaderboard aggregate is Kaggle's hosted metric, not in `verifiers/`.
 
 ## Team links
 

@@ -28,6 +28,6 @@ These are other teams' measurements, re-run locally by the portfolio pipeline. O
 
 - The private board re-runs the verifiers with a hidden salt. One task failing there scores the whole submission 0. Multi-salt verification is the guard; it is evidence, not a proof.
 
-## 5. Spec clarifications still open
+## 5. Spec clarifications (closed 2026-12-02)
 
-- FR-006 (dqi `R(ε)`), FR-007 (dfthcsos `λ_eff`) and FR-008 (leaderboard aggregate) stay `[NEEDS CLARIFICATION]`. See [Tutorial 9: Open questions](Tutorial-09-Open-Questions).
+- FR-006 (dqi `R(ε)`), FR-007 (dfthcsos `λ_eff`) and FR-008 (leaderboard aggregate) were clarified on 2026-12-02 from the official verifier source (FR-008 with a residual: the aggregate is Kaggle's hosted metric). See [Tutorial 9: Open questions](Tutorial-09-Open-Questions).

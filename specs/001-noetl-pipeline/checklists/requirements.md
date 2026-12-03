@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [ ] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,8 +31,7 @@
 
 ## Notes
 
-- Three `[NEEDS CLARIFICATION]` markers remain on purpose in FR-006, FR-007, and FR-008. They are the scoring conflicts between the team hub and arXiv:2610.23832, plus the hub's unconfirmed aggregate metric. Kaggle's metric pages were rate-limited on 2026-11-05, so these were not guessed away.
-- FR-006, FR-007, and FR-008 are therefore not unambiguous yet. The surrounding requirements still say what the pipeline must do while those questions are open: name the formula source, refuse a silent default where the sources disagree, and keep aggregates out of the LB column.
+- The three `[NEEDS CLARIFICATION]` markers on FR-006, FR-007, and FR-008 were resolved on 2026-12-02 from the official `verifiers/` source (spec Clarifications). FR-008 is resolved with a residual: the aggregate is Kaggle's hosted metric, not in the dataset.
+- FR-006 and FR-007 now name the verifier formula as the default, and FR-008 and FR-009 keep aggregates out of the LB column.
 - The spec names kickmix, NoETL playbooks, and the submission filenames because those are the competition contract and the orchestration product, not an incidental stack choice.
-- Checklist items that failed are limited to the open scoring questions. Do not start `/speckit-plan` as if those questions were closed.
 - Reviewed 2026-11-05. Markers left in the spec for the operator to resolve against `verifiers/` once the dataset is fetched locally.

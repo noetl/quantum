@@ -37,8 +37,8 @@ repository was written from: task statements, the cost write-ups, the
 submission layout, and the rules summary. Claims that page marks
 **unconfirmed** stay marked that way. When the hub and the companion paper
 [arXiv:2610.23832](https://arxiv.org/abs/2610.23832) disagree, both readings
-stay on the page. The spec records the three disagreements that still block
-a default formula as FR-006, FR-007, and FR-008. See
+stay on the page. The spec recorded three disagreements as FR-006, FR-007, and FR-008. The
+official verifier source settled them on 2026-12-02 (FR-008 with a residual). See
 [Open questions](09-open-questions.md).
 
 Bot activity is on <https://dg-create.com/tower/>. What that page shows is

@@ -12,7 +12,7 @@
 | `vqcc/kickmix_file.py` | Streaming `.kmb` / `.kmx` reader and writer. Does not import kickmix. |
 | `playbooks/vqcc_optimize.yaml` | Verify, then optimize each task. Packaging stays disarmed. |
 | `kaggle/vqcc_optimize.py` | Notebook entrypoint for the same steps. Does not submit. |
-| `vqcc/formulas.py` | Hub and paper formulas. Callers choose the source. |
+| `vqcc/formulas.py` | Official (default), paper and hub formulas. |
 | `vqcc/packaging.py` | Zip layout checks. |
 | `vqcc/kickmix` usage | Inside the orchestrator, not a second service. |
 | `tests/` | Unit tests, `tests/test_playbook_e2e.py` (`noetl.run`), and `tests/test_playbook_cli.py` (the `noetl` CLI). |
@@ -70,10 +70,12 @@ dataset is local:
 
 ## Formula changes
 
-FR-006, FR-007, and FR-008 stay open. [Issue 5](https://github.com/noetl/quantum/issues/5).
-Do not make paper equation 43 or the square-root `λ_eff` the silent default.
-The invsqrt product is the one expression both public write-ups share, and the
-kickmix cost path says the extra Z_POW pricing is not applied.
+FR-006, FR-007, and FR-008 were clarified on 2026-12-02. [Issue 5](https://github.com/noetl/quantum/issues/5)
+(formula part). `vqcc.formulas` defaults to the `OFFICIAL` source, which follows
+`verifiers/`: dqi equation 43 on `[0, 1/16)`, dfthcsos `sqrt` `λ_eff` with strict
+floors, invsqrt rotations priced by `invsqrt_official_cost`. `HUB` is kept for
+history. The kickmix cost path still does not price rotations. Cross-check a
+verifier JSON with `scripts/crosscheck_verifier_json.py`.
 
 When `cost_authoritative` is true, the cost step uses the verifier JSON
 `score` instead of those formulas (spec FR-004). Parsing is

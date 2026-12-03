@@ -26,5 +26,7 @@ playbooks orchestrate.
 | [#17](https://github.com/noetl/quantum/issues/17) cost-targeted passes | User story 2, FR-001, FR-003, FR-004, FR-010, FR-011. FR-006 and FR-007 are not edited. | Measurement uncompute of a clean Toffoli (`HMR` + conditional `CZ`). Scratch ids that the rewrite drops are not padded back into `Q`. Version-7 verifier fields are split in `vqcc/cost_breakdown.py`. No new reference-circuit score is claimed from this environment. |
 | [#19](https://github.com/noetl/quantum/issues/19) structural passes | User story 2, FR-001, FR-003, FR-004, FR-010, FR-011. FR-006, FR-007, and FR-008 are not edited. | `vqcc/profile.py` logs opcodes, repeated blocks, Toffoli shape, and peak live qubits on the optimize step. Shared-control factoring replaces a second clean `CCX` with `CX`, including a control that tracking restored or moved with `SWAP`. `control_mutation` splits the remaining `control_mutated` rows by opcode. Qubit reuse renames scratch after an unconditional reset, or into a real id gap, and only when a named register is present. Retention is still verifier `PASS` and a strictly lower JSON `score`. No new reference-circuit score is claimed from this environment. |
 
-FR-006, FR-007, and FR-008 remain `[NEEDS CLARIFICATION]` in the spec. This
-implementation does not edit those markers.
+FR-006, FR-007, and FR-008 were clarified in the spec on 2026-12-02 from the
+official `verifiers/` source (FR-008 with a residual: the aggregate is Kaggle's
+hosted metric). Issue #5's formula part is addressed by `vqcc.formulas`
+(`OFFICIAL` source) and `scripts/crosscheck_verifier_json.py`.

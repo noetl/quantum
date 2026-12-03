@@ -67,8 +67,8 @@ register tells system ids from scratch. The optimize step logs a structure
 profile (`structure` in the step JSON): opcodes, lifetimes, peak live
 qubits, and repeated blocks. See [Circuit structure](Circuit-Structure).
 invsqrt's static weight charges Toffolis, T gates, and fine rotations. dqi
-and dfthcsos charge Toffolis only (FR-006 and FR-007 stay open on the
-factors in front of that count). A file is written when that weight drops
+and dfthcsos charge Toffolis only (the official factors in front of that
+count are resolved in FR-006 and FR-007). A file is written when that weight drops
 or when the qubit count drops. A shrink that only removes free Cliffords,
 and does not free a qubit id, is not sent to the verifier. A rewrite that
 adds Toffolis is not written.
@@ -78,7 +78,7 @@ adds Toffolis is not written.
 - Only one measured improvement on the Kaggle reference circuits: invsqrt
   (v9). dqi and dfthcsos have no kept candidate. See [Status](Status).
 - No Kaggle submission has been made. The notebook is private.
-- FR-006, FR-007, and FR-008 in the spec stay `[NEEDS CLARIFICATION]`.
+- FR-006, FR-007, and FR-008 were clarified on 2026-12-02 from the official verifiers (FR-008 with a residual: the aggregate is Kaggle's hosted metric, not in the dataset).
 - The committed experiments table has no LB numbers.
 
 ## Pages

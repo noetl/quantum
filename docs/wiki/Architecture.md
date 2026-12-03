@@ -264,10 +264,10 @@ needs a live log tails `runs/optimize-progress.log`.
 
 | Task | What the cost step computes |
 | --- | --- |
-| any task with `cost_authoritative` | The verifier JSON `score`. Hub and paper formulas are not re-derived (FR-004). FR-006 and FR-007 stay open as formula questions. |
+| any task with `cost_authoritative` | The verifier JSON `score`. Hub and paper formulas are not re-derived (FR-004). FR-006 and FR-007 are resolved: `vqcc.formulas` `OFFICIAL` recomputes the score as a cross-check. |
 | invsqrt, no authoritative score | `Q * (toffoli_like + t_like/4)` from kickmix counts. Paper Z_POW pricing beyond `num_t_like` is not applied. Hub and paper agree on this product. |
-| dqi, no authoritative score | Counts only. `R(ε)` is not applied. FR-006 is open. |
-| dfthcsos, no authoritative score | Qubit-cap note from the measured file. `λ_eff` is not applied. FR-007 is open. |
+| dqi, no authoritative score | Counts only. `R(ε)` is not applied by the pipeline (FR-006 is resolved, the official `R` is in `vqcc.formulas`). |
+| dfthcsos, no authoritative score | Qubit-cap note from the measured file. `λ_eff` is not applied by the pipeline (FR-007 is resolved, the official `λ_eff` is in `vqcc.formulas`). |
 | aggregate | Hub geometric mean only with `--aggregate` and caller-supplied refcosts for all three tasks, and only from three authoritative scores. `unconfirmed: true`. `leaderboard_score` stays null (FR-008, FR-009, FR-016). |
 
 ## Packaging

@@ -7,8 +7,8 @@ This tutorial is the walkthrough. The authority for requirements is
 `specs/001-noetl-pipeline/spec.md` on main `da8490eed953875d6e7bb3a2f306554f41620905`
 (the merge of [PR #20](https://github.com/noetl/quantum/pull/20)). That spec
 text was introduced with the skeleton and has not been edited since. The
-constitution is `.specify/memory/constitution.md`. Open scoring markers in
-the spec stay open. This tutorial does not close them.
+constitution is `.specify/memory/constitution.md`. The scoring markers FR-006, FR-007, and FR-008 were closed on 2026-12-02
+against the official `verifiers/` source (FR-008 with a residual).
 
 The wiki mirror of these pages starts at [Tutorial](../wiki/Tutorial.md).
 
@@ -25,7 +25,7 @@ The wiki mirror of these pages starts at [Tutorial](../wiki/Tutorial.md).
 | 6 | [Optimization history](06-history.md) | Each PR, issue, and Kaggle version, with the result |
 | 7 | [Current work](07-current-work.md) | What main contains now, and what happens next |
 | 8 | [Deliverables and acceptance](08-deliverables.md) | Checklists per workstream, tied to issues and FR ids |
-| 9 | [Open questions](09-open-questions.md) | FR-006, FR-007, and FR-008, still pending clarification |
+| 9 | [Open questions](09-open-questions.md) | FR-006 and FR-007 resolved, FR-008 resolved with a residual |
 |  | [Glossary](glossary.md) | Terms used in the tutorial |
 
 ## Pipeline at a glance
