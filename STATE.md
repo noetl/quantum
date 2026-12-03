@@ -80,9 +80,9 @@ used, never `--seed`.
 `tasks/dqi/generate.py` builds our own Berlekamp-Massey + Forney/Chien decoder (see
 `tasks/dqi/README.md`; classical model `vqcc/dqi_decoder_model.py`) and writes it only if the
 official verifier passes at every salt. Official local runs on the AMD box (not Kaggle; nothing
-submitted): Q 3,150, T 873,098, 0 failures in 102,400 shots at `""`, `noetl-s1`, `noetl-s2`,
-score 10,320,264,540,539, **2.37x** the reference (24,439,466,758,900). Circuit sha256
-`875b0624f4a7ae48074f6918f45f44d676153204b41d41aa141d7ba7d6f306bc`.
+submitted): Q 2,731, T 917,348, 0 failures in 102,400 shots at `""`, `noetl-s1`, `noetl-s2`,
+score 8,150,499,920,496, **3.00x** the reference (24,439,466,758,900). Circuit sha256
+`a3cef505fdbf2f02a1315b2f3e80c2010fb39f5adfd9a8edc9d36ef4d753d5fa (Omega in place in S)`.
 
 ## Original dfthcsos generator (branch `feat/dfthcsos-original-generator`, not merged, based on `feat/dqi-original-decoder`)
 

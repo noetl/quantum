@@ -14,15 +14,15 @@ shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures 
 
 | | reference | this generator |
 | --- | --- | --- |
-| Q | 1,893 | **3,150** |
-| T (mean Toffoli per shot) | 5,725,109.13 | **873,098** (static: no data-dependent gate) |
+| Q | 1,893 | **2,731** |
+| T (mean Toffoli per shot) | 5,725,109.13 | **917,348** (static: no data-dependent gate) |
 | failures / 102,400 shots | | **0 value, 0 phase**, on all 3 salts |
 | eps+, R | | 8.66e-4, 1.19126 |
-| score | 24,439,466,758,900 | **10,320,264,540,539** |
-| ratio | 1.0 | **2.368x** |
+| score | 24,439,466,758,900 | **8,150,499,920,496** |
+| ratio | 1.0 | **2.9985x** |
 
-`dqi.kmb` sha256 `875b0624f4a7ae48074f6918f45f44d676153204b41d41aa141d7ba7d6f306bc`
-(42,104,479 operations, 410 MB; never committed, `submissions/` and `out-dqi/` are git-ignored).
+`dqi.kmb` sha256 `a3cef505fdbf2f02a1315b2f3e80c2010fb39f5adfd9a8edc9d36ef4d753d5fa`
+(42,537,069 operations, 414 MB; never committed, `submissions/` and `out-dqi/` are git-ignored).
 Local official runs; nothing was submitted to Kaggle.
 
 ## Originality
@@ -37,8 +37,8 @@ built, not a proof of absolute provenance.
 ## Parameter and provenance notes
 
 `build_dqi_circuit` raises `ValueError` unless `m == 2^degree - 1`: Chien scales the locator and
-evaluator by one position step per E_j, which restores their start values (assumed by the Omega
-deletion and reverse BM) only after a full field order.  `official_full` also requires that the
+evaluator by one position step per E_j, which restores their start values (assumed by the in-place Omega
+undo and reverse BM) only after a full field order.  `official_full` also requires that the
 kickmix imported in the *building* process is the pinned `kickmix.so` (realpath and sha256).
 `tests/test_dqi_circuit.py` scans the whole small circuit's op stream (measurements are only
 `HMR`, never on syndrome qubits; conditions read only E_j bits or earlier HMR/BIT_* outcomes;
@@ -50,7 +50,8 @@ Codex/tower inverse.
 No syndrome-dependent qubit is ever measured in the Z basis to branch on it.  The only
 measurements are measurement-based uncomputations: `HMR` (X basis), `del_and`, `del_gf2_mul`,
 `del_gf2_inverse*`, whose outcomes only feed Clifford / phase fix-ups
-(`gf2_phase_by_product`, CZ).  Classical control uses only the `E_j` input bits (the `mask=` of
+(`gf2_phase_by_product`, CZ).  The in-place Omega stages (B, D) contain no measurement at all: only
+Toffoli-class products, CNOTs and SWAPs, plus one inverse whose deletion is the usual `del_and` MBU.  Classical control uses only the `E_j` input bits (the `mask=` of
 the final phase) and those uncomputation outcomes.  Every other gate that depends on data is
 quantum-controlled (`cswap`, controlled `iadd`, `flip_if_less_than(control=)`).  The `R` gates
 only reset freshly allocated ancillas that are exactly |0> by construction (all uncomputation
@@ -75,7 +76,17 @@ A. **Forward BM, unnormalised, fixed 70-step schedule.**  Registers `Lam[0..35]`
    `deg Bt <= 35` for every decodable shot (no-swap: `2L > r`; swap: `deg Bt_old = L_new <= 35`),
    and after an overflow the true degree never comes back down except through a swap overwrite.
    The classical model checks the decode on 30,000 verifier-distributed shots plus every weight.
-B. `Omega_k := sum_{i<=k} Lam_i S_{k-i}`, `k = 0..34` (630 products, uncomputed later for free).
+B. `Omega_k := sum_{i<=k} Lam_i S_{k-i}`, `k = 0..34`, stored **in place in the syndrome registers**
+   `S_0..S_34` (no fresh 420-qubit register; Chien never reads `S`).  `Lam_0` is *not* 1 (a swap
+   step makes `Lam = Bt_old + (b_old/d) Lam_old`), but it is nonzero (model: 36 weights x many
+   shots, never 0).  `g = 1/Lam_0` is computed out of place (`init_gf_inverse(in_place=False)`, 75
+   Toffoli) so `Lam_0` stays readable and is held for the whole pass.  For `k = 34..0`
+   (descending, so `S_{k-i}`, `i >= 1`, are still the original syndromes): rescale `S_k := Lam_0 S_k`
+   (`tmp = Lam_0 S_k`; `S_k ^= g tmp` zeroes it; SWAP `tmp` into the `S_k` qubits, the verifier
+   needs the `S{i}` qubits themselves; `tmp` is one 12-qubit scratch register reused for all k, so
+   no `R` on a recycled qubit), then `S_k ^= sum_{i=1..k} Lam_i S_{k-i}` (595 products).  Note the
+   rescale must be interleaved with the accumulation: scaling all `S` first would make the lower
+   `S_{k-i}` carry a factor `Lam_0`.  Cost 595 x 63 + 35 x 126 + 75 = 41,970 Toffoli.
 C. **Chien** over `j = 0..4094` at `x_j = alpha^-j`: `Lam_i` and `Omega_k` stay in place and are
    multiplied each position by the constants `alpha^-i` and `alpha^-(k+1)` (`gf2_imul`, CNOT/SWAP
    only; after 4095 positions they return to their start).  Per position, with the sums done in
@@ -85,8 +96,11 @@ C. **Chien** over `j = 0..4094` at `x_j = alpha^-j`: `Lam_i` and `Omega_k` stay 
    `gf2_phase_by_product(w, y, mask=E_j)` = `(-1)^popcount(e_j & M_j)` for 0 Toffoli, since at a
    root `e_j = w/u` (Forney, narrow sense, char 2).  Everything is then undone for free.
    The inverse sits behind `_Inverse` (`inverse="codex"` for GF(2^12), `"kickmix"` for others).
-D. `Omega` is uncomputed by `HMR` + one `gf2_phase_by_product(Lam_i, S_{k-i}, mask=outcome)` per
-   product (0 Toffoli).
+D. The in-place `Omega` is undone by the exact reverse (no MBU: the register is not fresh):
+   `k = 0..34` ascending, `S_k ^= sum_{i>=1} Lam_i S_{k-i}` (lower `S` already restored), then
+   divide by `Lam_0` (`tmp = g S_k`; `S_k ^= Lam_0 tmp`; swap), `g` recomputed and deleted around
+   the pass.  41,970 Toffoli (the previous free uncompute is gone).  Reproduced exactly by
+   `omega_inplace_forward/reverse` in the classical model.
 E. **Reverse BM**: steps `69..0` run the exact inverse of A (the update is XOR, so it is its own
    inverse; `f_r` is cleared by re-running the same `xor_flag`; `slot_r` by the same HMR
    fix-up as `Omega`).  `Lam` returns to 1; every ancilla is 0.
@@ -97,17 +111,20 @@ E. **Reverse BM**: steps `69..0` run the exact inverse of A (the update is XOR, 
 | --- | --- | --- | --- |
 | alloc (S 840, slots 840, flags 70, Lam 432, Bt 432, b 12, L 6) | 0 | 0 | 2,632 |
 | A forward BM (d-sums 1890 x 63, updates 1890 x 63, 70 inverses, CSWAP, flags) | ~280k | 275,584 | 2,719 |
-| B Omega (630 products) | 39,690 | 39,690 | 3,052 |
-| C Chien (4095 x (11 + 12 + 75)) | 401,310 | 401,310 | 3,150 |
-| D Omega uncompute | 0 | 0 | |
+| B Omega in place (595 products + 35 rescales + inverse) | 41,970 | 41,970 | 2,731 |
+| C Chien (4095 x (11 + 12 + 75)) | 401,310 | 401,310 | 2,731 |
+| D Omega undo (exact reverse) | 41,970 | 41,970 | |
 | E reverse BM (no d recomputation) | ~160k | 156,514 | |
-| **total** | ~0.9M | **873,098** | **3,150** |
+| **total** | ~0.92M | **917,348** | **2,731** |
 
-Peak is in Chien: 3,052 base + flag tree 11 + `mu` 12 + inverse 75 (the inverse works in place on
+Peak is now in stage B/D (2,632 + 87 inverse + 12 `tmp` = 2,731; Chien alone is 2,632 + 11 + 12 + 75 = 2,730).  Before the in-place Omega the Chien peak was 3,052 + 11 + 12 + 75 = 3,150 (the inverse works in place on
 `mu` / `bq` and restores it on deletion, `init_gf_inverse(..., in_place=True)`; it was 87 with a
 12-qubit input copy, Q 3,162).
 
 ### Q reductions tried
+
+* **Omega in place in S: done, -419 Q net (3,150 -> 2,731), +44,250 T**, score 1.032e13 -> 8.15e12
+  (2.37x -> 3.00x).  Peak moved to the inverse + scratch during B/D, 1 qubit above Chien.
 
 * **Destructive-input inverse: done, -12 Q**, same 75 Toffoli.  `mu` (Chien) and `bq` (BM update)
   are idle while the inverse lives, so the in-place variant is safe at both call sites.
@@ -123,7 +140,7 @@ Peak is in Chien: 3,052 base + flag tree 11 + `mu` 12 + inverse 75 (the inverse 
 * **Lossless / in-place key equation** (EEA-style transform of the `S` registers into `(Lam, Omega)`
   recording only degree sequences) would drop the 840 garbage slots + 70 flags (-29% Q => about -50% Q^2).
 * **Horiguchi-Koetter instead of Omega**: `e_j ~ x^k / (Lam'(x) B(x))` re-uses `Bt` (already held),
-  drops the 420 `Omega` qubits and 40k Toffoli but needs one 63-Toffoli product per position
+  (its Omega-qubit saving is now already taken by the in-place Omega) drops 40k Toffoli but needs one 63-Toffoli product per position
   (+258k); estimated net only ~6% better.
 * A cheaper per-position inverse / zero test (75 + 23 per position is 46% of T).
 * Bennett pebbling of the BM garbage (trade ~1.3x BM Toffoli for fewer slots): roughly neutral.
