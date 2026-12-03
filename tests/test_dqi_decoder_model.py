@@ -86,16 +86,69 @@ class FullInstance(unittest.TestCase):
         Om = omega(f, Lam, S)
         self.assertEqual(chien(f, Lam, Om), chien_fast(f, Lam, Om))
 
+    @staticmethod
+    def _textbook_states(f, S):
+        """Unbounded textbook BM: per step r, (Lam, x^m B, next discrepancy) after the update."""
+        n, W = f.p.n, f.p.t + 1
+        size = n + W + 4
+        Lam = [1] + [0] * (size - 1)
+        B = [1] + [0] * (size - 1)
+        L, m, b = 0, 1, 1
+        out = []
+
+        def disc(Lm, r):
+            d = 0
+            for i in range(min(r, size - 1) + 1):
+                d ^= f.mul(Lm[i], S[r - i])
+            return d
+
+        for r in range(n):
+            d = disc(Lam, r)
+            if d == 0:
+                m += 1
+            else:
+                c = f.mul(d, f.inv(b))
+                T = Lam[:]
+                for i in range(size - m):
+                    Lam[i + m] ^= f.mul(c, B[i])
+                if 2 * L <= r:
+                    L, B, b, m = r + 1 - L, T, d, 1
+                else:
+                    m += 1
+            Bsh = [0] * m + B[: size - m]
+            out.append((Lam[:], Bsh, disc(Lam, r + 1) if r + 1 < n else 0))
+        return out
+
     def test_bound_windows(self):
-        """deg Lam <= L, L monotone <= nu; Bt holds no wrapped garbage on used steps."""
+        """deg Lam <= L, L monotone <= nu; the cyclic Bt never wraps when it is used.
+
+        Against an unbounded textbook BM: whenever the next discrepancy is nonzero (so Bt will be
+        read), x^m B has degree <= t (nothing wrapped) and the circuit's Bt / Lam have exactly the
+        textbook support (they are scalar multiples of it)."""
         f = Field(FULL)
+        W = FULL.t + 1
         rng = np.random.default_rng(5)
-        for w in (1, 17, 34, 35):
+        for w in (0, 1, 17, 34, 35):
             e = random_error(f, rng, w)
-            seen = []
-            bm_forward(f, syndromes(f, e), lambda r, Lam, Bt, b, L, fl: seen.append(L))
+            S = syndromes(f, e)
+            ref = self._textbook_states(f, S)
+            seen, used = [], [0]
+
+            def check(r, Lam, Bt, b, L, fl):
+                seen.append(L)
+                tl, tb, dnext = ref[r]
+                if dnext != 0:
+                    used[0] += 1
+                    self.assertTrue(all(x == 0 for x in tb[W:]), f"w={w} r={r}: x^m B wrapped")
+                    self.assertTrue(all(x == 0 for x in tl[W:]))
+                    self.assertEqual([i for i in range(W) if Bt[i]], [i for i in range(W) if tb[i]])
+                    self.assertEqual([i for i in range(W) if Lam[i]], [i for i in range(W) if tl[i]])
+
+            bm_forward(f, S, check)
             self.assertEqual(seen[-1], w)
             self.assertEqual(seen, sorted(seen))
+            if w:
+                self.assertGreater(used[0], 0)
 
     def test_every_weight_random(self):
         f = Field(FULL)

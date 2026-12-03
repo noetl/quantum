@@ -81,6 +81,11 @@ class _Inverse:
 
 class _Builder:
     def __init__(self, p: DqiParams, hook: Callable | None = None, stop_after: str | None = None):
+        if p.m != p.order:
+            # Chien scales Lambda_i / Omega_k by alpha^-1 per position; they return to their start
+            # values (which the Omega deletion and reverse BM assume) only after a multiple of the
+            # field order.  Undoing alpha^-m for other m is not implemented.
+            raise ValueError(f"m={p.m} must equal 2^degree-1={p.order} (Chien must wrap exactly)")
         self.p = p
         self.stop_after = stop_after
         self.hook = hook
