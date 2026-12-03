@@ -177,9 +177,9 @@ class FrozenTableTests(unittest.TestCase):
         # Same data flow; the second text uses different physical bits and reuses them in a
         # different order (the kickmix free list differs between platforms).
         a = ("HMR q85 b0\nCZ q20 q86 if b0\nHMR q3 b1\nBIT_INVERT b1\nCZ q1 q2 if b1\n"
-             "BIT_STORE0 b0\nPUSH_CONDITION if b0\nHMR q4 b1\nCZ q5 q6 if b1\n")
+             "BIT_STORE0 b0\nPUSH_CONDITION if b0\nCZ q5 q6\nPOP_CONDITION\nHMR q4 b1\nCZ q5 q6 if b1\n")
         b = ("HMR q85 b9\nCZ q20 q86 if b9\nHMR q3 b4\nBIT_INVERT b4\nCZ q1 q2 if b4\n"
-             "BIT_STORE0 b2\nPUSH_CONDITION if b2\nHMR q4 b7\nCZ q5 q6 if b7\n")
+             "BIT_STORE0 b2\nPUSH_CONDITION if b2\nCZ q5 q6\nPOP_CONDITION\nHMR q4 b7\nCZ q5 q6 if b7\n")
         self.assertEqual(ic.canonical_kmx_text(a), ic.canonical_kmx_text(b))
         self.assertEqual(ic.canonical_kmx_text(a).splitlines()[:5],
                          ["HMR q85 b0", "CZ q20 q86 if b0", "HMR q3 b1", "BIT_INVERT b1", "CZ q1 q2 if b1"])
