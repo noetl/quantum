@@ -142,8 +142,8 @@ today, but only in classical bit numbering: the pip kickmix build allocates the 
 of the measurement-based uncomputation differently per platform (Mac `HMR q85 b0` / `CZ q20
 q86 if b0`, Linux `HMR q85 b511` / `CZ q20 q86 if b511`; 94 differing `.kmx` lines, nothing
 else). Quantum operations, gate counts and the official score are identical. The
-platform-independent identity is `canonical_fingerprint` (kmx text with classical bit ids
-renumbered by first appearance), `c72e26f704d526eeb95df8c893ced40702045a3e2bb065ff7db39d06363a1055` on every machine, recorded in the generator report
+platform-independent identity is `canonical_fingerprint` (kmx text rewritten SSA-style: every classical-bit
+write gets a fresh id, reads use the current one), `993c925a2f1891efef7757cc902fe4d7cd8623c005593bb2eecdef3ba3527880` on every machine, recorded in the generator report
 next to `sha256`. The raw `.kmb` sha256 is platform-dependent (Mac `908a66d8...`, Linux
 `7711afb1...`). The artifact to use is the one `generate.py` writes on the AMD box (Linux
 `7711afb1`, `official_full: true`). The model's prediction (`predicted_cost`) was 299,314.738,

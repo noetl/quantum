@@ -524,20 +524,61 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
 _BIT_TOKEN = re.compile(r"(?<![A-Za-z0-9_])b(\d+)(?![A-Za-z0-9_])")
 
 
+_BIT_WRITERS = ("HMR", "BIT_STORE0", "BIT_STORE1")
+
+
 def canonical_kmx_text(kmx: str) -> str:
-    """``kmx`` with classical bit ids ``b<i>`` renumbered ``b0, b1, ...`` in order of first
-    appearance.  Nothing else changes."""
-    ids: dict[str, int] = {}
+    """``kmx`` rewritten SSA-style: every instruction that WRITES a classical bit gets a fresh
+    canonical id ``b0, b1, ...`` (in program order); every read uses the id most recently
+    assigned to that physical bit.  Nothing else changes.
 
-    def renumber(m: re.Match) -> str:
-        return "b%d" % ids.setdefault(m.group(1), len(ids))
+    Writers: ``HMR q b`` (its output bit), ``BIT_STORE0 b`` / ``BIT_STORE1 b``.
+    Readers: ``... if b`` and ``PUSH_CONDITION if b``.  ``BIT_INVERT b`` reads and writes the
+    same bit in place (a toggle of the existing value), so it keeps the bit's current
+    canonical id.  A bit read before any write gets a fresh id at its first appearance.
 
-    return _BIT_TOKEN.sub(renumber, kmx)
+    The kickmix builder reuses freed classical bits in a platform-dependent order, so physical
+    bit numbers differ between builds while the data flow is identical; SSA ids erase that."""
+    cur: dict[str, str] = {}
+    counter = 0
+
+    def fresh(phys: str) -> str:
+        nonlocal counter
+        cur[phys] = "b%d" % counter
+        counter += 1
+        return cur[phys]
+
+    def read(phys: str) -> str:
+        return cur[phys] if phys in cur else fresh(phys)
+
+    out = []
+    for line in kmx.splitlines(keepends=True):
+        op = line.split(None, 1)[0] if line.strip() else ""
+        toks = list(_BIT_TOKEN.finditer(line))
+        if not toks:
+            out.append(line)
+            continue
+        if op in _BIT_WRITERS:
+            # exactly one bit operand, the written one (HMR: the output; BIT_STORE*: its bit)
+            m = toks[-1]
+            repl = {m.start(): (m.end(), fresh("b" + m.group(1)))}
+            for t in toks[:-1]:
+                repl[t.start()] = (t.end(), read("b" + t.group(1)))
+        else:
+            repl = {t.start(): (t.end(), read("b" + t.group(1))) for t in toks}
+        pieces, pos = [], 0
+        for st in sorted(repl):
+            en, name = repl[st]
+            pieces += [line[pos:st], name]
+            pos = en
+        pieces.append(line[pos:])
+        out.append("".join(pieces))
+    return "".join(out)
 
 
 def canonical_fingerprint(circuit) -> str:
-    """Platform-independent build fingerprint: sha256 of the circuit's kmx text with the
-    classical bit ids renumbered in order of first appearance.
+    """Platform-independent build fingerprint: sha256 of the circuit's kmx text rewritten
+    SSA-style (see ``canonical_kmx_text``: every classical-bit write gets a fresh id).
 
     The raw ``.kmb`` bytes depend on how the installed kickmix build numbers classical bits
     in the measurement-based uncomputation (it differs between the macOS and Linux wheels);

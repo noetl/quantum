@@ -81,8 +81,8 @@ used, never `--seed`.
 `tasks/invsqrt/README.md`) and writes it only if the official verifier passes at every
 salt. The coefficient table is frozen in `vqcc/data/invsqrt_coeffs_k9_d2.json`, so the
 coefficients no longer depend on float rounding. The canonical fingerprint (sha256 of the
-kmx text with classical bit ids renumbered by first appearance; `canonical_fingerprint`)
-is identical on every machine: `c72e26f704d526eeb95df8c893ced40702045a3e2bb065ff7db39d06363a1055`. The raw `.kmb` bytes are NOT: the pip kickmix build
+kmx text rewritten SSA-style, every classical-bit write gets a fresh id; `canonical_fingerprint`)
+is identical on every machine: `993c925a2f1891efef7757cc902fe4d7cd8623c005593bb2eecdef3ba3527880`. The raw `.kmb` bytes are NOT: the pip kickmix build
 numbers classical bits differently per platform (Mac `908a66d8...3f8980`, Linux
 `7711afb1...80f0e`; only the bit labels in the measurement-based uncomputation differ, e.g.
 `HMR q85 b0` vs `HMR q85 b511`; operations, gate counts and the score are identical). The

@@ -129,8 +129,9 @@ class ModelAndCircuitTests(unittest.TestCase):
 # The raw .kmb bytes are platform-dependent: the pip kickmix build numbers classical bits
 # differently (Mac 908a66d83055688e8a9a560d40378c31a7f3dde7f1538d81848b18c8316f8980, Linux
 # 7711afb13a720297cebc0026ae2373d8d7557894ea63b00e7263898ce2380f0e).  The canonical
-# fingerprint (classical bits renumbered by first appearance) is identical on every machine.
-FROZEN_CANONICAL_FINGERPRINT = "c72e26f704d526eeb95df8c893ced40702045a3e2bb065ff7db39d06363a1055"
+# fingerprint (SSA-style: every classical-bit write gets a fresh id; immune to the builder's
+# free-list reuse order) is identical on every machine.
+FROZEN_CANONICAL_FINGERPRINT = "993c925a2f1891efef7757cc902fe4d7cd8623c005593bb2eecdef3ba3527880"
 
 
 @unittest.skipIf(km is None, "kickmix is not installed")
@@ -171,14 +172,20 @@ class FrozenTableTests(unittest.TestCase):
         self.assertEqual(ic.canonical_fingerprint(circuit), FROZEN_CANONICAL_FINGERPRINT)
         self.assertEqual(circuit.num_qubits, 127)
 
-    def test_canonical_fingerprint_ignores_classical_bit_numbering(self) -> None:
-        import re
+    def test_canonical_fingerprint_ignores_classical_bit_numbering_and_reuse_order(self) -> None:
         ic = self.ic
-        text = "HMR q85 b0\nCZ q20 q86 if b0\nHMR q3 b1\nM q1 b0\n"
-        shifted = re.sub(r"b(\d+)", lambda m: "b%d" % (int(m.group(1)) * 7 + 511), text)
-        self.assertNotEqual(text, shifted)
-        self.assertEqual(ic.canonical_kmx_text(text), ic.canonical_kmx_text(shifted))
-        self.assertEqual(ic.canonical_kmx_text(text), "HMR q85 b0\nCZ q20 q86 if b0\nHMR q3 b1\nM q1 b0\n")
+        # Same data flow; the second text uses different physical bits and reuses them in a
+        # different order (the kickmix free list differs between platforms).
+        a = ("HMR q85 b0\nCZ q20 q86 if b0\nHMR q3 b1\nBIT_INVERT b1\nCZ q1 q2 if b1\n"
+             "BIT_STORE0 b0\nPUSH_CONDITION if b0\nHMR q4 b1\nCZ q5 q6 if b1\n")
+        b = ("HMR q85 b9\nCZ q20 q86 if b9\nHMR q3 b4\nBIT_INVERT b4\nCZ q1 q2 if b4\n"
+             "BIT_STORE0 b2\nPUSH_CONDITION if b2\nHMR q4 b7\nCZ q5 q6 if b7\n")
+        self.assertEqual(ic.canonical_kmx_text(a), ic.canonical_kmx_text(b))
+        self.assertEqual(ic.canonical_kmx_text(a).splitlines()[:5],
+                         ["HMR q85 b0", "CZ q20 q86 if b0", "HMR q3 b1", "BIT_INVERT b1", "CZ q1 q2 if b1"])
+        # a changed data flow (the read after the re-store uses a stale bit) must differ
+        c = a.replace("PUSH_CONDITION if b0", "PUSH_CONDITION if b1")
+        self.assertNotEqual(ic.canonical_kmx_text(a), ic.canonical_kmx_text(c))
 
     def test_non_matching_params_do_not_use_the_frozen_table(self) -> None:
         other = self.ic.InvSqrtParams(f=(29, 28, 26))
