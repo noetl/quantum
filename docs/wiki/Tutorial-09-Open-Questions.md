@@ -91,6 +91,27 @@ not change: the mean is opt-in, labeled unconfirmed, and never stored as LB
 (FR-009). Residual: confirming the hosted metric needs a leaderboard return
 or the metric kernel.
 
+## Official verification, 2026-12-02 (PST)
+
+The reviewer ran the three official verifiers on the official
+`sample_submission` (the reference circuits). Machine: AMD box
+`kadyapam-MS-A2`, 32 cores, Python 3.13.18, Kaggle `kickmix.so`, seed
+`20261108`. Run once with no salt and once with `--salt noetl-fr006-salt1`:
+all three PASS and the scores were identical in both runs.
+`scripts/crosscheck_verifier_json.py` reproduced every score with
+`rel_error` 0.0.
+
+| Task | Score | Key fields | Wall clock |
+| --- | --- | --- | --- |
+| invsqrt | 2076774.233715282 | `num_qubits` 260, `toffoli_count` 7735.0, `t_count` (base) 1.0, `rotation_count` 37.0, `rotation_eps` 1.5289254939242122e-12, `toffoli_equivalent` 7987.593206597238 | 34 s |
+| dqi | 24439466758900.453 | `effective_error_rate` 0.0008660587301657926, `repetition_factor` 1.1912604648115832, `num_qubits` 1893, `toffoli_count` 5725109.125927734, `verified_shots` 102400, `value_errors` 0, `phase_errors` 0, `log2_delta` -128 | 41 s (9.3 GB RSS) |
+| dfthcsos | 3355599588.3155375 | `lambda_eff` 49.30136925057439, `toffoli_count` 93237.0, `num_qubits` 730, `Lambda` 308.45593973309445, `E_gap` 3.965477244291833, `verified_shots` 254464 | 21 s |
+
+These are the reference circuits, which score 1.0 each by definition. They
+are not a submission and not a leaderboard score. The invsqrt values are
+pinned in `tests/fixtures/crosscheck/invsqrt_reference_pass.json` (scalars
+only, no dataset content).
+
 ## Related, not one of the three markers
 
 These came out of the same logs. They are not resolved either.

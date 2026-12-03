@@ -39,6 +39,13 @@ class CheckDocumentTests(unittest.TestCase):
             self.assertLessEqual(report["rel_error"], 1e-12)
             self.assertIsNone(report["leaderboard_score"])
 
+    def test_official_reference_invsqrt_fixture(self) -> None:
+        report = cc.check_document(_load("invsqrt_reference_pass.json"))
+        self.assertEqual(report["task"], "invsqrt")
+        self.assertTrue(report["ok"], report)
+        self.assertLessEqual(report["rel_error"], 1e-12)
+        self.assertTrue(report["toffoli_equivalent_ok"])
+
     def test_intermediates_are_checked(self) -> None:
         self.assertTrue(cc.check_document(_load("dqi_pass.json"))["repetition_factor_ok"])
         self.assertTrue(cc.check_document(_load("dfthcsos_pass.json"))["lambda_eff_ok"])

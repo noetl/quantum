@@ -222,8 +222,28 @@ class OfficialInvsqrtTests(unittest.TestCase):
         # Toffoli count, base t_count 1) does not reproduce the score.
         naive = invsqrt_cost(INVSQRT["Q"], INVSQRT["toffoli_equivalent"], 1)
         self.assertFalse(math.isclose(naive, INVSQRT["score"], rel_tol=REL))
-        # TODO(follow-up): add the official JSON fields (toffoli_count, t_count,
-        # rotation_count, rotation_eps) once the reviewer supplies them.
+
+    def test_reference_official_json_fields(self) -> None:
+        args = (7735.0, 1.0, 37.0, 1.5289254939242122e-12)
+        got = invsqrt_official_cost(260, *args)
+        self.assertTrue(math.isclose(got, 2076774.233715282, rel_tol=REL))
+        self.assertTrue(
+            math.isclose(invsqrt_toffoli_equivalent(*args), 7987.593206597238, rel_tol=REL)
+        )
+
+    def test_reference_dqi_r_and_dfthcsos_lambda_eff(self) -> None:
+        self.assertTrue(
+            math.isclose(
+                dqi_repetition(0.0008660587301657926, OFFICIAL), 1.1912604648115832, rel_tol=REL
+            )
+        )
+        self.assertTrue(
+            math.isclose(
+                lambda_eff(3.965477244291833, 308.45593973309445, OFFICIAL),
+                49.30136925057439,
+                rel_tol=REL,
+            )
+        )
 
 
 def _load_official_defs(path: Path) -> dict:
