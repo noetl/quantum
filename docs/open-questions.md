@@ -1,35 +1,48 @@
 # Open questions
 
-The three scoring questions are also `[NEEDS CLARIFICATION]` markers in
-`specs/001-noetl-pipeline/spec.md` (FR-006, FR-007, FR-008) at main
-`0b3915b38fb2de7897b735995b7be33fde617c63`. They stay open. The baseline
-playbook can evaluate the shared invsqrt expression from kickmix counts and
-names that source. It does not apply a dqi `R(ε)` or a dfthcsos `λ_eff`, and
-it does not treat the hub geometric mean as the official score. A PASS
-JSON `score` from an official script is stored as that task's cost and does
-not choose a dqi `R(ε)`, a dfthcsos `λ_eff`, or an official aggregate. The
-Kaggle `verifiers/` tree is still the authority for those three questions, and
-it is not in this repository.
-Tracked as <https://github.com/noetl/quantum/issues/5>.
+Scoring questions 1-3 were `[NEEDS CLARIFICATION]` markers in
+`specs/001-noetl-pipeline/spec.md` (FR-006, FR-007, FR-008). They were
+answered on 2026-12-02 from the official `verifiers/` source in the
+competition dataset (Clarifications, session 2026-12-02). Paths below are
+relative to the dataset root. FR-008 is resolved with a residual: the
+leaderboard aggregate is Kaggle's hosted metric, which is not in the dataset.
+A PASS JSON `score` from an official script is still stored as that task's
+cost (FR-004); `scripts/crosscheck_verifier_json.py` recomputes it from the
+JSON scalars with `vqcc.formulas` (`OFFICIAL` source).
+Tracked as <https://github.com/noetl/quantum/issues/5>. The pull request for
+the branch `feat/fr-006-008-official-verifiers` addresses the formula part
+of that issue.
 
 ## Scoring
 
-1. **Aggregate metric, unconfirmed on the hub.** The hub prints the geometric
-   mean of `refcost/cost` over the three tasks and says the Kaggle rendering
-   was garbled. The paper never states an aggregate. Until `verifiers/` is
-   local, the pipeline computes that mean only on an explicit request and
-   will not store it as LB. Should that stay the rule, or should the command
-   refuse the aggregate entirely?
-2. **dqi `R(ε)`, unconfirmed on the hub.** Hub rendering:
-   `ln 2 − ln(1/2 + 2ε)`. Paper equation 43:
-   `ln 2 / (−ln(1/2 + 2√ε))`, undefined as a finite score at `ε ≥ 1/16`.
-   The paper also defines `T` as the Toffoli count. The hub just writes `T`.
-   Which pair is the default?
-3. **dfthcsos `λ_eff`, a conflict.** The hub does not mark
-   `E_gap(2Λ − E_gap)` unconfirmed. Paper equation 44 takes the square root
-   and uses expanded `T_tot` and `Q_tot`. Which one does
-   `verifiers/dfthcsos/SCORING_README.md` implement? Are the paper's floors
-   strict (`Λ > 49.0` Ha, `E_gap > 3.914898` Ha)?
+1. **Aggregate metric. Resolved with a residual.** No file under `verifiers/`
+   defines an aggregate: each verifier prints only its own per-task `score`
+   (`verifiers/invsqrt/verify_submission_invsqrt.py:326-327`,
+   `verifiers/dqi/verify_submission_dqi.py:419-420`,
+   `verifiers/dfthcsos/verify.py:660-663`). The leaderboard aggregate is
+   computed by Kaggle's hosted metric kernel ("Google Quantum AI Metric"),
+   which is not in the dataset. The paper states none. The rule stays: the
+   hub geometric mean is computed only on an explicit request, labeled
+   unconfirmed, and never stored as LB. Residual: confirming the metric needs
+   a leaderboard return or that kernel.
+2. **dqi `R(ε)`. Resolved.** The verifier uses paper equation 43,
+   `R(ε) = ln 2 / −ln(1/2 + 2√ε)`, on `0 ≤ ε < 1/16`
+   (`verifiers/dqi/verify_submission_dqi.py:13-16`, `:130-136`), and an
+   `ε⁺ ≥ 1/16` is a FAIL (`:409-414`). `ε⁺` is the Clopper-Pearson upper
+   bound (`:139-170`, `:408`) printed as `effective_error_rate`. `T` is the
+   mean per-shot Toffoli count, not `max_toffoli_count` (`:416-420`). The hub
+   rendering is not the verifier's.
+3. **dfthcsos `λ_eff`. Resolved.** The verifier uses
+   `sqrt(E_gap (2Λ − E_gap))` (`verifiers/dfthcsos/verify.py:50-70`,
+   `verifiers/dfthcsos/scoreinfra/dfthc_math.py:355-373`), with strict floors
+   `Λ > 49.0` Ha and `E_gap > 3.914898` Ha where equality is rejected
+   (`verify.py:129-130`, `:363-381`). `λ_eff` has no floor of its own. The
+   verifier returns NaN when its high-precision cross-check disagrees.
+   The floors are checked on the metrics, not on `λ_eff`.
+- **invsqrt rotation pricing. Resolved (FR-005).** `t_count = t_base + n_rot ×
+   (0.56 log2(1/ε) + 5.3)` and `score = Q × (toffoli_count + t_count/4)`
+   (`verifiers/invsqrt/verify_submission_invsqrt.py:65`, `:148-149`,
+   `:316-328`). The printed `t_count` is the base count.
 
 ## Submission and rules
 

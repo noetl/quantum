@@ -1,0 +1,10 @@
+{
+ "status": "PASS",
+ "score": 2076774.233715282,
+ "toffoli_equivalent": 7987.593206597238,
+ "toffoli_count": 7735.0,
+ "t_count": 1.0,
+ "rotation_count": 37.0,
+ "rotation_eps": 1.5289254939242122e-12,
+ "num_qubits": 260
+}

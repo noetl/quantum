@@ -117,8 +117,7 @@ not rewritten for that pin.
 Issue #17. The numbers below are the external Kaggle version-7 run
 (`20261111T052032Z-e1a4aedc`, main `cd0168a`), not a measurement made in
 this environment. `vqcc.cost_breakdown` checks that the verifier JSON
-fields multiply to the printed score. FR-006 and FR-007 are not resolved
-here: `R` and `lambda_eff` are the verifier's printed values.
+fields multiply to the printed score. FR-006 and FR-007 are resolved (2026-12-02): `R` and `lambda_eff` are the verifier's printed values, and `vqcc.formulas` reproduces them.
 
 | Task | Score | What dominates | Marginal cost |
 | --- | --- | --- | --- |

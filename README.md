@@ -19,7 +19,7 @@ leaderboard score.
 The team briefing is [docs/tutorial/README.md](docs/tutorial/README.md)
 (wiki mirror: [docs/wiki/Tutorial.md](docs/wiki/Tutorial.md)). It walks the
 competition, the playbooks, the scoring rule, the Kaggle notebook procedure,
-and the open FR-006, FR-007, and FR-008 questions. Main for that briefing is
+and the FR-006, FR-007, and FR-008 scoring clarifications. Main for that briefing is
 `da8490e`, the merge of PR #20.
 
 The team hub is <https://dg-create.com/kaggle/quantum>. Bot activity is on
@@ -171,7 +171,7 @@ Planning lives in Spec Kit, initialized for Cursor:
 
 - Constitution: `.specify/memory/constitution.md`
 - First feature: `specs/001-noetl-pipeline/spec.md`
-- Open scoring questions stay marked `[NEEDS CLARIFICATION]`
+- FR-006, FR-007, and FR-008 were clarified against the official verifiers on 2026-12-02
 
 ## Layout
 

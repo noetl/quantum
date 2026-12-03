@@ -16,17 +16,17 @@ Lower is better. User story 2 asks for a cheaper circuit. The hub aggregate
 is a ratio of reference cost over cost, so a smaller cost is the improvement.
 ``docs/wiki/Architecture.md`` records the same direction for the JSON score.
 This module does not invent a dqi repetition factor, a dfthcsos lambda, or a
-leaderboard aggregate (FR-006, FR-007, FR-008 stay unresolved).
+leaderboard aggregate (FR-006 and FR-007 are resolved; FR-008 is resolved with a residual: no aggregate in verifiers/).
 
 What the official score charges, and what this gate does with that:
 
 - invsqrt: ``Q * (Toffoli + T/4)``. Clifford ``Z_POW`` is free. A level-3
   ``Z_POW`` is one T. A finer ``Z_POW`` is priced from the remaining
   phase-error margin (synthesis), not from ``num_t_like``.
-- dqi: ``R(ε) * Q² * T`` with ``T`` the Toffoli count (paper equation 43;
-  FR-006 still open on ``R``). T gates and fine rotations are not in ``T``.
-- dfthcsos: ``λ_eff * T * Q`` with ``T`` the Toffoli count (FR-007 still open
-  on ``λ_eff``). ``submission.npz`` is copied, not rewritten.
+- dqi: ``R(ε) * Q² * T`` with ``T`` the Toffoli count (official and paper equation 43;
+  FR-006). T gates and fine rotations are not in ``T``.
+- dfthcsos: ``λ_eff * T * Q`` with ``T`` the Toffoli count (FR-007: official
+  ``λ_eff`` is the square-root form). ``submission.npz`` is copied, not rewritten.
 
 Kickmix charges a conditional gate only on the shots where it fires, and
 ``Q`` is the largest qubit id plus one. This module cannot see the shot
@@ -324,13 +324,13 @@ _PASS_NAMES = (
 def _cost_model(task: str | None) -> str:
     if task == "dqi":
         return (
-            "dqi charges R(eps) * Q^2 * Toffoli (paper equation 43; FR-006 is open on R). "
+            "dqi charges R(eps) * Q^2 * Toffoli (official equation 43, FR-006). "
             "The local regression veto is the Toffoli count. T and fine rotations are not in T. "
             "Q is the highest qubit id still named or used. A freed scratch id is not padded."
         )
     if task == "dfthcsos":
         return (
-            "dfthcsos charges lambda_eff * Toffoli * Q (FR-007 is open on lambda_eff). "
+            "dfthcsos charges lambda_eff * Toffoli * Q (official sqrt lambda_eff, FR-007). "
             "The local regression veto is the Toffoli count. submission.npz is copied, not rewritten. "
             "Each angle file's Q is the highest id still named or used."
         )

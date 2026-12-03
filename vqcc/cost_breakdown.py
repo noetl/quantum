@@ -3,8 +3,9 @@
 The official task cost is the verifier JSON ``score`` (spec FR-004). These
 helpers explain that score from the other JSON fields. They do not invent
 a dqi repetition factor or a dfthcsos lambda: the caller passes the values
-the verifier already printed. FR-006 and FR-007 stay open as formula
-questions; this module does not choose between the hub and the paper.
+the verifier already printed. FR-006 and FR-007 are resolved (the verifier's formulas are in
+``vqcc.formulas`` as the ``OFFICIAL`` source); this module still only splits
+the printed fields.
 
 Nothing here is a leaderboard score.
 """
@@ -38,7 +39,7 @@ def invsqrt_breakdown(
 
     ``toffoli_equivalent`` is the verifier's ``C``. The rotation residual is
     ``C - Toffoli - T/4``. When ``rotation_count`` and ``rotation_eps`` are
-    both supplied, the paper's mixed-fallback price
+    both supplied, the verifier's rotation price
     ``0.56 log2(1/eps) + 5.3`` T gates per fine rotation is reported beside
     that residual. It is an explanation of verifier fields, not a second score.
     """
@@ -58,7 +59,7 @@ def invsqrt_breakdown(
         synthesis = {
             "t_gates_per_rotation": t_per,
             "toffoli_equivalent": float(rotation_count) * t_per / 4.0,
-            "source": "paper mixed-fallback 0.56*log2(1/eps)+5.3 T per fine Z_POW",
+            "source": "official 0.56*log2(1/eps)+5.3 T per rotation (verifiers/invsqrt/verify_submission_invsqrt.py:148-149)",
         }
     return {
         "task": "invsqrt",

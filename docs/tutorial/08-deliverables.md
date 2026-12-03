@@ -66,15 +66,18 @@ Also issue [#13](https://github.com/noetl/quantum/issues/13), closed, for the
 JSON parse itself.
 
 - [x] A cost names its source. A PASS JSON `score` is that source (FR-004).
-- [x] invsqrt's shared product is `Q * (Toffoli + T/4)`. The pipeline does not
-      apply paper Z_POW pricing on its own (FR-005). The official score still
-      includes the rotation term; the cost step copies the JSON number.
-- [x] dqi and dfthcsos do not silently pick hub versus paper inside
-      `scripts/score.py`. Callers pass `--source`.
+- [x] invsqrt's official score is `Q * (toffoli_count + t_count/4)` with
+      rotations priced into `t_count` (FR-005). The cost step copies the JSON
+      number; `vqcc.formulas.invsqrt_official_cost` recomputes it.
+- [x] dqi and dfthcsos default to the official source in `scripts/score.py`
+      (`--source official`). Hub stays selectable and is labeled unconfirmed.
 - [x] The hub geometric mean is opt-in, labeled unconfirmed, and is not
       `leaderboard_score` (FR-009, FR-016).
-- [ ] FR-006, FR-007, and FR-008 remain `[NEEDS CLARIFICATION]`. Do not check
-      this box by editing the tutorial. See [Open questions](09-open-questions.md).
+- [x] FR-006 and FR-007 are resolved from the official verifier source, and
+      FR-008 is resolved with a residual (no aggregate in `verifiers/`). See
+      [Open questions](09-open-questions.md).
+- [x] `scripts/crosscheck_verifier_json.py` recomputes each task score from
+      the verifier JSON scalars.
 - [ ] dfthcsos constraint checks (128-qubit cap, 20 mHa, the paper floors) are
       documented. They are not a measured acceptance of a new factorization
       from this team (FR-018).

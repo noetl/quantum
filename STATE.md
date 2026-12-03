@@ -23,8 +23,12 @@ from the official verifier's JSON `score`. The reference circuits score
 exactly **1.0**. If any task fails the verifier on the hidden private-board
 salt, the whole submission scores 0 there.
 
-Task costs: invsqrt `Q × (Toffoli + T/4)`; dqi `R(ε⁺) × Q² × T` (per-shot
-mean Toffolis); dfthcsos `λ_eff × T × Q`.
+Task costs: invsqrt `Q × (Toffoli + T/4)` with rotations priced into `T`
+(`0.56 log2(1/ε) + 5.3` each); dqi `R(ε⁺) × Q² × T` (per-shot mean Toffolis);
+dfthcsos `λ_eff × T × Q` with `λ_eff = sqrt(E_gap (2Λ − E_gap))`. These three
+are confirmed against the official `verifiers/` source (spec FR-005 to FR-007,
+2026-12-02). The three-task geometric mean is not in `verifiers/`: Kaggle's
+hosted metric computes it (FR-008), so treat it as unconfirmed.
 
 ## Two tracks. Keep them apart.
 

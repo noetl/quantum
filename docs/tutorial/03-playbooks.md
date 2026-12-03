@@ -128,8 +128,9 @@ Charged weight used as that veto, from `docs/wiki/Architecture.md`:
 
 - invsqrt: `4*Toffoli + T + 16*fine`. The 16 is kickmix's stand-in for a fine
   rotation, not the shot-mean score.
-- dqi and dfthcsos: `4*Toffoli` only. FR-006 and FR-007 stay open on the
-  factors in front of that count.
+- dqi and dfthcsos: `4*Toffoli` only. This is a local regression veto, not
+  the score. The official factors in front of that count are `R(ε⁺) * Q²`
+  and `lambda_eff * Q` (FR-006, FR-007, resolved).
 
 `Q` is one past the highest id that a register still names or an emitted
 gate still uses. A scratch id the rewrite no longer touches is not padded

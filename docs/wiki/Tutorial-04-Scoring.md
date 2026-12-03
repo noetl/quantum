@@ -7,33 +7,36 @@ This is the wiki copy of `docs/tutorial/04-scoring.md`. Wording matches that pag
 
 Each task has its own cost. Lower is better. The official number is the
 verifier's JSON `score` when that object says `PASS` (FR-004). The formulas
-below are how that score is built. Two of the factors are still
-`[NEEDS CLARIFICATION]` in the spec. The arithmetic that the baseline JSON
+below are how that score is built. The formulas
+were clarified against the official `verifiers/` source on 2026-12-02 (FR-005 to
+FR-008). The arithmetic that the baseline JSON
 actually printed is in the tables. It is evidence from the notebook, not a
 spec edit.
 
 ## Per-task costs
 
-**invsqrt** (FR-005). Hub and paper agree on
+**invsqrt** (FR-005). The verifier charges
 
-`Q * (Toffoli + T/4)`.
+`Q * (toffoli_count + t_count / 4)`, with
+`t_count = t_base + n_rot * (0.56 * log2(1/eps) + 5.3)`
+(`verifiers/invsqrt/verify_submission_invsqrt.py:65`, `:148-149`, `:316-328`).
 
-The official baseline score is higher than that product because the verifier
-also prices fine rotations. FR-005 says the pipeline does not apply the
-paper's rotation-to-T pricing unless those inputs are supplied. The JSON
-score already includes them, and the cost step copies the JSON score instead
-of recomputing it.
+The JSON `t_count` is the base count. `rotation_count` and `rotation_eps`
+print beside it. The naive `Q * (Toffoli + T/4)` is lower than the official
+score whenever rotations exist. The cost step copies the JSON score;
+`vqcc.formulas.invsqrt_official_cost` recomputes it from those fields.
 
-**dqi** (FR-006, still open). The working shape, and the one the printed
+**dqi** (FR-006, resolved). The working shape, and the one the printed
 fields multiply to, is
 
 `R(ε) * Q² * mean Toffoli`.
 
 `mean Toffoli` is the shot mean (`toffoli_count` in the JSON). The max count
-is a different field. Which algebraic `R` is the default is the open
-question. The number the verifier printed is in the table.
+is a different field. `R(ε) = ln 2 / −ln(1/2 + 2√ε)` on `[0, 1/16)`, with
+`ε` the Clopper-Pearson bound (`verifiers/dqi/verify_submission_dqi.py:130-136`).
+The number the verifier printed is in the table.
 
-**dfthcsos** (FR-007, still open). The working shape is
+**dfthcsos** (FR-007, resolved). The working shape is
 
 `lambda_eff * Toffoli * Q`.
 
@@ -48,8 +51,9 @@ and
 
 `lambda_eff = sqrt(E_gap * (2 * Lambda - E_gap))`.
 
-That is the paper's square root, not the hub product without the root. The
-spec marker is still open. See [Open questions](Tutorial-09-Open-Questions).
+That is the paper's square root, not the hub product without the root, and
+it is the verifier's own definition (FR-007). See
+[Open questions](Tutorial-09-Open-Questions).
 
 ## Baseline official scores
 
@@ -92,8 +96,10 @@ task even if the process exited 0, so the candidate is not packageable
 (FR-011).
 
 The cost step names the source `official verifier JSON field score` and
-copies the number. It does not re-derive `R` or `lambda_eff` (FR-006,
-FR-007). `leaderboard_score` stays null.
+copies the number. It copies the verifier number and does not replace it with
+a recomputed `R` or `lambda_eff` (FR-006, FR-007); recomputation is a
+cross-check (`scripts/crosscheck_verifier_json.py`). `leaderboard_score`
+stays null.
 
 ## Fail-closed rule
 
@@ -117,8 +123,9 @@ Equal is not good enough. A pass with the same score is a rejection.
 
 ## The aggregate is not the task score
 
-FR-008 marks the hub's geometric mean of `refcost/cost` unconfirmed. The
-paper states no three-task aggregate. FR-009 allows that mean only on an
+FR-008: no file under `verifiers/` defines an aggregate; Kaggle's hosted
+metric computes it and is not in the dataset. The hub's geometric mean of
+`refcost/cost` stays unconfirmed. The paper states no three-task aggregate. FR-009 allows that mean only on an
 explicit request, labeled unconfirmed, and forbids the LB column. FR-016
 keeps `leaderboard_score` null when no leaderboard return was supplied.
 

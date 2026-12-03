@@ -11,7 +11,8 @@ This tutorial is the walkthrough. The authority for requirements is
 (the merge of [PR #20](https://github.com/noetl/quantum/pull/20)). That spec
 text was introduced with the skeleton and has not been edited since. The
 constitution is `.specify/memory/constitution.md`. Open scoring markers in
-the spec stay open. This tutorial does not close them.
+the spec were closed on 2026-12-02 against the official `verifiers/` source
+(FR-008 with a residual).
 
 The repository copy of this index is `docs/tutorial/README.md`.
 
@@ -28,7 +29,7 @@ The repository copy of this index is `docs/tutorial/README.md`.
 | 6 | [Optimization history](Tutorial-06-History) | Each PR, issue, and Kaggle version, with the result |
 | 7 | [Current work](Tutorial-07-Current-Work) | What main contains now, and what happens next |
 | 8 | [Deliverables and acceptance](Tutorial-08-Deliverables) | Checklists per workstream, tied to issues and FR ids |
-| 9 | [Open questions](Tutorial-09-Open-Questions) | FR-006, FR-007, and FR-008, still pending clarification |
+| 9 | [Open questions](Tutorial-09-Open-Questions) | FR-006 and FR-007 resolved, FR-008 resolved with a residual |
 |  | [Glossary](Tutorial-Glossary) | Terms used in the tutorial |
 
 ## Pipeline at a glance
