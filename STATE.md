@@ -92,7 +92,10 @@ only if the official verifier passes at every salt (see `tasks/dfthcsos/README.m
 local runs on MS-A2 (not Kaggle; nothing submitted), `official_full: true`: J 8 reproduces the
 reference (score 3,355,599,588.3); **J 9** (8 ancillas, 128 qubits, 9 circuits x 4,083.5
 Toffolis) T 87,260, Q 742, score 3,192,113,376.0, **1.051x** the reference
-(3,355,599,588.3155375); brot 13 `nearest` J 8 is 0.987x. The words are still the baseline's.
+(3,355,599,588.3155375); brot 13 `nearest` J 8 is 0.987x on the baseline words. With Codex's
+error-aware quantizer (`vqcc/dfthcsos_words.py`, `--words codex --profile balanced --brot 10
+--batch-size auto --ancillas auto`): J 10, 11 ancillas, K 8, T 76,741, Q 734, error_2 19.37 mHa
+(limit 20), lambda_eff 49.6689, score 2,797,746,585.77, **1.1994x**, 3 salts PASS.
 
 ## Original invsqrt generator (branch `feat/invsqrt-original-generator`, not merged)
 

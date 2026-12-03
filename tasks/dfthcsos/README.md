@@ -16,7 +16,40 @@ heuristic(R, B, C, brot)` and `Q_total = 90 + J * brot + max(544, angles_temp)` 
 shape (`R, B, C = 65, 60, 60`). Constraints: every ANGLE_k has at most 128 qubits, `error_1,
 error_2 <= 20 mHa`, `Lambda > 49.0`, `E_gap > 3.914898`.
 
-## Result (official verifier, MS-A2, `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`)
+## Headline result: 1.1994x the reference
+
+```
+python tasks/dfthcsos/generate.py --words codex --profile balanced --brot 10 \
+    --batch-size auto --ancillas auto
+```
+
+Design: our own unary-iteration QROM loader with phase-polynomial fixes (`vqcc/dfthcsos_qrom.py`)
+plus the error-aware angle-word quantizer and weight refit (`vqcc/dfthcsos_words.py`,
+`build_table(data_dir, brot, profile)`), **written by Codex**. Official verifier on MS-A2
+(`official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`, 254,464 shots each, all PASS): J 10,
+ancilla budget 11, K 8 circuits, 123 angle qubits; T_total 76,741, Q_total 734; error_1 7.11 mHa,
+error_2 19.37 mHa (limit 20); Lambda 308.5176, E_gap 4.0244, lambda_eff 49.6689; **score
+2,797,746,585.77 = 1.19939x** the reference 3,355,599,588.3155. Build plus 3 verifies take about
+3.5 minutes.
+
+Margin note: at brot 10 error_2 is 0.63 mHa under the 20 mHa limit. The quantizer is
+deterministic and the number above was verified by the official verifier; it is not a
+tolerance-sensitive result, but any change to the quantizer or its profile must be re-verified.
+
+Quantizer sweep (`--profile balanced`, `scripts/dfthcsos_words_sweep.py`):
+
+| brot | error_2 (mHa) | lambda_eff | status |
+| --- | --- | --- | --- |
+| 8 | 51.1 | 50.049 | infeasible (> 20) |
+| 9 | 27.3 | 49.924 | infeasible (> 20) |
+| **10** | **19.37** | 49.669 | feasible, the headline |
+| 11 | 17.47 | 49.234 | feasible |
+| 12 | 16.65 | 49.216 | feasible |
+
+Earlier steps: brot 10 J 10 via a pre-polish npz 1.1951x; baseline12 J 9 / 8 ancillas 1.0512x;
+baseline12 J 8 1.0000x (the tables below).
+
+## Baseline-word results (official verifier, MS-A2, `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`)
 
 Local runs; nothing was submitted to Kaggle. Words from the organisers' baseline factorization
 (`--words baseline12`, their 12-bit table) or its plain nearest rounding (`--words nearest`);
@@ -99,8 +132,8 @@ provide and is read at run time from `--data-dir`. The competition data is licen
 nothing from it (angle words, weights, tables derived from them) is stored in the repository, and
 the generated `.kmb`/`.npz` go to the git-ignored `submissions/`. `--words nearest` rounds the
 baseline's exact vectors (plain nearest, no error-aware rounding or weight refit); the
-error-aware quantizer is the separate `vqcc/dfthcsos_words.py` (`--words codex`, not in this
-checkout yet).
+error-aware quantizer is the separate `vqcc/dfthcsos_words.py` (`--words codex`, credit: Codex).
+Its tables are derived at run time from the data in `--data-dir` and never stored in the repo.
 
 ## Physical validity
 
@@ -122,10 +155,13 @@ python tasks/dfthcsos/generate.py --words nearest --brot 13 --batch-size 8
 Word tables and auto parameters:
 
 ```
-# error-aware table from vqcc/dfthcsos_words.py (build_table(data_dir, brot, profile)); fails closed
-python tasks/dfthcsos/generate.py --words codex --profile default --brot 11 \
+# recommended (headline): error-aware table from vqcc/dfthcsos_words.py, fails closed;
+# --profile is fast | balanced | thorough (default balanced, anything else is refused)
+python tasks/dfthcsos/generate.py --words codex --profile balanced --brot 10 \
     --batch-size auto --ancillas auto
-# a prebuilt table npz kept outside the repo (keys words, tree_edges, W, H2_I, brot; brot must match)
+# a prebuilt table npz kept outside the repo (keys words, tree_edges, W, H2_I, brot; brot must match;
+# Codex's save_candidate layout works too: `angle_words` is an alias of `words`, extra keys U,
+# H1_I, Hsym_lower are ignored, and both present but different is refused)
 python tasks/dfthcsos/generate.py --words-npz ~/scratch/vqcc-runs/dfthcsos/words/b11.npz \
     --brot 11 --batch-size auto --ancillas auto
 ```
@@ -136,7 +172,8 @@ budget)` with the measured Toffoli-vs-ancilla table above (`vqcc/dfthcsos_plan.p
 J 9 / 8 ancillas at brot 12, J 9 / 11 at brot 11, J 10 / 11 at brot 10, J 11 / 11 at brot 9. The
 words come back as decoded `U` (`(R, B, 76)` float32), with `W`, `H2_I`, `tree_edges` from the table
 and `H1_I`, `Hsym_lower` from the baseline; the JSON report records `words_table` (`words_sha256`,
-`weights_sha256`, metrics) and `auto_prediction`.
+`weights_sha256`, metrics) and `auto_prediction`; `params.words` is `baseline12`, `nearest`,
+`codex` or `words-npz` (the actual source).
 
 `--salts` defaults to `"",noetl-s1,noetl-s2`; a reduced run (`--shots-per-address`), installed
 kickmix, fixture data or unpinned verifier files make the output a `*.dev` directory with
@@ -145,10 +182,11 @@ kickmix, fixture data or unpinned verifier files make the output a `*.dev` direc
 
 ## Next ideas
 
-* The lever is now the words: each brot step down shrinks `J*brot` room. brot 11 / J 10 and
-  brot 10 / J 11 need <= 6 ancillas, where our loader costs 4,704 Toffolis per circuit (K 8 or 7),
-  so it only wins with the error-aware quantizer (brot 11 `nearest` fails at 25 mHa) and a cheaper
-  low-ancilla loader; brot 9 / J 12 fits 8 ancillas (K 7, 4,083.5 each).
+* **brot 9** (J 11 or 12) needs error_2 < 20 mHa from the current 27.3 mHa: a stronger quantizer
+  or refit (the `thorough` profile, a better search) is the lever.
 * A cheaper low-ancilla loader: share ladders between sibling dropped nodes without holding an
-  extra qubit during descent, and a floor below 5 ancillas.
+  extra qubit during descent, and a floor below 5 ancillas. Today a low-ancilla budget costs
+  4,704 Toffolis per circuit at 6 ancillas versus 3,974 at 11.
+* **J 11 with 6 ancillas at brot 10** (`12 + 11*10 + 6 = 128`, K 7): wins only if the loader gets
+  cheaper at 6 ancillas.
 * Lower `lambda_eff` with a better factorization / weight refit (the other factor).
