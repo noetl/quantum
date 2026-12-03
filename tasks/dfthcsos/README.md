@@ -36,7 +36,7 @@ Measured hashes of the headline run (MS-A2, official, 3 salts, run twice, identi
 `submission_sha256` 033611ddab7d2cb7eccec20b4f71c45741e51966e83e3779f194688c41249423,
 `words_sha256` 13495fe39d64b957201b969ac38bb27c3cd1495be2a7528ef4feef71bdaa38ea,
 `weights_sha256` 49e8f59e8f3fe58e7dbb8e5e202b51377488fe3655b700e74f22b53d724ebb80.
-Test suite before the follow-up: 248 tests OK (1 skipped).
+Test suite at the final head (MS-A2): 251 tests OK (1 skipped).
 
 Margin note: at brot 10 error_2 is 0.63 mHa under the 20 mHa limit. The quantizer is
 deterministic and the number above was verified by the official verifier; it is not a
