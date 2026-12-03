@@ -114,10 +114,16 @@ class OpStreamProvenance(unittest.TestCase):
             path = os.path.join(tmp, "c.kmb")
             circuit.to_file(path, format="kmb")
             mapped, handle = open_kmb(path, 1 << 30)
-            ops = list(iter_kmb_ops(_parse_kmb(mapped)))
-            del mapped, handle
+            try:
+                view = _parse_kmb(mapped)
+                ops = list(iter_kmb_ops(view))
+                del view
+            finally:
+                mapped.close()
+                handle.close()
         self.assertGreater(len(ops), 1000)
         last, hmr, resets, conds = {}, 0, 0, 0
+        swapped_with = {}
         for k, op in enumerate(ops):
             self.assertIn(op.name, self.ALLOWED, f"op {k}")
             if op.condition is not None:
@@ -133,10 +139,20 @@ class OpStreamProvenance(unittest.TestCase):
                 resets += 1
                 q = op.qubits[0]
                 self.assertNotIn(q, syn, f"op {k}: R on a syndrome qubit")
-                self.assertIn(last.get(q), (None, "HMR", "R"), f"op {k}: R on a dirty qubit")
+                if last.get(q) == "SWAP":
+                    # in-place Omega: a scratch qubit that just swapped with an S qubit holds
+                    # what that S qubit held, which is exactly |0> after ``S ^= g*tmp``.  Its
+                    # zero-ness is checked by the shot simulations (S restored, ancillas 0).
+                    self.assertIn(swapped_with[q], syn, f"op {k}: R after a non-S SWAP")
+                else:
+                    self.assertIn(last.get(q), (None, "HMR", "R"), f"op {k}: R on a dirty qubit")
+            if op.name == "SWAP":
+                swapped_with[op.qubits[0]], swapped_with[op.qubits[1]] = op.qubits[1], op.qubits[0]
             for q in op.qubits:
                 last[q] = op.name
         self.assertTrue(hmr and resets and conds)
+        self.assertTrue(any(op.name == "SWAP" for op in ops))  # the in-place Omega relabel swaps
+        self.assertTrue(syn.isdisjoint(q for op in ops if op.name == "HMR" for q in op.qubits))
 
 
 @unittest.skipIf(km is None, "kickmix not installed")
@@ -150,6 +166,13 @@ class FullInstanceSchema(unittest.TestCase):
             self.assertTrue(all(isinstance(x, km.q if name[0] == "S" else km.b) for x in reg))
         self.assertEqual(circuit.operation_statistics().num_toffoli_like, 275584)
         self.assertNotIn("Z_POW", str(circuit.operation_statistics()))
+
+    def test_inplace_omega_cost(self):
+        """Stage B: 595 products + 35 rescales (2 x 63) + one non-in-place inverse (75), no fresh Omega."""
+        circuit = build_dqi_circuit(DqiParams(), stop_after="omega")
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like - 275584,
+                         595 * 63 + 35 * 126 + 75)
+        self.assertEqual(circuit.num_qubits, 2631 + 1 + 99)  # alloc 2632 + inverse 87 + tmp 12
 
 
 if __name__ == "__main__":

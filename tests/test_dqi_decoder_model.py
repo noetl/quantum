@@ -15,7 +15,8 @@ from pathlib import Path
 import numpy as np
 
 from vqcc.dqi_decoder_model import (Field, Params, bm_forward, chien, chien_fast, decode,
-                                    decode_phase, omega, random_error, syndromes)
+                                    decode_phase, omega, omega_inplace_forward,
+                                    omega_inplace_reverse, random_error, syndromes)
 
 SHOTS = int(os.environ.get("VQCC_DQI_MODEL_SHOTS", "300"))
 FULL = Params()
@@ -149,6 +150,22 @@ class FullInstance(unittest.TestCase):
             self.assertEqual(seen, sorted(seen))
             if w:
                 self.assertGreater(used[0], 0)
+
+    def test_inplace_omega(self):
+        """Omega stored in the S registers: equals the fresh Omega, Lam_0 != 0 (and not always 1),
+        and the reverse restores the syndromes exactly."""
+        f = Field(FULL)
+        rng = np.random.default_rng(8)
+        not_one = 0
+        for w in list(range(36)) * max(1, SHOTS // 36):
+            S = syndromes(f, random_error(f, rng, w))
+            Lam = bm_forward(f, S)[0]
+            self.assertNotEqual(Lam[0], 0)
+            not_one += Lam[0] != 1
+            R = omega_inplace_forward(f, Lam, S)
+            self.assertEqual(R[:FULL.t], omega(f, Lam, S))
+            self.assertEqual(omega_inplace_reverse(f, Lam, R)[:FULL.t], S[:FULL.t])
+        self.assertGreater(not_one, 0)
 
     def test_every_weight_random(self):
         f = Field(FULL)
