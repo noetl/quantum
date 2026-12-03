@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 import unittest
 
 import numpy as np
@@ -69,14 +71,72 @@ class SmallInstances(unittest.TestCase):
     def test_gf16_n4(self):
         self.check(15, 4, 4, 100, seed=2)
 
+    def test_codex_inverse_degree12_small_n(self):
+        """Integrated circuit through the Codex/tower inverse path (degree 12 forces m = 4095;
+        n = 4, t = 2 keeps the simulation small)."""
+        circuit, tof = self.check(4095, 4, 12, 12, inverse="codex", seed=3)
+        self.assertGreater(tof, 0)
+
+    def test_rejects_m_not_field_order(self):
+        for m in (14, 16, 30, 4095):
+            with self.assertRaises(ValueError):
+                build_dqi_circuit(DqiParams(m=m, n=6, degree=4, inverse="kickmix"))
+
     def test_registers_small(self):
         circuit = build_dqi_circuit(DqiParams(m=15, n=6, degree=4, inverse="kickmix"))
         self.assertEqual(set(circuit.register_data),
                          {f"S{i}" for i in range(6)} | {f"E{j}" for j in range(15)})
 
 
-if __name__ == "__main__":
-    unittest.main()
+@unittest.skipIf(km is None, "kickmix not installed")
+class OpStreamProvenance(unittest.TestCase):
+    """Scan every operation of a full small circuit.
+
+    The kickmix op set has no Z-basis measurement: HMR (measure-reset in X basis, used for
+    measurement-based uncomputation) is the only measuring op.  Checks, as far as the stream
+    shows: HMR never targets a syndrome qubit; every classical condition reads only an E_j input
+    bit or a bit written earlier by an HMR outcome / BIT_* op (never an unwritten bit); R only
+    hits a never-used qubit or one whose last op was HMR/R (a clean, fresh ancilla) and never an S
+    qubit."""
+
+    ALLOWED = {"CX", "CZ", "CCX", "SWAP", "CSWAP", "X", "Z", "R", "HMR", "BIT_STORE0",
+               "BIT_STORE1", "BIT_INVERT", "PUSH_CONDITION", "POP_CONDITION", "NEG", "INFO_TAG"}
+
+    def test_scan(self):
+        from vqcc.kickmix_file import _parse_kmb, iter_kmb_ops, open_kmb
+
+        n, m = 6, 15
+        circuit = build_dqi_circuit(DqiParams(m=m, n=n, degree=4, inverse="kickmix"))
+        regs = circuit.register_data
+        syn = {q.id for i in range(n) for q in regs[f"S{i}"]}
+        written = {b.id for j in range(m) for b in regs[f"E{j}"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "c.kmb")
+            circuit.to_file(path, format="kmb")
+            mapped, handle = open_kmb(path, 1 << 30)
+            ops = list(iter_kmb_ops(_parse_kmb(mapped)))
+            del mapped, handle
+        self.assertGreater(len(ops), 1000)
+        last, hmr, resets, conds = {}, 0, 0, 0
+        for k, op in enumerate(ops):
+            self.assertIn(op.name, self.ALLOWED, f"op {k}")
+            if op.condition is not None:
+                conds += 1
+                self.assertIn(op.condition, written, f"op {k} {op.name} reads an unwritten bit")
+            if op.name == "HMR":
+                hmr += 1
+                self.assertNotIn(op.qubits[0], syn, f"op {k}: HMR on a syndrome qubit")
+                written.add(op.bits[0])
+            elif op.name in ("BIT_STORE0", "BIT_STORE1", "BIT_INVERT"):
+                written.add(op.bits[0])
+            elif op.name == "R":
+                resets += 1
+                q = op.qubits[0]
+                self.assertNotIn(q, syn, f"op {k}: R on a syndrome qubit")
+                self.assertIn(last.get(q), (None, "HMR", "R"), f"op {k}: R on a dirty qubit")
+            for q in op.qubits:
+                last[q] = op.name
+        self.assertTrue(hmr and resets and conds)
 
 
 @unittest.skipIf(km is None, "kickmix not installed")
@@ -90,3 +150,7 @@ class FullInstanceSchema(unittest.TestCase):
             self.assertTrue(all(isinstance(x, km.q if name[0] == "S" else km.b) for x in reg))
         self.assertEqual(circuit.operation_statistics().num_toffoli_like, 275584)
         self.assertNotIn("Z_POW", str(circuit.operation_statistics()))
+
+
+if __name__ == "__main__":
+    unittest.main()
