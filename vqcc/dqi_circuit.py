@@ -20,7 +20,6 @@ the E_j input bits (``mask=``) and those uncomputation outcomes.
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 from typing import Callable
 
 import kickmix as km
@@ -315,4 +314,8 @@ def build_dqi_circuit(params: DqiParams | None = None, hook: Callable | None = N
 
 
 def canonical_fingerprint(circuit: km.Circuit) -> str:
-    return hashlib.sha256(str(circuit).encode()).hexdigest()
+    """Platform-independent fingerprint (shares the invsqrt SSA rewrite of classical bit ids)."""
+
+    from vqcc.invsqrt_circuit import canonical_fingerprint as _fp
+
+    return _fp(circuit)

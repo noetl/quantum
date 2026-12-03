@@ -46,96 +46,15 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from vqcc.official_verifier import (  # noqa: E402
-    FIXTURE_MARKER, OFFICIAL_SCRIPTS, _launch_environment, parse_verifier_stdout)
+from vqcc.generate_common import (  # noqa: E402,F401
+    _data_dir, _sha256_file, launch_env, probe_kickmix, run_verifier)
+from vqcc.official_verifier import FIXTURE_MARKER, OFFICIAL_SCRIPTS  # noqa: E402
 
 REFERENCE_SCORE = 2076774.233715282
 # The competition dataset files of 2026-10-22; a run only counts as official with these.
 OFFICIAL_VERIFIER_SHA256 = "ddef520dec6b68d1cf0a6f328ddd36d79eb84570b9192cf3f7acaf073f06733a"
 OFFICIAL_KICKMIX_SHA256 = "c66b3216c4029e0cdfd09054306aa0feadf53ab2f50c1164e37f752874e5005e"
 DEFAULT_SALTS = ",noetl-s1,noetl-s2"  # the empty salt is the verifier's default seeding
-
-
-def _sha256_file(path: Path) -> str | None:
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
-        return None
-
-
-def _data_dir(arg: str | None) -> Path:
-    if arg:
-        return Path(arg)
-    env = os.environ.get("VQCC_DATA_DIR")
-    return Path(env) if env else ROOT / "data"
-
-
-def launch_env(root: Path, script: Path, official: bool) -> tuple[Path, dict[str, str]]:
-    """cwd and env of the verifier; official puts ``<data>/kickmix`` first on PYTHONPATH and
-    drops the caller's inherited PYTHONPATH (the dataset dir itself stays trusted)."""
-
-    cwd, env, _ = _launch_environment(root, script)
-    if official:
-        inherited = os.environ.get("PYTHONPATH")
-        current = env.get("PYTHONPATH", "")
-        if inherited and current.endswith(inherited):
-            current = current[: -len(inherited)].rstrip(os.pathsep)
-        env["PYTHONPATH"] = os.pathsep.join(p for p in (str(root / "kickmix"), current) if p)
-    return cwd, env
-
-
-def probe_kickmix(cwd: Path, env: dict[str, str], root: Path) -> tuple[str | None, str | None]:
-    """Import kickmix in a subprocess with the verifier's env: (file, None) or (None, error)."""
-
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-c", "import kickmix; print(kickmix.__file__)"],
-            cwd=str(cwd), env=env, capture_output=True, text=True, timeout=120)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return None, f"probe could not run: {exc}"
-    lines = (proc.stdout or "").strip().splitlines()
-    if proc.returncode != 0 or not lines:
-        return None, f"import kickmix failed: {(proc.stderr or '').strip()[-300:]}"
-    file = lines[-1]
-    try:
-        inside = Path(file).resolve().is_relative_to((root / "kickmix").resolve())
-    except (OSError, ValueError):
-        inside = False
-    if not inside:
-        return file, f"kickmix resolved to {file}, not under {root / 'kickmix'}"
-    return file, None
-
-
-def run_verifier(script: Path, root: Path, circuit: Path, salt: str, extra: list[str],
-                 timeout: int | None, official: bool = False) -> dict:
-    """One official run; returns {"ok": bool, "json": dict|None, "stderr": str, ...}."""
-
-    cwd, env = launch_env(root, script, official)
-    command = [sys.executable, str(script), str(circuit), *extra]
-    if salt:
-        command += ["--salt", salt]
-    try:
-        proc = subprocess.run(command, cwd=str(cwd), env=env, capture_output=True,
-                              text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "salt": salt, "reason": f"verifier exceeded {timeout}s",
-                "json": None}
-    except OSError as exc:
-        return {"ok": False, "salt": salt, "reason": f"could not start verifier: {exc}",
-                "json": None}
-    parsed = parse_verifier_stdout(proc.stdout or "")
-    payload = None
-    try:
-        payload = json.loads(proc.stdout)
-    except (ValueError, TypeError):
-        pass
-    ok = (proc.returncode == 0 and parsed["cost_parse"] == "json_score"
-          and isinstance(payload, dict) and payload.get("status") == "PASS")
-    return {"ok": ok, "salt": salt, "exit_code": proc.returncode, "json": payload,
-            "reason": None if ok else f"verifier exit {proc.returncode}, "
-                                     f"parse {parsed['cost_parse']}: "
-                                     f"{(proc.stdout or proc.stderr or '').strip()[:400]}",
-            "stderr_tail": (proc.stderr or "")[-400:]}
 
 
 def main(argv: list[str] | None = None) -> int:

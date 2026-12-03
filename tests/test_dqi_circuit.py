@@ -77,3 +77,16 @@ class SmallInstances(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(km is None, "kickmix not installed")
+class FullInstanceSchema(unittest.TestCase):
+    def test_register_schema_and_forward_cost(self):
+        circuit = build_dqi_circuit(DqiParams(), stop_after="bm_forward")
+        regs = circuit.register_data
+        self.assertEqual(set(regs), {f"S{i}" for i in range(70)} | {f"E{j}" for j in range(4095)})
+        for name, reg in regs.items():
+            self.assertEqual(len(reg), 12)
+            self.assertTrue(all(isinstance(x, km.q if name[0] == "S" else km.b) for x in reg))
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like, 275584)
+        self.assertNotIn("Z_POW", str(circuit.operation_statistics()))
