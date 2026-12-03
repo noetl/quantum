@@ -1,7 +1,9 @@
 # Tasks
 
-One directory per competition task. `generate.py` is still not a generator.
-Running it prints a blocked or not-implemented message and writes no circuit.
+One directory per competition task. `invsqrt/generate.py` and `dqi/generate.py` are generators: each builds the circuit, runs
+the official verifier and writes the circuit only if every run passes (otherwise it refuses and
+writes nothing). `dfthcsos/generate.py` is still not a generator: it prints a
+blocked or not-implemented message and writes no circuit.
 Rewriting a verified baseline is `playbooks/vqcc_optimize.yaml`, not these
 scripts. User story 2 says a task with no generator must not receive a
 placeholder file.

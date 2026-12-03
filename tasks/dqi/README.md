@@ -27,11 +27,23 @@ Local official runs; nothing was submitted to Kaggle.
 
 ## Originality
 
-The decoder is our own design: a Berlekamp-Massey (BM) key-equation solver run as a reversible
-compute / use / uncompute ("Bennett") sandwich, then Forney + Chien.  It is not the Proos-Zalka
-synchronized extended Euclid of the reference circuit, and nothing is derived from the reference
-circuit, the sample submission or any public competitor circuit (`portfolio/` was not read).  The
-only inputs were the verifier's docstring/cost model and the kickmix API.
+This is an independent implementation and architecture using standard Berlekamp-Massey (BM),
+Forney and Chien, run as a reversible compute / use / uncompute ("Bennett") sandwich.  It is not
+derived from the reference circuit (which uses a Proos-Zalka synchronized extended Euclid), the
+sample submission or any public competitor circuit (`portfolio/` was not read).  The only inputs
+were the verifier's docstring/cost model and the kickmix API.  This is a statement of how it was
+built, not a proof of absolute provenance.
+
+## Parameter and provenance notes
+
+`build_dqi_circuit` raises `ValueError` unless `m == 2^degree - 1`: Chien scales the locator and
+evaluator by one position step per E_j, which restores their start values (assumed by the Omega
+deletion and reverse BM) only after a full field order.  `official_full` also requires that the
+kickmix imported in the *building* process is the pinned `kickmix.so` (realpath and sha256).
+`tests/test_dqi_circuit.py` scans the whole small circuit's op stream (measurements are only
+`HMR`, never on syndrome qubits; conditions read only E_j bits or earlier HMR/BIT_* outcomes;
+`R` only on fresh or HMR/R-cleaned qubits) and runs an integrated degree-12 circuit through the
+Codex/tower inverse.
 
 ## Physical validity
 

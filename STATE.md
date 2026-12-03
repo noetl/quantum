@@ -1,6 +1,6 @@
 # VQCC state: the single source of truth
 
-**As of 2026-11-20 (UTC).** This file is the canonical snapshot. The wiki
+**As of 2026-12-02 (UTC).** This file is the canonical snapshot. The wiki
 [Status](https://github.com/noetl/quantum/wiki/Status) page, issues
 [#19](https://github.com/noetl/quantum/issues/19),
 [#9](https://github.com/noetl/quantum/issues/9) and
