@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate the original dfthcsos ANGLE_k family; write it only if the official verifier passes.
 
+    python tasks/dfthcsos/generate.py --words codex --brot 10 --batch-size auto --ancillas auto  # recommended
     python tasks/dfthcsos/generate.py --words baseline12 --brot 12 --batch-size 8
     python tasks/dfthcsos/generate.py --words baseline12 --brot 12 --batch-size 9
     python tasks/dfthcsos/generate.py --words nearest --brot 13 --batch-size 8
@@ -52,6 +53,7 @@ REFERENCE_SCORE = 3355599588.3155375
 QUBIT_CAP = 128
 DEFAULT_SHOTS = 64
 DEFAULT_SALTS = ",noetl-s1,noetl-s2"  # the empty salt is the verifier's default seeding
+PROFILES = ("fast", "balanced", "thorough")
 OFFICIAL_KICKMIX_SHA256 = "c66b3216c4029e0cdfd09054306aa0feadf53ab2f50c1164e37f752874e5005e"
 #: sha256 of the competition files of the dfthcsos verifier (relative to ``<data>/verifiers``).
 OFFICIAL_VERIFIER_FILES = {
@@ -88,9 +90,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="J, words per circuit (K = ceil(75/J) circuits), or 'auto': minimise "
                          "the predicted T_total*Q_total (vqcc/dfthcsos_plan.py)")
     ap.add_argument("--words", choices=("baseline12", "nearest", "codex"), default="baseline12")
-    ap.add_argument("--profile", default="default",
-                    help="quantizer profile passed to vqcc.dfthcsos_words.build_table "
-                         "(--words codex)")
+    ap.add_argument("--profile", default="balanced",
+                    help="quantizer profile of vqcc.dfthcsos_words.build_table (--words codex): "
+                         "fast | balanced | thorough (default balanced)")
     ap.add_argument("--words-npz", dest="words_npz", metavar="PATH",
                     help="prebuilt table npz (words, tree_edges, W, H2_I, brot) from outside the "
                          "repo; replaces --words, its brot must equal --brot")
@@ -113,6 +115,10 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError:
         print("dfthcsos: refused. --batch-size / --ancillas take an integer or 'auto'. "
               "Nothing was written.")
+        return 2
+    if args.profile not in PROFILES:
+        print(f"dfthcsos: refused. unknown --profile {args.profile!r}; choose one of "
+              f"{', '.join(PROFILES)}. Nothing was written.")
         return 2
     if args.words_npz is not None and args.words == "codex":
         print("dfthcsos: refused. --words-npz replaces --words codex; pass only one. "
@@ -300,7 +306,8 @@ def main(argv: list[str] | None = None) -> int:
             "salts": [r["salt"] for r in runs],
             "words_table": table["info"],
             "auto_prediction": predicted[:8] if predicted else None,
-            "params": {"brot": args.brot, "batch_size": args.batch_size, "words": args.words,
+            "params": {"brot": args.brot, "batch_size": args.batch_size,
+                       "words": "words-npz" if args.words_npz is not None else args.words,
                        "max_anc": max_anc, "selection_bits": sel_bits,
                        "circuits": len(circuits)},
             "loaders": [{"kept_levels": list(p.kept), "model_toffoli": p.toffoli,

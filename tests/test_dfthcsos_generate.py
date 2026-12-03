@@ -322,6 +322,58 @@ class GeneratorTests(unittest.TestCase):
                                  "--words-npz", str(path), "--words", "codex", "--brot", "11"])
             self.assertEqual(code, 2)
 
+    def test_profile_default_is_balanced_and_validated(self):
+        table = self._table()
+        with tempfile.TemporaryDirectory() as tmp, self._stub_words(lambda b: table) as calls:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
+                                 "--words", "codex", "--salts", ""])
+            self.assertEqual(code, 0)
+            self.assertEqual(calls[0][1:], (12, "balanced"))
+            report = json.loads((tmp / "o" / "d.dev.report.json").read_text())
+            self.assertEqual(report["words_table"]["profile"], "balanced")
+            self.assertEqual(report["params"]["words"], "codex")
+            code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "p" / "d"),
+                                    "--words", "codex", "--profile", "default", "--salts", ""])
+            self.assertEqual(code, 2)
+            self.assertIn("--profile", text)
+            self.assertFalse((tmp / "p").exists())
+            self.assertEqual(len(calls), 1)  # the quantizer never ran
+
+    def test_words_npz_codex_layout_and_report_source(self):
+        table = self._table(brot=11, seed=5)
+        extra = dict(U=np.zeros((2, 3, 76), np.float32), H1_I=np.zeros(3), Hsym_lower=np.zeros(3))
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            path = tmp / "cand.npz"
+            np.savez(path, angle_words=table["words"], tree_edges=table["tree_edges"],
+                     W=table["W"], H2_I=table["H2_I"], brot=np.int64(11), **extra)
+            code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
+                                 "--words-npz", str(path), "--brot", "11", "--salts", ""])
+            self.assertEqual(code, 0)
+            report = json.loads((tmp / "o" / "d.dev.report.json").read_text())
+            self.assertEqual(report["params"]["words"], "words-npz")
+            self.assertEqual(report["words_table"]["method"], "words-npz")
+            # both keys, equal: accepted; both keys, different: refused, nothing written
+            both = tmp / "both.npz"
+            np.savez(both, words=table["words"], angle_words=table["words"],
+                     tree_edges=table["tree_edges"], W=table["W"], H2_I=table["H2_I"],
+                     brot=np.int64(11))
+            code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "r" / "d"),
+                                 "--words-npz", str(both), "--brot", "11", "--salts", ""])
+            self.assertEqual(code, 0)
+            bad = tmp / "bad.npz"
+            np.savez(bad, words=table["words"], angle_words=table["words"] ^ 1,
+                     tree_edges=table["tree_edges"], W=table["W"], H2_I=table["H2_I"],
+                     brot=np.int64(11))
+            code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "q" / "d"),
+                                    "--words-npz", str(bad), "--brot", "11", "--salts", ""])
+            self.assertEqual(code, 2)
+            self.assertIn("differ", text)
+            self.assertFalse((tmp / "q").exists())
+
     def test_auto_batch_and_ancillas(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

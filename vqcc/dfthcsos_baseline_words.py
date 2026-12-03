@@ -184,10 +184,20 @@ def load_words_npz(path, brot: int) -> dict:
 
     path = Path(path)
     with np.load(path, allow_pickle=False) as z:
-        missing = [k for k in (*TABLE_KEYS, "brot") if k not in z.files]
+        files = set(z.files)
+        # Codex's save_candidate layout calls the words ``angle_words`` (extra keys U, H1_I,
+        # Hsym_lower are ignored: the submission's U is decoded from the words).
+        if "words" in files and "angle_words" in files and not np.array_equal(
+                z["words"], z["angle_words"]):
+            raise ValueError(f"{path} has both 'words' and 'angle_words' and they differ")
+        keys = [k for k in (*TABLE_KEYS, "brot") if k != "words"]
+        missing = [k for k in keys if k not in files]
+        if "words" not in files and "angle_words" not in files:
+            missing.append("words")
         if missing:
             raise ValueError(f"{path} lacks keys {missing}")
-        table = {k: np.array(z[k]) for k in (*TABLE_KEYS, "brot")}
+        table = {k: np.array(z[k]) for k in keys}
+        table["words"] = np.array(z["words" if "words" in files else "angle_words"])
     file_brot = int(np.asarray(table.pop("brot")).reshape(-1)[0])
     if file_brot != brot:
         raise ValueError(f"{path} was built for brot {file_brot}, but --brot is {brot}")
