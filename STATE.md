@@ -80,9 +80,9 @@ used, never `--seed`.
 `tasks/dqi/generate.py` builds our own Berlekamp-Massey + Forney/Chien decoder (see
 `tasks/dqi/README.md`; classical model `vqcc/dqi_decoder_model.py`) and writes it only if the
 official verifier passes at every salt. Official local runs on the AMD box (not Kaggle; nothing
-submitted): Q 3,162, T 873,098, 0 failures in 102,400 shots at `""`, `noetl-s1`, `noetl-s2`,
-score 10,399,044,900,062, **2.35x** the reference (24,439,466,758,900). Circuit sha256
-`f884003c1e42d9fcf25b6d7e5f95ba9be485d8056ce83c4bc00959a2fbb2c809`.
+submitted): Q 3,150, T 873,098, 0 failures in 102,400 shots at `""`, `noetl-s1`, `noetl-s2`,
+score 10,320,264,540,539, **2.37x** the reference (24,439,466,758,900). Circuit sha256
+`875b0624f4a7ae48074f6918f45f44d676153204b41d41aa141d7ba7d6f306bc`.
 
 ## Original invsqrt generator (branch `feat/invsqrt-original-generator`, not merged)
 

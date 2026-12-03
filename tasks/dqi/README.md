@@ -14,14 +14,14 @@ shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures 
 
 | | reference | this generator |
 | --- | --- | --- |
-| Q | 1,893 | **3,162** |
+| Q | 1,893 | **3,150** |
 | T (mean Toffoli per shot) | 5,725,109.13 | **873,098** (static: no data-dependent gate) |
 | failures / 102,400 shots | | **0 value, 0 phase**, on all 3 salts |
 | eps+, R | | 8.66e-4, 1.19126 |
-| score | 24,439,466,758,900 | **10,399,044,900,062** |
-| ratio | 1.0 | **2.350x** |
+| score | 24,439,466,758,900 | **10,320,264,540,539** |
+| ratio | 1.0 | **2.368x** |
 
-`dqi.kmb` sha256 `f884003c1e42d9fcf25b6d7e5f95ba9be485d8056ce83c4bc00959a2fbb2c809`
+`dqi.kmb` sha256 `875b0624f4a7ae48074f6918f45f44d676153204b41d41aa141d7ba7d6f306bc`
 (42,104,479 operations, 410 MB; never committed, `submissions/` and `out-dqi/` are git-ignored).
 Local official runs; nothing was submitted to Kaggle.
 
@@ -84,14 +84,27 @@ E. **Reverse BM**: steps `69..0` run the exact inverse of A (the update is XOR, 
 | section | Toffoli predicted | Toffoli measured | peak Q after it |
 | --- | --- | --- | --- |
 | alloc (S 840, slots 840, flags 70, Lam 432, Bt 432, b 12, L 6) | 0 | 0 | 2,632 |
-| A forward BM (d-sums 1890 x 63, updates 1890 x 63, 70 inverses, CSWAP, flags) | ~280k | 275,584 | 2,731 |
+| A forward BM (d-sums 1890 x 63, updates 1890 x 63, 70 inverses, CSWAP, flags) | ~280k | 275,584 | 2,719 |
 | B Omega (630 products) | 39,690 | 39,690 | 3,052 |
-| C Chien (4095 x (11 + 12 + 75)) | 401,310 | 401,310 | 3,162 |
+| C Chien (4095 x (11 + 12 + 75)) | 401,310 | 401,310 | 3,150 |
 | D Omega uncompute | 0 | 0 | |
 | E reverse BM (no d recomputation) | ~160k | 156,514 | |
-| **total** | ~0.9M | **873,098** | **3,162** |
+| **total** | ~0.9M | **873,098** | **3,150** |
 
-Peak is in Chien: 3,052 base + flag tree 11 + `mu` 12 + inverse 87.
+Peak is in Chien: 3,052 base + flag tree 11 + `mu` 12 + inverse 75 (the inverse works in place on
+`mu` / `bq` and restores it on deletion, `init_gf_inverse(..., in_place=True)`; it was 87 with a
+12-qubit input copy, Q 3,162).
+
+### Q reductions tried
+
+* **Destructive-input inverse: done, -12 Q**, same 75 Toffoli.  `mu` (Chien) and `bq` (BM update)
+  are idle while the inverse lives, so the in-place variant is safe at both call sites.
+* **Transient swap flag `f`: does not hold, left out.**  The claim `f_r = (2 L_after > r+1)` is false:
+  an unswapped step with `d != 0` and `2 L_old >= r+2` also has `2 L_after > r+1`.  Checked on
+  300 random syndrome sets: 3 mismatches, and the triples `(r, L_after, d != 0)` are genuinely
+  ambiguous (3 keys map to both `f=0` and `f=1`), so the reverse pass cannot recover `f` from `L`
+  and the slot.  Equivalent exact form: `f_r = (L_r != L_{r-1})`, which needs the L history
+  (more than the 70 bits it would replace).
 
 ## Next ideas (not done)
 
