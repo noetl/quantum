@@ -28,10 +28,10 @@ submitted. Detail: [`STATE.md`](https://github.com/noetl/quantum/blob/main/STATE
 
 | Task | Local ratio vs reference | Where |
 | :-- | :-- | :-- |
-| invsqrt | **11.075x** (score 187,519.10; 6.9384x on main after [PR #38](https://github.com/noetl/quantum/pull/38)) | branch `feat/invsqrt-cost-round2` (local, not pushed) |
+| invsqrt | **11.075x** (score 187,519.10; 6.9384x on main after [PR #38](https://github.com/noetl/quantum/pull/38)) | branch `feat/invsqrt-cost-round2` (this PR) |
 | dfthcsos | **1.1994x** (score 2,797,746,585.77) | [PR #40](https://github.com/noetl/quantum/pull/40), merged |
-| dqi | **3.0038x** (Q 2,730, T 916,412) | branch `feat/dqi-euclid-decoder` (this PR); 2.368x on main after [PR #39](https://github.com/noetl/quantum/pull/39) |
-| **Geometric mean** | **3.4171x** (local calculation = cbrt(11.075 x 3.0038 x 1.1994); 3.1567x with dqi at main's 2.368x) | |
+| dqi | **3.0038x** (Q 2,730, T 916,412) | [PR #41](https://github.com/noetl/quantum/pull/41), merged (2.368x after [PR #39](https://github.com/noetl/quantum/pull/39)) |
+| **Geometric mean** | **3.4171x** (local calculation = cbrt(11.075 x 3.0038 x 1.1994)) | |
 
 The leaderboard score is the geometric mean of the three per-task ratios (per this page), so this
 is the number comparable to the Track A and B rows above, not a Kaggle measurement.
