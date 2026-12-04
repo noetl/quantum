@@ -99,6 +99,20 @@ class ModelAndCircuitTests(unittest.TestCase):
         w = self.params.w
         for a in (1 << (self.params.k - 2), 300, 511):
             edges += [a << w, (a << w) - 1, ((a + 1) << w) - 1]
+        # window corner cases: inputs where a level's two's-complement window borrows from
+        # (A < 0) or carries into (A >= 2**win) the high part H, and the extreme row sums
+        allx = np.arange(1, ic.MAX_X + 1, dtype=np.int64)
+        s_all, X_all, levels_all = ic.evaluate_levels(self.params, self.design.tables, allx)
+        A_all = X_all >> self.params.w
+        for lvl in range(self.params.degree):
+            total = levels_all[lvl] - self.design.tables[lvl][A_all]
+            low = self.design.tables[lvl][A_all] & ((1 << self.design.win[lvl]) - 1)
+            window = low + total
+            for mask in (window < 0, window >= (1 << self.design.win[lvl])):
+                idx = np.flatnonzero(mask)
+                self.assertGreater(len(idx), 0, f"level {lvl}: window corner case never occurs")
+                edges += [int(allx[i]) for i in idx[:: max(1, len(idx) // 12)][:12]]
+            edges += [int(allx[np.argmin(total)]), int(allx[np.argmax(total)])]
         xs = np.unique(np.r_[[e for e in edges if 1 <= e <= ic.MAX_X],
                              rng.integers(1, ic.MAX_X + 1, 1500)]).astype(np.int64)
         batch = 128
@@ -131,7 +145,7 @@ class ModelAndCircuitTests(unittest.TestCase):
 # 7711afb13a720297cebc0026ae2373d8d7557894ea63b00e7263898ce2380f0e).  The canonical
 # fingerprint (SSA-style: every classical-bit write gets a fresh id; immune to the builder's
 # free-list reuse order) is identical on every machine.
-FROZEN_CANONICAL_FINGERPRINT = "993c925a2f1891efef7757cc902fe4d7cd8623c005593bb2eecdef3ba3527880"
+FROZEN_CANONICAL_FINGERPRINT = "118df87397753aabd75facb63e2cb18de9af07d46247d9a0c44929cb1319eb72"
 
 
 @unittest.skipIf(km is None, "kickmix is not installed")
@@ -170,7 +184,7 @@ class FrozenTableTests(unittest.TestCase):
         self.assertLess(design.worst_ratio, 1.0)
         circuit = ic.build_invsqrt_circuit(self.params)
         self.assertEqual(ic.canonical_fingerprint(circuit), FROZEN_CANONICAL_FINGERPRINT)
-        self.assertEqual(circuit.num_qubits, 127)
+        self.assertEqual(circuit.num_qubits, 103)
 
     def test_canonical_fingerprint_ignores_classical_bit_numbering_and_reuse_order(self) -> None:
         ic = self.ic
