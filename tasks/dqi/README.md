@@ -252,7 +252,9 @@ report `params`.
   in-place scalings = 70 products, exactly the 70 rescale products it saves.  Computing
   `Omega/Lam_0` with an MBU-cleared `tmp` saves one product per k but Forney then needs an extra
   product per Chien position.  Neither helps.
-* Chien Q: 89 qubits live per position (11 tree + 75 + 3 + 3 masked).  Masking the GF(8) input
+* Chien Q (round 3a numbers): 89 qubits live per position (11 tree + 75 + 3 + 3 masked).  In
+  round 3b (streamed inverse) this is 11 + 33 + 1 = 45 per position (peak Q 2,676), and the
+  argument below is unchanged.  Masking the GF(8) input
   instead of the output, or folding the flag into the last tree AND, needs the same 3 extra
   qubits or more ANDs; 1 Q is worth ~0.07%.
 * Step 0 has `Lam_0 = 1` known, so its d-product could be CNOTs (-42 T, 0.006%): not worth a

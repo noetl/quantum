@@ -149,11 +149,11 @@ ROUND2 = dict(multiplier="kickmix", chien="mu", omega_inverse="copy", bm_bound="
 """``DqiParams(**ROUND2)`` reproduces the round-2 circuit (Q 2,730, T 916,412) exactly."""
 
 ROUND3A = dict(bm_bound="full", inverse_gf64="karatsuba")
-"""(``inverse_streamed`` resolves to off with the Karatsuba inverse.)"""
+"""``DqiParams(**ROUND3A)`` reproduces round 3a (commit 6ecd505: Q 2,720, T 728,147) exactly
+(``inverse_streamed`` resolves to off with the Karatsuba inverse)."""
 
 ROUND3B_B2 = dict(inverse_streamed="off")
 """``DqiParams(**ROUND3B_B2)``: round 3b after B1+B2 (commit 8a8bd05: Q 2,711, T 637,094)."""
-"""``DqiParams(**ROUND3A)`` reproduces round 3a (commit 6ecd505: Q 2,720, T 728,147) exactly."""
 
 
 class _Inverse:
@@ -410,7 +410,8 @@ class _Builder:
     def rescale(self, sk, c, cinv, tmp):
         """``sk := c * sk`` in place (c, cinv readable, c != 0): tmp = c sk; sk ^= cinv tmp (= 0);
         swap tmp into sk's qubits (the verifier needs the S{i} qubits themselves).  ``tmp`` is a
-        caller-owned 12-qubit register that is |0> before and after; 2 x 63 Toffoli."""
+        caller-owned 12-qubit register that is |0> before and after; 2 x 42 Toffoli (mul42) or
+        2 x 63 (kickmix multiplier)."""
 
         b = self.b
         if self.p.mul_impl == "mul42":
@@ -424,8 +425,16 @@ class _Builder:
 
     def omega_inplace(self, lam, forward: bool):
         """Forward: S_k := Omega_k = Lam_0 S_k + sum_{i>=1} Lam_i S_{k-i}, k descending (the lower
-        S are still original).  Reverse: ascending, exact inverse.  g = 1/Lam_0 is held (out of
-        place, so Lam_0 stays readable) during the whole pass.
+        S are still original).  Reverse: ascending, exact inverse.  g = 1/Lam_0 must be readable
+        next to Lam_0 during the whole pass; three modes:
+
+        * streamed inverse (B4, ``omega_inverse`` reported as ``copy_recompute``): the in-place
+          streamed inverse is computed, CNOT-copied into a 12-qubit ``g`` and deleted at once;
+          after the pass it is recomputed to erase the copy (``g`` back to exactly |0>).
+        * ``omega_inverse="readable"`` (codex inverse): in-place inverse whose handle keeps both
+          1/Lam_0 and Lam_0 readable for the whole pass; deleted at the end.
+        * ``omega_inverse="copy"``: out-of-place inverse (Lam_0 stays untouched), held for the
+          whole pass and deleted at the end.
 
         Invariant Lam_0 != 0 (needed for g and for ``tmp`` to end exactly |0>).  Proof: Lam_0 = 1
         and Bt_0 = 0 initially (Bt starts as x).  Bt := x*Bt keeps Bt_0 = 0 after every step, and a
@@ -469,8 +478,10 @@ class _Builder:
             y, tok = self.inv.init(lam[0], in_place=True)
             self.b.cx(y, g)  # g is exactly |0> again
             self.inv.delete(lam[0], tok)
-            # X-basis HMR of a qubit that is exactly |0>: outcome-independent, no phase fix-up
-            # needed (a nonzero g would show up as phase errors in the simulations).
+            # Hard reset of g before freeing it.  g is deterministically |0> here, so this X-basis
+            # HMR is outcome-independent and needs no phase fix-up; it is not needed for
+            # correctness (free(g) would do) but is kept so the circuit stays byte-identical.
+            # (In the simulations a nonzero g would show up as phase errors.)
             bits = self.b.alloc_bits(self.p.degree)
             self.b.hmr(g, bits)
             self.b.free(bits)

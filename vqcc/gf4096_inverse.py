@@ -24,8 +24,9 @@ points x a rank-3 GF(4) product, interpolation and reduction folded into the out
 inverse, round 2 / round 3a).  Inverse cost: 15 + 6 + 3 + 6 + 6 + 15 + 15 = 66 ANDs.
 
 All nonlinear work is emitted with :meth:`kickmix.CircuitBuilder.init_and`.
-The handle retains its 66 (75) AND targets and (unless ``in_place``) a 12-qubit linear copy of the input;
-``del_gf_inverse`` reverses the Clifford network and clears every AND with
+The handle retains its 66 (75) AND targets (``streamed``: only the 30 semantic tower-node qubits,
++3 with ``mask``; every AND is cleared during init) and (unless ``in_place``) a 12-qubit linear
+copy of the input; ``del_gf_inverse`` reverses the Clifford network and clears every AND with
 ``del_and``.  Thus deletion contains only X-basis ``HMR`` measurements and
 their Clifford/classically-controlled phase corrections--never a Z-basis
 measurement of data.  Kickmix's computational-basis simulator cannot prepare
@@ -42,7 +43,8 @@ import kickmix as km
 
 
 INVERSE_TOFFOLI = 66
-"""Measured Toffoli-like count of ``init_gf_inverse`` plus deletion (default ``gf64="rank15"``)."""
+"""Measured Toffoli-like count of ``init_gf_inverse`` plus deletion (default ``gf64="rank15"``;
+69 with ``mask``, see :data:`MASK_EXTRA` and :func:`inverse_cost`)."""
 
 PEAK_EXTRA_QUBITS = 78
 """Live qubits added by one inverse, including its 12-qubit result."""
