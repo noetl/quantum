@@ -86,6 +86,13 @@ improvement (PR #41, merged into main) measures, local official runs on the AMD 
 score 8,136,222,006,454.628, **3.0038x** the reference (24,439,466,758,900.453). Circuit sha256
 `c8d75a8da7e5e7d3f13ef44a3ae94c35dace4b3aeceda3a5fcc88d2eb5227ce0` (Omega in place in S, last swap flag f_69 dropped).
 
+Round 3 (branch `feat/dqi-chien-round3`, not merged yet): own 42-AND GF(2^12) multiplier
+(`vqcc/gf4096_mul.py`) for every product and the Chien tower inverse in place on u, masked by
+the zero flag.  Local official run on MS-A2 (`official_full: true`, 3 salts, 102,400 shots each,
+0 value / 0 phase errors): Q 2,720, T 728,147, eps+ 8.66e-4, R 1.19126, score
+6,417,466,368,792.71, **3.8083x** the reference. Circuit sha256
+`ab675bb715c0780312735c9e60fa008feff6180e36f6363fe4e23a5727fa5cc4`. Nothing submitted.
+
 ## Original dfthcsos generator (merged to main in PR #40)
 
 `tasks/dfthcsos/generate.py` builds our own `ANGLE_k` loaders (`vqcc/dfthcsos_qrom.py`: unary

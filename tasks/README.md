@@ -11,7 +11,7 @@ placeholder file.
 | Directory | Deliverable | Cost, as far as the sources agree |
 | --- | --- | --- |
 | `invsqrt/` | `invsqrt.kmb` or `invsqrt.kmx` | `Q × (Toffoli + T/4)` |
-| `dqi/` | `dqi.kmb` or `dqi.kmx` | `R(ε⁺) × Q² × T`; own generator, 3.004x the reference (see `dqi/README.md`) |
+| `dqi/` | `dqi.kmb` or `dqi.kmx` | `R(ε⁺) × Q² × T`; own generator, 3.808x the reference (see `dqi/README.md`) |
 | `dfthcsos/` | `dfthcsos/angle_k_0..N` and `submission.npz` | `λ_eff × T × Q`; own generator + Codex's quantizer, 1.1994x the reference (1.05x on the baseline words) (see `dfthcsos/README.md`) |
 
 Full formulas, constraints, and the unconfirmed marks are in
