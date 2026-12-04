@@ -106,6 +106,15 @@ class DqiParams:
             raise ValueError(f"unknown inverse_gf64 {self.inverse_gf64!r}")
         return self.inverse_gf64
 
+    def variant(self) -> dict:
+        """Every option as actually used (resolved "auto" values), for reports."""
+
+        codex = self.inverse_impl == "codex"
+        return {"m": self.m, "n": self.n, "degree": self.degree, "inverse": self.inverse_impl,
+                "inverse_gf64": self.inverse_gf64_impl if codex else None,
+                "multiplier": self.mul_impl, "chien": self.chien_impl,
+                "omega_inverse": self.omega_inverse_impl, "bm_bound": self.bm_bound_impl}
+
     @property
     def omega_inverse_impl(self) -> str:
         if self.omega_inverse == "auto":

@@ -119,6 +119,20 @@ class SmallInstances(unittest.TestCase):
         n = 4
         self.assertEqual(t75 - t66, 9 * (2 * n + 2 + 4095))
 
+    def test_variant_report(self):
+        """B3: the report records every option as used (round 3b defaults, ROUND2, ROUND3A)."""
+        v = DqiParams().variant()
+        self.assertEqual({k: v[k] for k in ("inverse", "inverse_gf64", "multiplier", "chien",
+                                            "omega_inverse", "bm_bound")},
+                         {"inverse": "codex", "inverse_gf64": "rank15", "multiplier": "mul42",
+                          "chien": "masked", "omega_inverse": "readable", "bm_bound": "half"})
+        v2 = DqiParams(**ROUND2).variant()
+        self.assertEqual((v2["multiplier"], v2["chien"], v2["omega_inverse"], v2["bm_bound"],
+                          v2["inverse_gf64"]), ("kickmix", "mu", "copy", "full", "karatsuba"))
+        v3 = DqiParams(**ROUND3A).variant()
+        self.assertEqual((v3["bm_bound"], v3["inverse_gf64"]), ("full", "karatsuba"))
+        self.assertIsNone(DqiParams(m=15, n=4, degree=4).variant()["inverse_gf64"])
+
     def test_option_validation(self):
         with self.assertRaises(ValueError):
             build_dqi_circuit(DqiParams(m=15, n=4, degree=4, chien="masked"))
