@@ -378,13 +378,16 @@ def _shift_right(b, reg, sh: int, control, length: int):
         b.cswap(control, reg[p], reg[p + sh])
 
 
-def _denorm_chain_lengths(w0: int) -> list[tuple[int, int]]:
-    """(shift, chain length) of the denormaliser stages 8, 4, 2, 1 for s in 0..10."""
+def _denorm_chain_lengths(w0: int) -> list[tuple[int, int, int]]:
+    """(flag index, shift, chain length) of the denormaliser stages in the order they are
+    applied, for s in 0..10.  Small shifts first: a stage only has to swap the bits that
+    can be occupied so far, i.e. ``w0`` plus the largest shift already applied for any
+    s that needs this stage (smallest-first needs 118 swaps for w0 = 28, largest-first 128)."""
 
     out = []
-    for sh in (8, 4, 2, 1):
-        before = max(s & ~(2 * sh - 1) for s in range(11) if s & sh)
-        out.append((sh, w0 + before))
+    for sh in (1, 2, 4, 8):
+        before = max(s & (sh - 1) for s in range(11) if s & sh)
+        out.append((3 - (sh.bit_length() - 1), sh, w0 + before))  # flag j <-> s bit 3 - j
     return out
 
 
@@ -633,7 +636,7 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
     theta_reg = km.array(lr[0] + list(extra))
     # s bit of weight 8 is flags[0] (the 16-bit normaliser stage), 4 -> flags[1], ...
     chains = _denorm_chain_lengths(w0)
-    for idx, (sh, length) in enumerate(chains):
+    for idx, sh, length in chains:
         _shift_left(b, theta_reg, sh, flags[idx], length)
     if _stop == "denorm":
         return b.finish_circuit()
@@ -644,7 +647,7 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
         b.z_pow(theta_reg[jbit], Fraction(1, 2 ** (top - jbit - 1)))
 
     # --- undo
-    for idx, (sh, length) in reversed(list(enumerate(chains))):
+    for idx, sh, length in reversed(chains):
         _shift_right(b, theta_reg, sh, flags[idx], length)
     b.free(extra)
 
