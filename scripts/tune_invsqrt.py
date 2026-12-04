@@ -63,6 +63,17 @@ def neighbours(p: InvSqrtParams):
                 yield dataclasses.replace(p, drop=tuple(drop))
 
 
+def neighbours2(p: InvSqrtParams):
+    """Two single moves at once (also reaches drop +-2 and joint f/F moves)."""
+
+    seen = {p}
+    for q in neighbours(p):
+        for r in neighbours(q):
+            if r not in seen:
+                seen.add(r)
+                yield r
+
+
 def parse_start(text: str) -> InvSqrtParams:
     v = [int(t) for t in text.split(",")]
     k, d = v[0], v[1]
@@ -75,6 +86,8 @@ def main(argv=None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--rounds", type=int, default=2, help="local-search rounds (default 2)")
     ap.add_argument("--start", help="k,d,f0..fd,phase_bits (default: shipped defaults)")
+    ap.add_argument("--pairs", action="store_true",
+                    help="search two-move neighbourhoods (slower, escapes shallow local optima)")
     args = ap.parse_args(argv)
     best = parse_start(args.start) if args.start else InvSqrtParams()
     t0 = time.time()
@@ -82,7 +95,7 @@ def main(argv=None) -> int:
     print(f"start  {best}\n       score={best_score:.0f} {note}", flush=True)
     for rnd in range(args.rounds):
         round_best = None
-        for cand in neighbours(best):  # steepest descent: look at every neighbour
+        for cand in (neighbours2(best) if args.pairs else neighbours(best)):  # steepest descent
             score, design_c, cost_c, note_c = evaluate(cand)
             if score < best_score and (round_best is None or score < round_best[0]):
                 round_best = (score, cand, design_c, cost_c, note_c)

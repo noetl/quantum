@@ -75,12 +75,12 @@ used, never `--seed`.
 - **Ranking only. Not original work, not prize-eligible.** Credits:
   `portfolio/CREDITS.md`.
 
-## Original dqi generator (merged to main in PR #39; in-place Omega improvement on branch `feat/dqi-euclid-decoder`, this PR)
+## Original dqi generator (merged to main in PR #39; in-place Omega improvement merged in PR #41)
 
 `tasks/dqi/generate.py` builds our own Berlekamp-Massey + Forney/Chien decoder (see
 `tasks/dqi/README.md`; classical model `vqcc/dqi_decoder_model.py`) and writes it only if the
-official verifier passes at every salt. Main (PR #39) measures Q 3,150, T 873,098, score 1.0320e13, **2.368x** (local). The in-place Omega
-improvement (branch `feat/dqi-euclid-decoder`, this PR) measures, local official runs on the AMD box
+official verifier passes at every salt. PR #39 measured Q 3,150, T 873,098, score 1.0320e13, 2.368x (local). The in-place Omega
+improvement (PR #41, merged into main) measures, local official runs on the AMD box
 (not Kaggle; nothing submitted; `official_full: true`, 3 salts `""`, `noetl-s1`, `noetl-s2`,
 102,400 shots each, 0 value / 0 phase errors): Q 2,730, T 916,412, eps+ 8.66e-4, R 1.19126,
 score 8,136,222,006,454.628, **3.0038x** the reference (24,439,466,758,900.453). Circuit sha256
@@ -129,7 +129,20 @@ artifact to use is the one `generate.py` writes on the AMD box (Linux `7711afb1`
 float64 fit rounding, fixed by freezing the table, and then only in classical bit numbering). Every run: Q 127,
 Toffoli 2114, `t_base` 1, 34 rotations, `rotation_eps` 3.2301199649000896e-13,
 `toffoli_equivalent` 2356.8089528367477, score **299314.737010267**, worst error /
-tolerance 0.9013, **6.938x** better than the reference 2076774.233715282. It is original
+tolerance 0.9013, **6.938x** better than the reference 2076774.233715282. That was the
+design of PR #38.
+
+**invsqrt2 ([PR #42](https://github.com/noetl/quantum/pull/42), merged; 6.9384x after PR #38).** New row scheme
+(balanced +-1 digits, rounding to nearest, own Gidney adder, no `tmp` register), frozen
+table, `f = (28, 27, 24)`. Official local run via `generate.py` on the AMD box
+(`official_full: true`), PASS on `""`, `noetl-s1`, `noetl-s2` (200,540,928 shots each):
+Q 103, Toffoli 1578, 34 rotations, `rotation_eps` 3.342660075237009e-13,
+`toffoli_equivalent` 1820.5737664548376, score **187519.09794484827**, worst error /
+tolerance 0.9027, **11.075x** better than the reference. Circuit sha256 (Linux)
+`706e487d...ed73fde`, canonical fingerprint `118df873...319eb72`. The variants table is in
+`tasks/invsqrt/README.md`. The generators now publish atomically (`publish_pair`), and the
+canonical fingerprint parser handles conditional bit writers. Local only: nothing was
+submitted or pushed. It is original
 work (Track A).
 
 ## Submission status

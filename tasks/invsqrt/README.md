@@ -89,83 +89,87 @@ unitary circuit does to each `|x>`.
    of the top bits (an AND ladder with measurement-based clean-up) into a flag qubit, then
    a controlled shift written as a chain of `22 - sh` CSWAPs (the vacated top is zero).
    The four flags are the binary digits of `s` and stay until the end.
-2. **Select**: the top `k = 9` bits of `X` pick one of `3 * 2^7 = 384` intervals; the
-   remaining `w = 13` bits are complemented (Clifford `X`) into `V`, the position counted
-   down from the interval's upper end, so every polynomial coefficient is non-negative
-   and all arithmetic is unsigned.
-3. **Coefficients**: per interval a degree-2 relative-minimax polynomial in `t = V/2^w`
-   (`vqcc/invsqrt_fit.py`), `b_1`, `b_2` rounded to fixed point, `b_0` then trimmed per
-   interval against the exact model. All `b_j` come out of **one** QROM pass over the 384
-   occurring addresses (own `unary_iteration`, 383 Toffolis; the library's cheap
-   measurement-based `del_lookup` removes it).
-4. **Horner by add-rows**: `r_j = b_j + sum_i V_i * (r_{j+1} >> sh_ij)` with per-level
-   fractional widths `f = (28, 28, 26)`, level 1 dropping its lowest 4 rows. A row is
-   `init_and(V_i, source)` then one adder whose zero upper part is explicit (a plain
-   `iadd` of a short offset costs ~1.8 Toffoli per padded bit, an equal-length one 1.0).
-   Each level adds into a window just wide enough for its rows' sum plus one carry qubit;
-   the carry is added once into the bits above the window (a controlled increment) and
-   the carry qubit is kept as junk until the undo.
-5. **Denormalise**: `Theta = y << s` by four controlled-swap-chain stages (8, 4, 2, 1)
-   driven by the stored flags, in a register with 10 spare top qubits.
+2. **Select**: the top `k = 9` bits of `X` pick one of 384 occupied intervals (`A` in
+   `[128, 512)`); the remaining `w = 13` bits are `V`, the position inside the interval.
+3. **Coefficients**: per interval a degree-2 relative-minimax polynomial in the balanced
+   variable `u = 2V/2^w - tmax` (`vqcc/invsqrt_fit.py`, Remez on `[-tmax, tmax]`),
+   `b_0..b_2` rounded to fixed point, `b_0` trimmed per interval against the exact model.
+   All come out of **one** QROM pass over the 384 occurring addresses (own
+   `unary_iteration`, 383 Toffolis; the library's measurement-based `del_lookup` removes it
+   for about 41).
+4. **Horner by balanced +-1 add-rows**: `r_j = b_j + sum_i s_i * round(r_{j+1} / 2^sh_ij)`
+   with `s_i = +1` if bit `V_i` is set and `-1` otherwise (so `u` is the signed sum of
+   `s_i 2^(i-w)`; every `V_i` is used as a *sign*, there is no AND and no addend register).
+   A row is **one** Gidney adder (own `_gidney_add`: one AND per bit, carries cleared by
+   `del_and` measurement-based uncomputation). For `s_i = -1` the addend is the ones'
+   complement of the shifted source, taken **in place** on the source register by CX gates
+   from `neg = ~V_i` (restored right after the add). The +1 of the two's complement is the
+   adder's carry-in, which is the qubit `neg` itself, or, with rounding to nearest
+   (`R / 2^sh = (R >> sh) + R[sh-1]`, which halves the worst truncation error), the
+   in-place complemented source bit `R[sh-1]`. The sign-extension positions of the addend
+   all use the single qubit `neg` (toggled by the carry and restored). Each level adds into
+   a window of `win + 2` bits (two's complement: bit `win`, sign); afterwards
+   `H += (bit_win & ~sign) - sign` by two controlled increments (`init_and` / `del_and`).
+   The window junk stays until the undo. Per-level widths `f = (28, 27, 24)`, level 1
+   drops rows 0..5 (rows `i < 6` are not used).
+5. **Denormalise**: `Theta = y << s` by four controlled-swap-chain stages (shifts 1, 2, 4, 8)
+   driven by the stored flags, applied smallest-first so the chains are the shortest that
+   cover `s <= 10` (118 swaps instead of 128), in a register with 10 spare top qubits.
 6. **Phase**: one `z_pow` per bit of `Theta` (`F = 37` bits, the lowest bit of `y` is a
    guard bit that is never rotated), the top three being Clifford/T. Then everything is
    undone in reverse order.
 
 The cost model is exactly the verifier's: with the model's minimum tolerance margin
-(`3.5e-12` turns) the 34 rotations get `eps = 3.2e-13` and cost 28.6 T each.
+(`3.6e-12` turns) the 34 rotations get `eps = 3.34e-13` and cost 28.5 T each.
 
 ### Cost (official verifier, AMD box, full default shots)
 
-| | Q | Toffoli | T (1 + 34 rot x 28.6) | C = Toffoli + T/4 | Q x C | vs reference |
+| | Q | Toffoli | T (1 + 34 rot x 28.5) | C = Toffoli + T/4 | Q x C | vs reference |
 | --- | --- | --- | --- | --- | --- | --- |
 | reference | 260 | 7735 | 1 + 37 rot | 7988 | 2,076,774 | 1.00x |
-| this generator | 127 | 2114 | 971 | 2356.8 | **299,314.7** | **6.938x** |
+| this generator | 103 | 1578 | 970 | 1820.6 | **187,519.1** | **11.075x** |
 
-**Official local runs** (the competition's own `kickmix.so`, Python 3.13.18, AMD box
-`kadyapam-MS-A2`, the verifier's full default shot count, 200,540,928 shots per salt):
-
-- circuit sha256 `908a66d8...3f8980` (the Mac build, 5 salts): `PASS` on salts `""`, `noetl-s1`,
-  `noetl-s2`, `alexey-check-a`, `alexey-check-b`;
-- circuit sha256 `7711afb1...80f0e` (the Linux build, written by `generate.py`,
-  `official_full: true`): `PASS` on `""`, `noetl-s1`, `noetl-s2`.
-
-Every run reports Q 127, Toffoli 2114, `t_base` 1, 34 rotations, `rotation_eps`
-3.2301199649000896e-13, `toffoli_equivalent` 2356.8089528367477, score
-**299314.737010267**, worst error / tolerance 0.9013, i.e. 6.938x better than the
-reference 2076774.233715282. These are local official-verifier runs, **not** Kaggle
+**Official local run** (the competition's own `kickmix.so`, Python 3.13.18, AMD box
+`kadyapam-MS-A2`, written by `generate.py`, `official_full: true`, verifier sha256 `ddef520d...`,
+200,540,928 shots per salt): `PASS` on `""`, `noetl-s1` and `noetl-s2`, each reporting
+Q 103, Toffoli 1578, `t_base` 1, 34 rotations, `rotation_eps` 3.342660075237009e-13,
+`toffoli_equivalent` 1820.5737664548376, score **187519.09794484827**, worst error /
+tolerance 0.9027, reaction depth 799, i.e. **11.075x** better than the reference
+2076774.233715282. The model's prediction (`predicted_cost`) was 187,519, equal to the
+verifier's to the digits shown. These are local official-verifier runs, **not** Kaggle
 leaderboard scores; nothing was submitted.
 
-The two hashes first differed because the float64 Remez fit rounded a few coefficients
-differently on the two machines; that is fixed by freezing the quantised table in
-`vqcc/data/invsqrt_coeffs_k9_d2.json` (with its parameters and a sha256). They still differ
-today, but only in classical bit numbering: the pip kickmix build allocates the classical bits
-of the measurement-based uncomputation differently per platform (Mac `HMR q85 b0` / `CZ q20
-q86 if b0`, Linux `HMR q85 b511` / `CZ q20 q86 if b511`; 94 differing `.kmx` lines, nothing
-else). Quantum operations, gate counts and the official score are identical. The
-platform-independent identity is `canonical_fingerprint` (kmx text rewritten SSA-style: every classical-bit
-write gets a fresh id, reads use the current one), `993c925a2f1891efef7757cc902fe4d7cd8623c005593bb2eecdef3ba3527880` on every machine, recorded in the generator report
-next to `sha256`. The raw `.kmb` sha256 is platform-dependent (Mac `908a66d8...`, Linux
-`7711afb1...`). The artifact to use is the one `generate.py` writes on the AMD box (Linux
-`7711afb1`, `official_full: true`). The model's prediction (`predicted_cost`) was 299,314.738,
-i.e. it agrees with the verifier to 7 digits.
+Circuit sha256 (Linux build) `706e487ddc145b39ba199c6088e1d819737ce5bc6b9019f6f0eebae6aed73fde`.
+The raw `.kmb` bytes depend on the platform (the pip kickmix numbers classical bits of
+the measurement-based uncomputation differently per platform), so the platform-independent
+identity is `canonical_fingerprint` (kmx text rewritten SSA-style: every classical-bit write
+gets a fresh id, reads use the current one):
+`118df87397753aabd75facb63e2cb18de9af07d46247d9a0c44929cb1319eb72`, pinned in
+`tests/test_invsqrt.py` and recorded in the report. The fingerprint parser is structural
+(opcode signatures; an `if bN` clause is always a read; PUSH/POP scopes are tracked): a
+conditional `HMR` / `BIT_STORE` is a fresh definition that keeps its old value on the other
+branch (`; keep <old> cond <ids>`), and anything it does not understand raises instead of
+guessing. The previous design's fingerprint `993c925a...880` is unchanged by the rewrite of
+that function by reasoning (the old circuit has no conditional HMR/BIT_STORE; not re-tested, the old circuit is no longer built).
 
-Breakdown of the 2114 Toffolis (static):
+Breakdown of the 1578 Toffolis (static; the verifier counts the mean executed per shot):
 
 | stage | forward | undo |
 | --- | --- | --- |
 | normalise (flags + shifts) | 84 | 84 |
 | QROM (384 addresses) | 383 | 41 (`del_lookup`) |
-| Horner rows (both levels, with carries) | 633 | 633 |
-| denormalise | 128 | 128 |
-| total | 1228 | 886 |
+| Horner rows (both levels, with window folds) | 375 | 375 |
+| denormalise | 118 | 118 |
+| total | 960 | 618 |
 
 ### Accuracy
 
 `make_design()` evaluates the bit-exact fixed-point model over **all** 3,133,452 inputs
-(about a second). Worst `|error| / tol = 0.9013` (at x = 2,834,434); the minimum
-`tol - |error|` is `3.50e-12` turns, which fixes the rotation precision above. The
+(about a second). Worst `|error| / tol = 0.9027` (at x = 1,055,806); the minimum
+`tol - |error|` is `3.62e-12` turns, which fixes the rotation precision above. The
 tests check that the circuit reproduces the model's phase exactly (as a rational) in the
-kickmix `Simulator` on edge cases and random inputs.
+kickmix `Simulator` on edge cases, inputs that make each level's window borrow or carry,
+the extreme row sums, and random inputs, that scratch is clean and `x` restored.
 
 ### Reproducibility (frozen coefficients)
 
@@ -182,71 +186,90 @@ changes the circuit hash.
 
 ### Tuning
 
-`python scripts/tune_invsqrt.py` is a steepest-descent search over `k`, the level
-widths `f`, the dropped rows and the phase width, scoring each point by building the
-circuit (static Toffoli/qubit count) and evaluating the model exhaustively (margin ->
-rotation price). From the shipped defaults it reports "local optimum" in about 30 s.
-Other starting points tried by hand (all worse): `k = 8..10, d = 2`; `k = 6..8, d = 3`;
-`k = 6, d = 4` (e.g. `k = 7, d = 3, f = 31` scored 867k before windowing).
-History of the full-range, 1-shot official runs on this Mac: v1 491,314 (plain `iadd`
-rows, `init_lookup`); v2 304,950 (own 3/4-range QROM, explicit-zero adder padding,
-windowed carries, swap-chain shifters, retuned); v3 299,314.7 (final defaults).
-Measured and rejected: `iadd(..., control=V_i)` for the rows (Q 109 but 2778
-Toffolis, predicted 329k).
+`python scripts/tune_invsqrt.py [--pairs]` is a steepest-descent search over `k`, the level
+widths `f`, the dropped rows and the phase width (`--pairs`: two moves at once), scoring each
+point by building the circuit (static Toffoli/qubit count) and evaluating the model
+exhaustively (margin -> rotation price). From the shipped defaults it reports "local
+optimum" for both the single-move and the two-move neighbourhood. Also tried without
+improvement for the balanced design: `k = 10` and degree 3 starts (worse or accuracy fail),
+`k = 8` (accuracy fail).
+
+### Variants tried (invsqrt2 pass)
+
+Predicted score = static Toffoli/Q of the built circuit plus the exhaustive model (the
+final row is the official verifier's number). "Phase-exact" = the circuit's phase equals the
+model's in the kickmix `Simulator` on the check inputs. An idea was kept only if the
+predicted score improved.
+
+| variant | Q | Toffoli | rot | eps | score | ratio | kept |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| previous main (plain add-rows, `tmp` register) | 127 | 2114 | 34 | 3.23e-13 | 299,315 | 6.938x | - |
+| radix-4 Booth rows, f(28,28,26) | 130 | 1878 | 34 | 6.43e-13 | 275,091 | 7.549x | step |
+| Booth, retuned f(28,28,24), drop(0,4) | 128 | 1864 | 34 | 2.62e-13 | 269,856 | 7.696x | step |
+| Booth + denormaliser stages smallest-first | 128 | 1844 | 34 | 2.62e-13 | 267,296 | 7.770x | denorm kept |
+| Booth + truncating low target bits of the terms | 126-133 | 1766-1920 | - | - | worse or accuracy fail | - | rejected |
+| balanced +-1 rows, library adder + tmp, f(29,29,26) | 125 | 1740 | 34 | 6.38e-13 | 247,267 | 8.399x | step |
+| balanced, own Gidney adder (no tmp, no aux), f(29,29,26) | 109 | 1692 | 34 | 6.38e-13 | 210,385 | 9.871x | step |
+| same, retuned f(29,28,25), drop(0,5) | 107 | 1650 | 34 | 2.06e-13 | 202,860 | 10.24x | step |
+| + rounding to nearest, f(29,28,25) | 107 | 1650 | 34 | 1.35e-12 | 201,480 | 10.31x | step |
+| + rounding, f(28,28,25) | 105 | 1616 | 34 | 8.07e-13 | 194,515 | 10.68x | step |
+| + rounding, f(28,27,24), drop(0,5) | 103 | 1600 | 34 | 3.34e-13 | 189,785 | 10.94x | step |
+| **+ rounding, f(28,27,24), drop(0,6) (shipped)** | **103** | **1578** | **34** | **3.34e-13** | **187,519** | **11.075x** | **official run: PASS x3** |
+
+Booth was a stepping stone; the shipped design has only the balanced rows (the Booth and
+plain rows were deleted from the code, they are in the git history). Idea by idea against
+the brief:
+
+- (a) recompute `r_2`: costs a second 384-address lookup (+383 Toffoli) to save 7 qubits:
+  loses. Not built.
+- (b) coefficients before carry/row workspace: subsumed: with no `tmp`/aux register the row
+  phase peaks at x + flags + registers + the adder's carries; coefficient loading
+  (the 92-qubit lookup phase) is not the peak.
+- (c) rows without the separate `tmp` register: **done**, the main win
+  (125 -> 109 -> 103 qubits and -400 Toffoli with the cheaper balanced rows).
+- (d) MBU of the Horner levels: not built; the undo has to rebuild `r_1` from `r_2` and
+  `V`, and no measurement-based shortcut was found that is cheaper than the 375 Toffoli
+  inverse rows. Chunked-carry adders (shorter carry chains) need a boundary-carry erase of
+  about +11 Toffoli per row, which loses.
+- (e) denormaliser: smallest-first chains, 128 -> 118 swaps (kept). A 1-bit normaliser with
+  parity folded into the table nets about zero; thermometer flags save about 5 Toffoli per
+  direction (not worth the complexity); dropping the constant top bit of `y` needs about
+  105 Toffoli-equivalents of flag rotations: no.
+- (f) retune / freeze / joint rounding: tuned and frozen (above). Joint `b_1, b_2` rounding
+  was not needed once rounding-to-nearest in the rows halved the truncation error.
+
+### Atomic publish (all three generators)
+
+`generate.py` of invsqrt, dqi and dfthcsos publish through `vqcc.generate_common.publish_pair`
+(`publish_dir_pair` for the dfthcsos directory). Both files are written to fsync'd `.part` files
+(the report first, then the circuit), then the circuit is `os.replace`d, then the report,
+with the directory fsync'd after each rename. Guarantee: no partial or truncated file is ever
+visible under a final name, and a failure before the first rename leaves the previous pair
+untouched (the `.part` files are removed). A crash *between* the two renames leaves the new
+circuit beside the old report: that state is not prevented but is **detected**, because the
+report records the sha256 of the circuit it describes and `published_pair_problem` returns a
+reason whenever the two disagree; only (new, new) or (old, old) pass. The tests inject
+failures at every step (`PublishPairTests`).
 
 ### Next ideas (not done; gains are rough guesses, not measurements)
 
-Current: Q 127, C 2356.8 (Toffoli 2114 + T/4 242.8), Q x C = 299.3k. A 1% cut of Q or of C
-is worth about 3k of score.
+Current: Q 103, C 1820.6 (Toffoli 1578 + T/4 242.5), Q x C = 187.5k. A 1% cut of Q or of C
+is worth about 1.9k of score.
 
-Cutting Q (127 qubits: x 22, flags 4, r_0..r_2 = 28+20+11 = 59 plus carry/junk, `tmp`
-about 20, 10 spare for the denormaliser):
-
-- **Fewer live registers / in-place Horner.** `r_2` (11 qubits) is only read by the
-  level-1 rows and is dead after them, but the undo needs it; recompute it from the table
-  (`del_lookup` then a second lookup of `b_2` only) instead of keeping it: about -11 Q for
-  +40 Toffoli (about -8% Q x C -> +2%, net roughly -5%).
-- **No `tmp` AND register**: accumulate the row `V_i AND r` straight into the adder
-  (about -20 Q, i.e. -15% Q) if the on-the-fly ANDs cost fewer than about +300 Toffoli.
-  Break-even is about +400 Toffoli; unproven.
-- **Denormaliser in place**: the 10 spare qubits exist because `y << s` grows the
-  register; folding `s` into the rotation targets (rotate bit `j` of `y` at the shifted
-  position through a controlled-select of the rotation index) avoids them (-10 Q, about
-  -8%) but a controlled `z_pow` select costs Toffolis; needs a count first.
-- **Uncompute `x`'s normaliser flags earlier** (flags are needed again for the
-  denormaliser, so only for `s` bits that the table address already encodes): -2 Q.
-
-Cutting C (Toffoli 2114; rows 1266, normalise 168, denormalise 256, QROM 424):
-
-- **MBU for the Horner rows.** The undo re-runs both levels' adders (633 Toffolis). If
-  the level result can be uncomputed by measurement plus a phase fix-up instead of
-  `isub` rows, the undo of the rows could shrink by up to about half: -300 Toffoli
-  (-13% C -> about -13% score). The fix-up needs `r_1` as a table of its inputs, so this is
-  the most speculative.
-- **Shorter denormaliser** (128 Toffolis each way): stage chain lengths are exact for
-  `s in 0..10` but the top stage (shift 8) only matters for `x < 2**6`; special-casing
-  those inputs through the table (extra addresses) could trim about 30-40 Toffolis each
-  way (-3% C).
-- **Tune k/d with the frozen-table flow.** `scripts/tune_invsqrt.py` refits for every
-  candidate; once a point looks better, freeze it (`freeze_invsqrt_coeffs.py` with the new
-  parameters) so it is reproducible. Local optimum around the defaults is already found;
-  worth trying degree 2 with `k = 8` plus a joint `b_1, b_2` search (below), expected about
-  -1..-3% if one fractional bit can go.
-- **Joint `b_1, b_2` rounding per interval** (integer search around the Remez fit): lower
-  worst error buys fractional bits and a lower rotation price (each 2x of margin is
-  about 0.56 T per rotation x 34, or -0.2% C).
-- Radix-4 rows (digit select among `0, r, 2r, 3r`) to halve the number of adders, at the
-  price of a stored `3r` register; the extra register (+28 Q) probably cancels the gain.
-- A different interval split (single-bit normalisation, table over half the range, the
-  `1/sqrt 2` parity folded into the table address) to shrink the 384-entry QROM
-  (about -150 Toffoli at best, -6% C).
-- Cheaper uncomputation of the normaliser than re-running its shifts (-40 Toffoli).
-- (Codex) **Arithmetic MBU for the mirrored Horner rows**: about Toffoli 1481, about 219k;
-  low-medium confidence.
-- (Codex) **One borrowed ancilla for the row adders**: Q about 97, about 229k if
-  Toffoli-neutral.
-- (Codex) **Load coefficients before the carry qubits, plus MBU, plus a phase-window-only
-  denormalise**: Q about 94, Toffoli about 1321, about 147k; research risk.
+- **QROM restricted to reachable addresses: checked, no gain.** With the exhaustive model,
+  the normalised `X` of `x` in `1..MAX_X` reaches all 384 addresses `A` in `[128, 512)`
+  (`np.unique(X >> 13)` has 384 entries, min 128, max 511; the large `A` come from `x` in
+  `[2**18, 2**20)` shifted by one bit-pair), so there is nothing to drop and the circuit is
+  unchanged.
+- **Rotation cost**: the 34 rotations are 970 T = 242.5 Toffoli-eq. (13% of C). Each 2x of
+  margin is only 0.56 T x 34; a lower-rotation-count phase (fewer than F = 37 bits) needs a
+  different accuracy budget: unexplored.
+- **Two-group table with unequal intervals** (about -44 Toffoli net by a rough estimate, but
+  complex).
+- **Uncompute the 21-qubit adder carries in blocks** to lower the row-phase peak (needs
+  boundary-carry fix-ups; each costs about 5 Toffoli per row: break-even is close).
+- **MBU on the denormaliser** (118 swaps each way): a phase-only denormaliser would avoid
+  the swap chains but needs a controlled `z_pow` select; no count yet.
 
 ### Review
 
@@ -256,10 +279,10 @@ the official verifier (`ddef520d...f06733a`) and `kickmix.so` (`c66b3216...005e`
 competition dataset files of 2026-10-22), the empty salt in the salt list, and no
 `--batch-size` (it changes the seeded chunks; `--max-workers` does not); a failing condition
 is listed in the report's `not_official_reasons`. The output directory is created only after
-every run passed, and the report is written first (`.part`), then the circuit, then the
-renames, so a report next to a circuit means that circuit was verified (the report also
-carries its sha256).
+every run passed, and both files are written to fsync'd `.part` files and renamed circuit-then-report; a report
+next to a circuit means that circuit was verified only if the report's sha256 matches
+(see "Atomic publish").
 
 Codex also found that simple retuning is exhausted: k=10 gives about 312k, k=8 and F=36 fail
-accuracy, and even zero rotation cost would only reach about 268k. Its cost ideas are merged
-into the list below.
+accuracy, and even zero rotation cost would only reach about 268k. (Historical: that
+review was of the previous design; its cost ideas were superseded by the variants above.)

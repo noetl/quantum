@@ -35,8 +35,6 @@ copied into the repository.
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
 import os
 import shutil
 import sys
@@ -75,7 +73,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from vqcc.generate_common import (  # noqa: E402
-    _data_dir, _sha256_file, builder_kickmix_reason, launch_env, probe_kickmix, run_verifier)
+    _data_dir, _sha256_file, builder_kickmix_reason, launch_env, probe_kickmix, publish_dir_pair, run_verifier)
 from vqcc.official_verifier import FIXTURE_MARKER, OFFICIAL_SCRIPTS  # noqa: E402
 
 REFERENCE_SCORE = 3355599588.3155375
@@ -110,15 +108,17 @@ def _save_table_clash(save_table: Path, outs: list[Path]) -> Path | None:
     """The output path ``save_table`` would clobber, or None.
 
     For each candidate output directory: the directory itself or anything under it, its report
-    (``<out>.report.json``), and the publish temporaries (``<out>.part`` and anything under it,
-    ``<out>.report.json.part``). Compared as resolved paths.
+    (``<out>.report.json``), and the paths ``publish_dir_pair`` uses: ``<out>.part`` and
+    ``<out>.old`` (and anything under them) and ``<out>.report.json.part``. Compared as
+    resolved paths.
     """
     st = save_table.resolve()
     for out in outs:
         od = out.expanduser().resolve()
         part = od.with_name(od.name + ".part")
+        old = od.with_name(od.name + ".old")
         report = od.with_name(od.name + ".report.json")
-        for d in (od, part):
+        for d in (od, part, old):
             if st == d or d in st.parents:
                 return d
         for f in (report, report.with_name(report.name + ".part")):
@@ -461,19 +461,9 @@ def _main(argv: list[str] | None = None) -> int:
             "runs": [_slim(r["json"]) for r in runs],
         }
         # Only now, after every verification passed, touch the filesystem.
-        out.parent.mkdir(parents=True, exist_ok=True)
         report_path = out.with_name(out.name + ".report.json")
-        part_dir = out.with_name(out.name + ".part")
-        if part_dir.exists():
-            shutil.rmtree(part_dir)
-        shutil.copytree(staged, part_dir)
-        report_part = report_path.with_name(report_path.name + ".part")
-        report_part.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        if out.exists():
-            shutil.rmtree(out)
-        os.replace(part_dir, out)
-        os.replace(report_part, report_path)
-        # Kept outside the publish block above so it rebases cleanly over a shared publish helper.
+        publish_dir_pair(out, staged, report_path, report)
+        # After the shared publisher, so this stays a one-line conflict if the helper changes.
         if save_table is not None:
             save_table.parent.mkdir(parents=True, exist_ok=True)
             tmp_table = save_table.with_name(save_table.name + ".part.npz")

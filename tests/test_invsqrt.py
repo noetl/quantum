@@ -99,6 +99,20 @@ class ModelAndCircuitTests(unittest.TestCase):
         w = self.params.w
         for a in (1 << (self.params.k - 2), 300, 511):
             edges += [a << w, (a << w) - 1, ((a + 1) << w) - 1]
+        # window corner cases: inputs where a level's two's-complement window borrows from
+        # (A < 0) or carries into (A >= 2**win) the high part H, and the extreme row sums
+        allx = np.arange(1, ic.MAX_X + 1, dtype=np.int64)
+        s_all, X_all, levels_all = ic.evaluate_levels(self.params, self.design.tables, allx)
+        A_all = X_all >> self.params.w
+        for lvl in range(self.params.degree):
+            total = levels_all[lvl] - self.design.tables[lvl][A_all]
+            low = self.design.tables[lvl][A_all] & ((1 << self.design.win[lvl]) - 1)
+            window = low + total
+            for mask in (window < 0, window >= (1 << self.design.win[lvl])):
+                idx = np.flatnonzero(mask)
+                self.assertGreater(len(idx), 0, f"level {lvl}: window corner case never occurs")
+                edges += [int(allx[i]) for i in idx[:: max(1, len(idx) // 12)][:12]]
+            edges += [int(allx[np.argmin(total)]), int(allx[np.argmax(total)])]
         xs = np.unique(np.r_[[e for e in edges if 1 <= e <= ic.MAX_X],
                              rng.integers(1, ic.MAX_X + 1, 1500)]).astype(np.int64)
         batch = 128
@@ -131,7 +145,7 @@ class ModelAndCircuitTests(unittest.TestCase):
 # 7711afb13a720297cebc0026ae2373d8d7557894ea63b00e7263898ce2380f0e).  The canonical
 # fingerprint (SSA-style: every classical-bit write gets a fresh id; immune to the builder's
 # free-list reuse order) is identical on every machine.
-FROZEN_CANONICAL_FINGERPRINT = "993c925a2f1891efef7757cc902fe4d7cd8623c005593bb2eecdef3ba3527880"
+FROZEN_CANONICAL_FINGERPRINT = "118df87397753aabd75facb63e2cb18de9af07d46247d9a0c44929cb1319eb72"
 
 
 @unittest.skipIf(km is None, "kickmix is not installed")
@@ -170,7 +184,7 @@ class FrozenTableTests(unittest.TestCase):
         self.assertLess(design.worst_ratio, 1.0)
         circuit = ic.build_invsqrt_circuit(self.params)
         self.assertEqual(ic.canonical_fingerprint(circuit), FROZEN_CANONICAL_FINGERPRINT)
-        self.assertEqual(circuit.num_qubits, 127)
+        self.assertEqual(circuit.num_qubits, 103)
 
     def test_canonical_fingerprint_ignores_classical_bit_numbering_and_reuse_order(self) -> None:
         ic = self.ic
@@ -356,13 +370,66 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(parts[0], str(data / "kickmix"))
             self.assertTrue(self._report(tmp)["inherited_pythonpath_dropped"])
 
-    def test_canonical_text_rejects_conditional_writers(self) -> None:
+    def test_canonical_text_conditional_writers(self) -> None:
         from vqcc import invsqrt_circuit as ic
 
-        for text in ("HMR q1 b2 if b3\n",
-                     "PUSH_CONDITION if b1\nBIT_STORE0 b2\nPOP_CONDITION\n"):
-            with self.assertRaises(ValueError):
-                ic.canonical_kmx_text(text)
+        canon = ic.canonical_kmx_text
+        # a conditional HMR: the written bit is the one BEFORE `if`, bM is a read; the new id
+        # depends on the old id of that bit and on the condition
+        t = canon("HMR q1 b0\nHMR q2 b1\nHMR q3 b0 if b1\nCZ q4 q5 if b0\n").splitlines()
+        self.assertEqual(t, ["HMR q1 b0", "HMR q2 b1",
+                             "HMR q3 b2 if b1 ; keep b0 cond b1", "CZ q4 q5 if b2"])
+        # a writer inside a PUSH_CONDITION scope is conditional too (BIT_STORE, HMR, BIT_INVERT)
+        t = canon("HMR q1 b0\nHMR q2 b1\nPUSH_CONDITION if b1\nBIT_STORE0 b0\nHMR q3 b5\n"
+                  "BIT_INVERT b0\nPOP_CONDITION\nBIT_INVERT b0\nCZ q1 q2 if b0\n").splitlines()
+        self.assertEqual(t, [
+            "HMR q1 b0", "HMR q2 b1", "PUSH_CONDITION if b1",
+            "BIT_STORE0 b2 ; keep b0 cond b1", "HMR q3 b4 ; keep b3 cond b1",
+            "BIT_INVERT b2", "POP_CONDITION",
+            "BIT_INVERT b2", "CZ q1 q2 if b2"])
+        # (BIT_INVERT is an in-place toggle: it keeps the id, the scope line stays in the text)
+        # nested scopes: conditions outermost first, own `if` last
+        t = canon("HMR q1 b0\nHMR q2 b1\nHMR q9 b7\nPUSH_CONDITION if b0\nPUSH_CONDITION if b1\n"
+                  "BIT_STORE1 b7 if b0\nPOP_CONDITION\nBIT_STORE1 b7\nPOP_CONDITION\n"
+                  "BIT_INVERT b7 if b1\n").splitlines()
+        self.assertEqual(t[5], "BIT_STORE1 b3 if b0 ; keep b2 cond b0 b1 b0")
+        self.assertEqual(t[7], "BIT_STORE1 b4 ; keep b3 cond b0")
+        self.assertEqual(t[9], "BIT_INVERT b4 if b1")  # in-place toggle: id kept
+        # unbalanced scopes and malformed operands fail closed
+        for bad in ("POP_CONDITION\n", "PUSH_CONDITION if b1\n", "HMR q1 b2 b3\n",
+                    "HMR q1 b2 if\n", "BIT_STORE0 q3\n", "MYSTERY b3\n", "HMR b1 b2\n"):
+            with self.assertRaises(ValueError, msg=bad):
+                canon(bad)
+
+    def test_canonical_conditional_writers_renumbering_and_condition_sensitivity(self) -> None:
+        from vqcc import invsqrt_circuit as ic
+
+        a = ("HMR q1 b0\nHMR q2 b1\nHMR q3 b0 if b1\nPUSH_CONDITION if b0\nBIT_INVERT b1\n"
+             "POP_CONDITION\nCZ q1 q2 if b1\n")
+        # same data flow, other physical bit numbers
+        b = ("HMR q1 b8\nHMR q2 b3\nHMR q3 b8 if b3\nPUSH_CONDITION if b8\nBIT_INVERT b3\n"
+             "POP_CONDITION\nCZ q1 q2 if b3\n")
+        self.assertEqual(ic.canonical_kmx_text(a), ic.canonical_kmx_text(b))
+        # only the condition of the conditional HMR differs (b0 instead of b1)
+        c = a.replace("HMR q3 b0 if b1", "HMR q3 b0 if b0")
+        self.assertNotEqual(ic.canonical_kmx_text(a), ic.canonical_kmx_text(c))
+        # only the scope condition differs
+        d = a.replace("PUSH_CONDITION if b0", "PUSH_CONDITION if b1")
+        self.assertNotEqual(ic.canonical_kmx_text(a), ic.canonical_kmx_text(d))
+        # dropping the condition from a writer (unconditional) differs from the conditional one
+        e = a.replace("HMR q3 b0 if b1", "HMR q3 b0")
+        self.assertNotEqual(ic.canonical_kmx_text(a), ic.canonical_kmx_text(e))
+        # a conditional writer's old value matters: which earlier bit it keeps
+        f = ("HMR q1 b0\nHMR q2 b1\nHMR q4 b2\nHMR q3 b2 if b1\n")
+        g = ("HMR q1 b0\nHMR q2 b1\nHMR q4 b2\nHMR q4 b2\nHMR q3 b2 if b1\n")
+        self.assertNotEqual(ic.canonical_kmx_text(f), ic.canonical_kmx_text(g))
+
+    def test_canonical_text_of_unconditional_circuits_is_unchanged(self) -> None:
+        from vqcc import invsqrt_circuit as ic
+
+        text = "HMR q85 b0\nCZ q20 q86 if b0\nBIT_INVERT b0\nBIT_STORE1 b3\nNEG if b3\nZ q1 if b0\n"
+        self.assertEqual(ic.canonical_kmx_text(text),
+                         "HMR q85 b0\nCZ q20 q86 if b0\nBIT_INVERT b0\nBIT_STORE1 b1\nNEG if b1\nZ q1 if b0\n")
 
     def _report(self, tmp, name="invsqrt.dev.report.json"):
         return json.loads((tmp / "out" / name).read_text())

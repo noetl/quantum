@@ -532,6 +532,8 @@ class CTruncateArgumentTests(unittest.TestCase):
                        dev, dev / "submission.npz", dev / "ANGLE_0.npy",
                        dev.with_name(dev.name + ".report.json"),
                        out.with_name(out.name + ".part") / "submission.npz",
+                       out.with_name(out.name + ".old"),
+                       out.with_name(out.name + ".old") / "submission.npz",
                        out.with_name(out.name + ".report.json.part"),
                        Path(tmp) / "subs" / "x" / ".." / "dfthcsos" / "submission.npz"]
             for st in clashes:
@@ -563,9 +565,10 @@ class CTruncateArgumentTests(unittest.TestCase):
         src = GENERATE.read_text(encoding="utf-8")
         recheck = src.index("_save_table_refusal(save_table, [out])")
         self.assertLess(src.index('out = out.with_name(out.name + ".dev")'), recheck)
-        self.assertLess(recheck, src.index("os.replace(part_dir, out)"))
-        self.assertLess(src.index("os.replace(part_dir, out)"),
+        self.assertLess(recheck, src.index("publish_dir_pair(out, staged, report_path, report)"))
+        self.assertLess(src.index("publish_dir_pair(out, staged, report_path, report)"),
                         src.index("os.replace(tmp_table, save_table)"))
+        self.assertIn('od.with_name(od.name + ".old")', src)
 
 
 class CTruncateGateAndBlasTests(unittest.TestCase):

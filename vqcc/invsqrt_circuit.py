@@ -7,10 +7,12 @@ Design (all of it this repository's own; see tasks/invsqrt/README.md):
 2. ``A`` = the top ``k`` bits of ``X`` selects one of 3*2**(k-2) intervals of M = X/2**20.
    ``V`` = the complement of the remaining ``w = 22-k`` bits is the position inside the
    interval, counted down from its upper end.  Only Clifford ``X`` gates are needed.
-3. One ``init_lookup`` loads the quantised minimax coefficients ``b_0..b_d`` of a degree-d
-   polynomial in ``t = V / 2**w``.  The fit is non-negative, so everything is unsigned.
-4. Horner evaluation by add-rows: ``r_j = b_j + sum_i V_i * (r_{j+1} >> sh_ij)`` with
-   truncated fixed point and per-level fractional widths; ``y = r_0 ~ 1/sqrt(M)``.
+3. One unary-iteration QROM loads the quantised coefficients ``b_0..b_d`` of a degree-d
+   polynomial in ``t = V / 2**w`` (stored values are non-negative; the circuit asserts
+   ``R[j] >= 0`` for the table it is built from).
+4. Horner evaluation by balanced-digit add-rows: ``r_j = b_j + sum_i s_i * round(r_{j+1} / 2**sh_ij)``
+   with ``s_i = +-1`` from the bits of ``V`` (add or subtract, round half up) and per-level
+   fractional widths; the row sum is added into a two's-complement window; ``y = r_0 ~ 1/sqrt(M)``.
 5. ``Theta = y << s`` (log shifter, controlled by the stored flags) is the phase in
    units of ``2**-F`` turns; one ``z_pow`` per bit of Theta.
 6. Everything is undone in reverse (``del_lookup`` / ``del_and`` for the cheap parts).
@@ -50,8 +52,8 @@ class InvSqrtParams:
 
     k: int = 9                              # address bits (intervals: 3 * 2**(k-2))
     degree: int = 2                         # polynomial degree d
-    f: tuple[int, ...] = (28, 28, 26)       # fractional bits of r_0 .. r_d
-    drop: tuple[int, ...] = (0, 4)          # lowest row index kept, per level j = 0..d-1
+    f: tuple[int, ...] = (28, 27, 24)       # fractional bits of r_0 .. r_d
+    drop: tuple[int, ...] = (0, 6)          # lowest row index kept, per level j = 0..d-1
     phase_bits: int = 37                    # F: resolution of the applied phase, 2**-F turns
     offsets: int = 4                        # search +-offsets around the b_0 trim estimate
 
@@ -97,12 +99,18 @@ def normalise(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return s, cur
 
 
+def unit_round(R: np.ndarray, sh: int) -> np.ndarray:
+    """``R / 2**sh`` rounded half up (``R << -sh`` for a negative shift): one add-row."""
+
+    return ((R + (1 << (sh - 1))) >> sh) if sh >= 1 else (R << -sh)
+
+
 def evaluate_levels(params: InvSqrtParams, tables: list[np.ndarray], x: np.ndarray,
                     collect: dict | None = None):
     """Run the fixed-point pipeline; returns (s, X, [R_0..R_d]) as int64 arrays.
 
-    ``collect``, if given, receives the largest value of every add-row (key (j, i)) and the
-    largest sum of the rows of every level (key j), which size the circuit's registers.
+    ``collect``, if given, receives the largest |sum of the rows| of every level (key j) and the
+    smallest signed sum (key ("min", j)), which size the circuit's windows.
     """
 
     k, d, w, f = params.k, params.degree, params.w, params.f
@@ -115,14 +123,12 @@ def evaluate_levels(params: InvSqrtParams, tables: list[np.ndarray], x: np.ndarr
         total = np.zeros_like(A)
         for i in range(params.drop[j], w):
             sh = w + f[j + 1] - f[j] - i
-            add = (R[j + 1] >> min(sh, 62)) if sh >= 0 else (R[j + 1] << -sh)
-            add = ((V >> i) & 1) * add
-            total += add
-            if collect is not None:
-                collect[(j, i)] = int(add.max())
+            sgn = 2 * ((V >> i) & 1) - 1  # balanced digit +-1
+            total += sgn * unit_round(R[j + 1], sh)
         R[j] = tables[j][A] + total
         if collect is not None:
-            collect[j] = int(total.max())
+            collect[j] = int(np.abs(total).max())
+            collect[("min", j)] = int(total.min())
     return s, X, R
 
 
@@ -144,8 +150,7 @@ class Design:
     params: InvSqrtParams
     tables: list            # d+1 int64 arrays of length 2**k
     widths: list            # register width of r_0..r_d
-    win: list               # bits of the row sum of level j (window = win + 1 carry bit)
-    row_bits: dict          # (j, i) -> bit length of the largest add-row
+    win: list               # bits of max|row sum| of level j (window = win + 2 two's-complement bits)
     worst_ratio: float
     min_margin_turns: float
     stats: dict
@@ -155,15 +160,18 @@ def _fit_tables(params: InvSqrtParams) -> list[np.ndarray]:
     k, d, w, f = params.k, params.degree, params.w, params.f
     tables = [np.zeros(1 << k, dtype=np.int64) for _ in range(d + 1)]
     tmax = 1.0 - 2.0**-w
-    ts = np.linspace(0.0, tmax, 2049)
     width_m = 2.0 ** (w - 20)
+    # variable of the polynomial: u = 2 V / 2**w - tmax in [-tmax, tmax] (balanced +-1 digits)
+    lo_v, hi_v = -tmax, tmax
+    ts = np.linspace(lo_v, hi_v, 2049)
     for A in range(1 << (k - 2), 1 << k):
         m_top = (A + 1) * width_m
 
-        def g(t, m_top=m_top):
+        def g(v, m_top=m_top):
+            t = (v + tmax) / 2.0
             return (m_top - width_m * (t + 2.0**-w)) ** -0.5
 
-        b = remez_relative(g, d, 0.0, tmax)
+        b = remez_relative(g, d, lo_v, hi_v)
         q = [0] * (d + 1)
         for j in range(1, d + 1):
             q[j] = max(0, int(round(b[j] * 2.0 ** f[j])))
@@ -229,9 +237,12 @@ DATA_DIR = Path(__file__).resolve().parent / "data"
 
 
 def params_key(params: InvSqrtParams) -> dict:
-    return {"k": params.k, "degree": params.degree, "f": list(params.f),
-            "drop": list(params.drop), "phase_bits": params.phase_bits,
-            "offsets": params.offsets}
+    key = {"k": params.k, "degree": params.degree, "f": list(params.f),
+           "drop": list(params.drop), "phase_bits": params.phase_bits,
+           "offsets": params.offsets,
+           # the row scheme changes the model (variable, rounding), so it is part of the key
+           "rows": "balanced-round"}
+    return key
 
 
 def frozen_path(params: InvSqrtParams) -> Path:
@@ -295,8 +306,13 @@ def make_design(params: InvSqrtParams, refit: bool = False) -> Design:
     widths = [int(R[j].max()).bit_length() for j in range(d + 1)]
     stats = {"worst_x": int(x[np.argmax(ratio)]), "mean_ratio": float(ratio.mean())}
     win = [int(collect[j]).bit_length() for j in range(d)]
-    row_bits = {key: int(v).bit_length() for key, v in collect.items() if isinstance(key, tuple)}
-    return Design(params, tables, widths, win, row_bits, float(ratio.max()),
+    stats["min_total"] = [collect.get(("min", j), 0) for j in range(d)]
+    # the circuit treats every level register as unsigned and the window as win+2 bits
+    for j in range(d + 1):
+        assert int(R[j].min()) >= 0, f"level {j} register goes negative"
+    for j in range(d):
+        assert stats["min_total"][j] > -(1 << win[j]), f"level {j} sum leaves the window"
+    return Design(params, tables, widths, win, float(ratio.max()),
                   float(np.min(tol - np.abs(err))), stats)
 
 
@@ -337,14 +353,60 @@ def _shift_right(b, reg, sh: int, control, length: int):
         b.cswap(control, reg[p], reg[p + sh])
 
 
-def _denorm_chain_lengths(w0: int) -> list[tuple[int, int]]:
-    """(shift, chain length) of the denormaliser stages 8, 4, 2, 1 for s in 0..10."""
+def _denorm_chain_lengths(w0: int) -> list[tuple[int, int, int]]:
+    """(flag index, shift, chain length) of the denormaliser stages in the order they are
+    applied, for s in 0..10.  Small shifts first: a stage only has to swap the bits that
+    can be occupied so far, i.e. ``w0`` plus the largest shift already applied for any
+    s that needs this stage (smallest-first needs 118 swaps for w0 = 28, largest-first 128)."""
 
     out = []
-    for sh in (8, 4, 2, 1):
-        before = max(s & ~(2 * sh - 1) for s in range(11) if s & sh)
-        out.append((sh, w0 + before))
+    for sh in (1, 2, 4, 8):
+        before = max(s & (sh - 1) for s in range(11) if s & sh)
+        out.append((3 - (sh.bit_length() - 1), sh, w0 + before))  # flag j <-> s bit 3 - j
     return out
+
+
+def _gidney_add(b, a, t, cin, inverse: bool) -> None:
+    """``t += a + cin`` (``t -= a + cin`` if ``inverse``) modulo ``2**len(t)``: Gidney's ripple
+    adder (one AND per bit, carries cleared by measurement-based uncomputation) written out so
+    that (i) the carry-in is an existing qubit and (ii) ``a`` may list the SAME qubit several
+    times (a sign-extension bit): every use toggles it by the carry and restores it at once.
+    ``a[p]`` and ``t[p]`` are the addend and target bits of weight 2**p.  The only measurements
+    are the X-basis measurements of the carry qubits inside ``del_and`` (known AND of two
+    qubits, followed by the CZ phase fix-up)."""
+
+    n = len(t)
+    if inverse:  # t - (a + cin) = ~(~t + a + cin)
+        for q in t:
+            b.x(q)
+    ws = b.alloc_qubits(n - 1) if n > 1 else []
+    c = [cin] + list(ws)
+    same = [a[p] == c[p] for p in range(n - 1)]  # addend bit is the carry qubit itself
+    for p in range(n - 1):
+        if same[p]:  # a_p ^ c_p = 0, so c_{p+1} = c_p
+            b.cx(c[p], c[p + 1])
+            continue
+        b.cx(c[p], a[p])
+        b.cx(c[p], t[p])
+        b.init_and(a[p], t[p], c[p + 1])
+        b.cx(c[p], c[p + 1])
+        b.cx(c[p], a[p])
+    top = n - 1
+    if a[top] != c[top]:
+        b.cx(a[top], t[top])
+        b.cx(c[top], t[top])
+    for p in reversed(range(n - 1)):
+        b.cx(c[p], c[p + 1])
+        if not same[p]:
+            b.cx(c[p], a[p])
+            b.del_and(a[p], t[p], c[p + 1])
+            b.cx(c[p], a[p])
+            b.cx(a[p], t[p])
+    if n > 1:
+        b.free(ws)
+    if inverse:
+        for q in t:
+            b.x(q)
 
 
 def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None = None,
@@ -388,20 +450,20 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
     low = x[:w]
     b.x(low)  # V = complement of the low bits
 
-    # Level registers.  A level whose rows sum to < 2**win is added into a window of
-    # win + 1 qubits (the top one starts at 0 and catches the carry); the bits above the
-    # window form H and receive that carry once, with a controlled increment.
+    # Level registers.  A level whose signed row sum has |total| < 2**win is added into a
+    # two's-complement window of win + 2 qubits (low win bits, bit win and the sign bit);
+    # the bits above the window form H and receive the borrow / carry once (see settle).
     lr, tg, carry = [], [], []
     for j in range(d + 1):
         n = widths[j]
-        if j < d and win[j] + 1 < n:
+        if j < d and win[j] + 2 < n:
             c = win[j]
             low_q = b.alloc_qubits(c)
-            cy = b.alloc_qubits(1)
+            cy = b.alloc_qubits(2)  # bit win and the sign of the two's complement window
             high_q = b.alloc_qubits(n - c)
             lr.append(list(low_q) + list(high_q))
             tg.append(list(low_q) + list(cy))
-            carry.append((cy[0], list(high_q)))
+            carry.append((list(cy), list(high_q)))
         else:
             q = b.alloc_qubits(n)
             lr.append(list(q))
@@ -429,42 +491,70 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
     if _stop == "lookup":
         return b.finish_circuit()
 
-    tmp_len = 0
-    plan = []  # (level, row index, source low bit, target offset, AND length)
-    for j in range(d - 1, -1, -1):
-        for i in range(params.drop[j], w):
-            sh = w + f[j + 1] - f[j] - i
-            length = design.row_bits.get((j, i), 0)
-            if length == 0:
-                continue
-            lo, off = (sh, 0) if sh >= 0 else (0, -sh)
-            length = min(length, len(lr[j + 1]) - lo)
-            plan.append((j, i, lo, off, length))
-            tmp_len = max(tmp_len, len(tg[j]) - off)
-    tmp = b.alloc_qubits(tmp_len) if tmp_len else None
+    plan = [(j, i) for j in range(d - 1, -1, -1) for i in range(params.drop[j], w)]
 
-    def row(item, inverse):
-        j, i, lo, off, length = item
-        src = lr[j + 1][lo:lo + length]
-        t = tmp[:length]
-        b.init_and(x[i], km.array(src), t)
-        # The adder is cheaper when the (always zero) upper part of the offset is explicit.
-        full = tmp[:len(tg[j]) - off]
-        target_j = km.array(tg[j][off:])
-        if inverse:
-            b.isub(full, target=target_j)
-        else:
-            b.iadd(full, target=target_j)
-        b.del_and(x[i], km.array(src), t)
+    def row_balanced(item, inverse):
+        """Row i of level j with the balanced digit s_i = +1 if V_i else -1:
+        target += s_i * (R >> sh_i).  For s_i = -1 the addend is the ones' complement of the
+        shifted source over the whole window (sign extension), taken IN PLACE on the source
+        register by CX gates from neg = ~V_i, and the +1 of the two's complement is the
+        carry-in of the adder, which is the qubit neg itself.  The sign-extension positions
+        use the single qubit neg as addend bit (see ``_gidney_add``), so there is no addend
+        register at all: no AND and no measurement here, only Clifford gates around one
+        adder."""
+        j, i = item
+        sh = w + f[j + 1] - f[j] - i
+        src = lr[j + 1]
+        wr = len(src)
+        nt = len(tg[j])
+        nq = x[i]
+        b.x(nq)  # nq = neg
+        # Rounding to nearest: R / 2**sh = (R >> sh) + R[sh-1] (half up).  s_i * round(.) for
+        # s_i = -1 is ~(R >> sh) + (1 - R[sh-1]): the carry-in is R[sh-1] ^ neg, i.e. the
+        # source bit below the cut complemented in place with the others.
+        cin = nq
+        addend, srcs = [], []
+        if 1 <= sh <= wr:
+            cin = src[sh - 1]
+            srcs.append(cin)
+        for p_ in range(nt):
+            q_ = p_ + sh
+            if 0 <= q_ < wr:
+                addend.append(src[q_])
+                srcs.append(src[q_])
+            else:
+                addend.append(nq)
+        for q_ in srcs:
+            b.cx(nq, q_)
+        _gidney_add(b, addend, list(tg[j]), cin, inverse)
+        for q_ in srcs:
+            b.cx(nq, q_)
+        b.x(nq)
+
+    row = row_balanced
 
     def settle(j, inverse):
+        """Fold the window's top two bits into H.  The window is the two's complement of
+        win + 2 bits holding A = low + total in (-2**win, 2**(win+1)); H += (bit win & ~sign)
+        - sign (A < 0 borrows from H, A >= 2**win carries into it).  The two top qubits stay
+        as junk until the undo."""
         if carry[j] is None:
             return
-        cy, high_q = carry[j]
+        (bw, sg), high_q = carry[j]
+        up = b.alloc_qubits(1)[0]
+        b.x(sg)
+        b.init_and(bw, sg, up)
+        b.x(sg)
         if inverse:
-            b.isub(1, target=km.array(high_q), control=cy)
+            b.iadd(1, target=km.array(high_q), control=sg)
+            b.isub(1, target=km.array(high_q), control=up)
         else:
-            b.iadd(1, target=km.array(high_q), control=cy)
+            b.isub(1, target=km.array(high_q), control=sg)
+            b.iadd(1, target=km.array(high_q), control=up)
+        b.x(sg)
+        b.del_and(bw, sg, up)
+        b.x(sg)
+        b.free(up)
 
     last = None
     for item in plan:
@@ -474,8 +564,6 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
         last = item[0]
     if last is not None:
         settle(last, False)
-    if tmp is not None:
-        b.free(tmp)
     if _stop == "rows":
         return b.finish_circuit()
 
@@ -485,7 +573,7 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
     theta_reg = km.array(lr[0] + list(extra))
     # s bit of weight 8 is flags[0] (the 16-bit normaliser stage), 4 -> flags[1], ...
     chains = _denorm_chain_lengths(w0)
-    for idx, (sh, length) in enumerate(chains):
+    for idx, sh, length in chains:
         _shift_left(b, theta_reg, sh, flags[idx], length)
     if _stop == "denorm":
         return b.finish_circuit()
@@ -496,23 +584,20 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
         b.z_pow(theta_reg[jbit], Fraction(1, 2 ** (top - jbit - 1)))
 
     # --- undo
-    for idx, (sh, length) in reversed(list(enumerate(chains))):
+    for idx, sh, length in reversed(chains):
         _shift_right(b, theta_reg, sh, flags[idx], length)
     b.free(extra)
 
-    tmp = b.alloc_qubits(tmp_len) if tmp_len else None
     last = None
     for item in reversed(plan):
         if item[0] != last:
             settle(item[0], True)  # undo this level's carry increment before its rows
         row(item, True)
         last = item[0]
-    if tmp is not None:
-        b.free(tmp)
     b.del_lookup(table=table_words, address=addr, target=target)
     for j in range(d + 1):
         if carry[j] is not None:
-            b.free(km.array([carry[j][0]]))
+            b.free(km.array(carry[j][0]))
         b.free(km.array(lr[j]))
     b.x(low)
     for j in reversed(range(len(PAIR_STAGES))):
@@ -521,29 +606,54 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
     return b.finish_circuit()
 
 
-_BIT_TOKEN = re.compile(r"(?<![A-Za-z0-9_])b(\d+)(?![A-Za-z0-9_])")
+_BIT_NAME = re.compile(r"b(\d+)\Z")
+_QUBIT_NAME = re.compile(r"q(\d+)\Z")
+_TOKEN = re.compile(r"\S+")
 
-
-_BIT_WRITERS = ("HMR", "BIT_STORE0", "BIT_STORE1")
+#: Classical-bit writers and the operand signature (after the opcode, before ``if``):
+#: ``HMR q b``: qubit, written bit.  ``BIT_STORE0/1 b``: written bit.  ``BIT_INVERT b``: toggles
+#: the bit in place (read-modify-write).  Any of them may carry a trailing ``if bM`` (M is read).
+_WRITER_SIGNATURES = {
+    "HMR": ("q", "w"),
+    "BIT_STORE0": ("w",),
+    "BIT_STORE1": ("w",),
+    "BIT_INVERT": ("m",),
+}
 
 
 def canonical_kmx_text(kmx: str) -> str:
     """``kmx`` rewritten SSA-style: every instruction that WRITES a classical bit gets a fresh
     canonical id ``b0, b1, ...`` (in program order); every read uses the id most recently
-    assigned to that physical bit.  Nothing else changes.
+    assigned to that physical bit.  Operands are parsed structurally, by opcode signature
+    (never "the last token"):
 
-    Writers: ``HMR q b`` (its output bit), ``BIT_STORE0 b`` / ``BIT_STORE1 b``.
-    Readers: ``... if b`` and ``PUSH_CONDITION if b``.  ``BIT_INVERT b`` reads and writes the
-    same bit in place (a toggle of the existing value), so it keeps the bit's current
-    canonical id.  A bit read before any write gets a fresh id at its first appearance.
+    * ``HMR q b``: ``b`` is written (fresh id); ``BIT_STORE0 b`` / ``BIT_STORE1 b``: ``b`` is
+      written (fresh id); ``BIT_INVERT b`` toggles ``b`` in place and keeps its current id (the
+      instruction itself stays in the text, so the toggle is still part of the fingerprint).
+    * ``<anything> if bM``: ``bM`` is READ (never the written bit), also for the writers above.
+    * ``PUSH_CONDITION if bM`` opens a scope that reads ``bM``; ``POP_CONDITION`` closes it.
+
+    CONDITIONAL definitions, i.e. an ``HMR`` / ``BIT_STORE0`` / ``BIT_STORE1`` with its own
+    ``if bM`` or inside one or more PUSH_CONDITION scopes, only change the bit when the
+    condition holds, so the new value depends on the previous one and on every condition: the
+    written bit gets a fresh id and the line is suffixed with
+    `` ; keep <old id> cond <condition ids, outermost first, own ``if`` last>`` (a phi node).
+    Two circuits that differ only in such a condition therefore fingerprint differently.
+    ``BIT_INVERT`` stays an in-place toggle that keeps the bit's id even when conditional (the
+    current circuit has ~10k of them inside PUSH_CONDITION scopes and its pinned fingerprint
+    must not change): the bit's id, the enclosing ``PUSH_CONDITION if bM`` line and any own
+    ``if bM`` are all visible in the canonical text, so a different condition still gives a
+    different text.  Unconditional lines keep the exact earlier text, so circuits without
+    conditional HMR/BIT_STORE fingerprint exactly as before.  A bit read before any write gets a fresh id at its first
+    appearance.
 
     The kickmix builder reuses freed classical bits in a platform-dependent order, so physical
     bit numbers differ between builds while the data flow is identical; SSA ids erase that.
 
-    Fails closed: raises ValueError for a conditional writer (``HMR ... bN if bM``) or a bit
-    writer inside a condition scope (PUSH_CONDITION ... POP_CONDITION); neither is parsed
-    with correct semantics, and the current invsqrt circuit emits neither."""
-    depth = 0
+    Fails closed (ValueError) on anything not understood: unbalanced scopes, a writer with the
+    wrong operand shape, or a bare classical-bit operand (not after ``if``) on an unknown
+    opcode, which might be a writer."""
+    scopes: list[str] = []  # canonical ids of the open PUSH_CONDITION conditions
     cur: dict[str, str] = {}
     counter = 0
 
@@ -556,35 +666,79 @@ def canonical_kmx_text(kmx: str) -> str:
     def read(phys: str) -> str:
         return cur[phys] if phys in cur else fresh(phys)
 
+    def bad(line: str, why: str) -> ValueError:
+        return ValueError(f"canonical_kmx_text: {why}: {line.strip()}")
+
     out = []
     for line in kmx.splitlines(keepends=True):
-        op = line.split(None, 1)[0] if line.strip() else ""
-        toks = list(_BIT_TOKEN.finditer(line))
-        if op == "PUSH_CONDITION":
-            depth += 1
-        elif op == "POP_CONDITION":
-            depth -= 1
-        if op in _BIT_WRITERS and (depth > 0 or re.search(r"\bif\b", line)):
-            raise ValueError("canonical_kmx_text: conditional bit writer unsupported: "
-                             + line.strip())
+        toks = list(_TOKEN.finditer(line))
         if not toks:
             out.append(line)
             continue
-        if op in _BIT_WRITERS:
-            # exactly one bit operand, the written one (HMR: the output; BIT_STORE*: its bit)
-            m = toks[-1]
-            repl = {m.start(): (m.end(), fresh("b" + m.group(1)))}
-            for t in toks[:-1]:
-                repl[t.start()] = (t.end(), read("b" + t.group(1)))
+        words = [t.group() for t in toks]
+        op = words[0]
+        cond_idx = words.index("if") if "if" in words else None
+        if cond_idx is not None:
+            if cond_idx + 2 != len(words) or not _BIT_NAME.match(words[cond_idx + 1]):
+                raise bad(line, "malformed 'if' clause")
+            operands = list(range(1, cond_idx))
+            cond_phys = words[cond_idx + 1]
         else:
-            repl = {t.start(): (t.end(), read("b" + t.group(1))) for t in toks}
+            operands = list(range(1, len(words)))
+            cond_phys = None
+        repl: dict[int, str] = {}  # token index -> replacement text
+        suffix = ""
+        if op == "POP_CONDITION":
+            if not scopes or len(words) != 1:
+                raise bad(line, "unbalanced or malformed POP_CONDITION")
+            scopes.pop()
+        elif op == "PUSH_CONDITION":
+            if cond_idx != 1 or operands:
+                raise bad(line, "malformed PUSH_CONDITION")
+            repl[cond_idx + 1] = read(cond_phys)
+            scopes.append(repl[cond_idx + 1])
+        elif op in _WRITER_SIGNATURES:
+            sig = _WRITER_SIGNATURES[op]
+            if len(operands) != len(sig):
+                raise bad(line, f"{op} expects {len(sig)} operand(s)")
+            conds = list(scopes)
+            if cond_phys is not None:
+                repl[cond_idx + 1] = read(cond_phys)  # the condition is read BEFORE the write
+                conds.append(repl[cond_idx + 1])
+            for i, kind in zip(operands, sig):
+                if kind == "q":
+                    if not _QUBIT_NAME.match(words[i]):
+                        raise bad(line, "qubit operand expected")
+                    continue
+                if not _BIT_NAME.match(words[i]):
+                    raise bad(line, "classical bit operand expected")
+                phys = words[i]
+                if kind == "m":
+                    repl[i] = read(phys)  # in-place toggle keeps its id, conditional or not
+                elif conds:
+                    old = read(phys)
+                    repl[i] = fresh(phys)
+                    suffix = " ; keep %s cond %s" % (old, " ".join(conds))
+                else:
+                    repl[i] = fresh(phys)
+        else:
+            for i in operands:
+                if _BIT_NAME.match(words[i]):
+                    raise bad(line, "classical bit operand on an opcode with no known signature")
+            if cond_phys is not None:
+                repl[cond_idx + 1] = read(cond_phys)
         pieces, pos = [], 0
-        for st in sorted(repl):
-            en, name = repl[st]
-            pieces += [line[pos:st], name]
+        for i in sorted(repl):
+            st, en = toks[i].span()
+            pieces += [line[pos:st], repl[i]]
             pos = en
         pieces.append(line[pos:])
-        out.append("".join(pieces))
+        text = "".join(pieces)
+        if suffix:
+            text = text.rstrip("\r\n") + suffix + line[len(line.rstrip("\r\n")):]
+        out.append(text)
+    if scopes:
+        raise ValueError("canonical_kmx_text: PUSH_CONDITION never closed")
     return "".join(out)
 
 
