@@ -63,11 +63,11 @@ def neighbours(p: InvSqrtParams):
                 yield dataclasses.replace(p, drop=tuple(drop))
 
 
-def parse_start(text: str) -> InvSqrtParams:
+def parse_start(text: str, booth: bool = False) -> InvSqrtParams:
     v = [int(t) for t in text.split(",")]
     k, d = v[0], v[1]
     return InvSqrtParams(k=k, degree=d, f=tuple(v[2:3 + d]), drop=(0,) * d,
-                         phase_bits=v[3 + d])
+                         phase_bits=v[3 + d], booth=booth)
 
 
 def main(argv=None) -> int:
@@ -75,8 +75,10 @@ def main(argv=None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--rounds", type=int, default=2, help="local-search rounds (default 2)")
     ap.add_argument("--start", help="k,d,f0..fd,phase_bits (default: shipped defaults)")
+    ap.add_argument("--booth", action="store_true", help="radix-4 Booth rows")
     args = ap.parse_args(argv)
-    best = parse_start(args.start) if args.start else InvSqrtParams()
+    best = (parse_start(args.start, args.booth) if args.start
+            else InvSqrtParams(booth=args.booth))
     t0 = time.time()
     best_score, design, cost, note = evaluate(best)
     print(f"start  {best}\n       score={best_score:.0f} {note}", flush=True)
