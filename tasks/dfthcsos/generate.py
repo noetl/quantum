@@ -3,7 +3,7 @@
 
     python tasks/dfthcsos/generate.py --words codex --brot 10 --batch-size auto --ancillas auto  # recommended
     python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \\
-        --batch-size auto --ancillas auto                                      # 1.2930x
+        --batch-size auto --ancillas auto                                      # 1.2932x
     python tasks/dfthcsos/generate.py --words baseline12 --brot 12 --batch-size 8
     python tasks/dfthcsos/generate.py --words baseline12 --brot 12 --batch-size 9
     python tasks/dfthcsos/generate.py --words nearest --brot 13 --batch-size 8
@@ -45,9 +45,12 @@ from pathlib import Path
 
 # --c-truncate runs an L-BFGS refit whose result depends (in the last bits, amplified over 600
 # iterations) on the number of BLAS threads.  Pin them to 1 before numpy is imported so the table
-# is reproducible whatever the caller's OMP_NUM_THREADS; the caller's values are restored before
-# the circuits are built and the verifier is launched.
-_BLAS_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
+# is deterministic on the same machine and BLAS build whatever the caller's OMP_NUM_THREADS.  The
+# caller's values are restored afterwards, but that only affects child processes (the verifier):
+# numpy has already read the variables, so this process keeps its single-threaded BLAS.  Argparse
+# runs with allow_abbrev=False, so the exact-spelling check of sys.argv cannot be bypassed.
+_BLAS_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+              "VECLIB_MAXIMUM_THREADS", "BLIS_NUM_THREADS")
 _SAVED_BLAS: dict[str, str | None] = {}
 BLAS_PINNED = False
 if any(a == "--c-truncate" or a.startswith("--c-truncate=") for a in sys.argv[1:]) \
@@ -104,7 +107,14 @@ def _slim(payload: dict) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
+    try:
+        return _main(argv)
+    finally:
+        _restore_blas_threads()
+
+
+def _main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=str(ROOT / "submissions" / "dfthcsos"),
                     help="output directory (a non-official run gets a .dev suffix)")

@@ -34,6 +34,8 @@ from pathlib import Path
 
 import numpy as np
 
+from vqcc.formulas import E_GAP_FLOOR_HA, FROBENIUS_TOLERANCE_HA, LAMBDA_FLOOR_HA
+
 METHODS = ("baseline12", "nearest", "codex")
 WEIGHT_KEYS = ("U", "W", "H2_I", "H1_I", "Hsym_lower")
 
@@ -265,8 +267,10 @@ def get_table(data_dir, brot: int, method: str = "baseline12", profile: str = "d
                                                       int(c_refit_iters), profile)
                 met = table.get("metrics", {})
                 # the competition limits (the table's own `feasible` flag keeps a 0.5 mHa margin)
-                if not (met.get("error_1", 1.0) <= 0.020 and met.get("error_2", 1.0) <= 0.020
-                        and met.get("E_gap", 0.0) > 3.914898 and met.get("Lambda", 0.0) > 49.0):
+                if not (met.get("error_1", 1.0) <= FROBENIUS_TOLERANCE_HA
+                        and met.get("error_2", 1.0) <= FROBENIUS_TOLERANCE_HA
+                        and met.get("E_gap", 0.0) > E_GAP_FLOOR_HA
+                        and met.get("Lambda", 0.0) > LAMBDA_FLOOR_HA):
                     raise ValueError("the C-truncated table violates a competition limit "
                                      f"(metrics {_jsonable(met)})")
                 info["c_truncate"] = _jsonable(table["c_truncate"])

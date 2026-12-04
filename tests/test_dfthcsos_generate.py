@@ -7,6 +7,7 @@ import importlib.util
 import io
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import types
@@ -521,6 +522,60 @@ class CTruncateArgumentTests(unittest.TestCase):
                                     str(Path(tmp) / "t.npz")])
             self.assertEqual(code, 2)
             self.assertIn("blocked", text)  # got past --save-table to the data check
+
+
+class CTruncateGateAndBlasTests(unittest.TestCase):
+    def _get_table(self, metrics):
+        from unittest import mock
+        from vqcc import dfthcsos_baseline_words as bw, dfthcsos_fit
+        with mock.patch.object(bw, "load_baseline", return_value={}), \
+                mock.patch.object(dfthcsos_fit, "c_truncate_table",
+                                  return_value={"metrics": metrics, "c_truncate": {}}):
+            return bw.get_table("unused", 10, "codex", "thorough", None, 30, 1)
+
+    def test_gate_refuses_over_limit_and_missing_metrics(self):
+        ok = {"error_1": 0.005, "error_2": 0.0201, "E_gap": 4.0, "Lambda": 298.0}
+        for bad in (ok,
+                    {**ok, "error_2": 0.0201},
+                    {k: v for k, v in ok.items() if k != "error_2"},
+                    {**ok, "error_2": 0.0195, "Lambda": 49.0},
+                    {**ok, "error_2": 0.0195, "E_gap": 3.914898},
+                    {}):
+            with self.assertRaisesRegex(ValueError, "violates a competition limit"):
+                self._get_table(bad)
+
+    def test_blas_env_pinned_and_restored(self):
+        import subprocess
+        code = (
+            "import importlib.util, os, sys\n"
+            f"sys.argv = ['g', '--c-truncate', '3']\n"
+            f"spec = importlib.util.spec_from_file_location('g', {str(GENERATE)!r})\n"
+            "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+            "names = m._BLAS_VARS\n"
+            "assert {'VECLIB_MAXIMUM_THREADS', 'BLIS_NUM_THREADS'} <= set(names)\n"
+            "assert m.BLAS_PINNED and all(os.environ[n] == '1' for n in names), 'not pinned'\n"
+            "assert m.main(['--c-truncate', '3']) == 2\n"  # early refusal path
+            "assert os.environ['OMP_NUM_THREADS'] == '7', os.environ['OMP_NUM_THREADS']\n"
+            "assert all(n not in os.environ for n in names if n != 'OMP_NUM_THREADS')\n"
+            "print('OK')\n")
+        env = {**os.environ, "OMP_NUM_THREADS": "7", "PYTHONPATH": str(ROOT)}
+        for n in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
+                  "BLIS_NUM_THREADS"):
+            env.pop(n, None)
+        res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True,
+                             text=True, cwd=str(ROOT))
+        self.assertIn("OK", res.stdout, res.stderr)
+
+    def test_abbreviated_flag_is_rejected(self):
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()):
+                _module().main(["--words", "codex", "--c-trunc", "30"])
+
+    def test_save_table_writes_via_part_rename(self):
+        # the write block uses <name>.part.npz then os.replace
+        src = GENERATE.read_text(encoding="utf-8")
+        self.assertIn('save_table.name + ".part.npz"', src)
+        self.assertIn("os.replace(tmp_table, save_table)", src)
 
 
 if __name__ == "__main__":

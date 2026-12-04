@@ -45,9 +45,11 @@ d9c7d33583a9d8af93c634fc9d1516d9ccd31c37331dc8401840ddbb7316c3d7.
 Determinism: the w-only refit is bitwise reproducible at a fixed BLAS thread count but its last
 bits (and so the words) change with the count: 12 threads gave 2,595,300,068.36 (1.2930x, Lambda
 298.690 in the reviewer's run), 1 thread the 1.2932x above. `generate.py` therefore pins
-`OMP/OPENBLAS/MKL_NUM_THREADS=1` while the table is built (restoring the caller's values before
-the circuits and the verifier), so the result does not depend on the caller's environment;
-the table is built in about 20 minutes. Two full runs (a standalone pipeline run with
+`OMP/OPENBLAS/MKL/VECLIB_MAXIMUM/BLIS_NUM_THREADS=1` before numpy is imported (argparse has
+`allow_abbrev=False`, so a prefix of `--c-truncate` is rejected, not run unpinned). The result is
+deterministic on the same machine and BLAS build with the thread count pinned to 1; other CPUs or
+BLAS builds are not covered. The caller's values are restored afterwards, which only affects child
+processes such as the verifier. The table is built in about 20 minutes. Two full runs (a standalone pipeline run with
 `OMP_NUM_THREADS=1` and `generate.py` launched with `OMP_NUM_THREADS=12`) gave identical words,
 weights and err2 (19.53601509 mHa).
 
@@ -78,7 +80,9 @@ Measured hashes of the headline run (MS-A2, official, 3 salts, run twice, identi
 `weights_sha256` 49e8f59e8f3fe58e7dbb8e5e202b51377488fe3655b700e74f22b53d724ebb80.
 Test suite at the final head (MS-A2): 251 tests OK (1 skipped).
 
-Margin note: at brot 10 error_2 is 0.63 mHa under the 20 mHa limit. The quantizer is
+Margin note: the round-2 headline above (`--c-truncate 30`) has error_2 19.53 mHa, 0.47 mHa under
+the 20 mHa limit. For the earlier PR #40 result (this section, brot 10) error_2 was 0.63 mHa under
+the limit. The quantizer is
 deterministic and the number above was verified by the official verifier; it is not a
 tolerance-sensitive result, but any change to the quantizer or its profile must be re-verified.
 
