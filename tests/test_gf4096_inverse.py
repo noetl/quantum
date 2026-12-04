@@ -124,7 +124,7 @@ class GF4096InverseReadableAndMaskedTests(unittest.TestCase):
     """``readable=True`` (x back in the polynomial basis while the handle lives) and
     ``mask=flag`` (y = flag ? 1/x : 0), over all 4096 inputs x flag in {0, 1}."""
 
-    def _run(self, readable: bool, masked: bool = False):
+    def _run(self, readable: bool, masked: bool):
         from vqcc import gf4096_inverse as gi
 
         field = km.GF2Field(12)
@@ -134,17 +134,18 @@ class GF4096InverseReadableAndMaskedTests(unittest.TestCase):
         ycopy = b.create_quantum_register(12, "ycopy")
         xcopy = b.create_quantum_register(12, "xcopy")
         base = b.num_allocated_qubits
-        h = gi.init_gf_inverse(b, x, field, in_place=True, readable=readable)
+        h = gi.init_gf_inverse(b, x, field, in_place=True, readable=readable,
+                               mask=flag[0] if masked else None)
         init_t = b.finish_circuit().operation_statistics().num_toffoli_like
         b.cx(h.y, ycopy)
         b.cx(x, xcopy)  # what x holds while the handle lives
         gi.del_gf_inverse(b, x, h, field)
         circuit = b.finish_circuit()
         self.assertEqual(b.num_allocated_qubits, base)
-        extra = gi.PEAK_EXTRA_QUBITS_IN_PLACE
+        extra = gi.PEAK_EXTRA_QUBITS_IN_PLACE + (gi.MASK_EXTRA if masked else 0)
         self.assertEqual(circuit.num_qubits - base, extra)
         self.assertEqual(h.extra_qubits, extra)
-        tof = gi.INVERSE_TOFFOLI
+        tof = gi.INVERSE_TOFFOLI + (gi.MASK_EXTRA if masked else 0)
         self.assertEqual(init_t, tof)
         self.assertEqual(circuit.operation_statistics().num_toffoli_like, tof)
 
@@ -171,7 +172,13 @@ class GF4096InverseReadableAndMaskedTests(unittest.TestCase):
         self.assertIsNone(re.search(r"(?m)^M(?: |$)", text))
 
     def test_readable(self):
-        self._run(readable=True)
+        self._run(readable=True, masked=False)
+
+    def test_masked_in_place(self):
+        self._run(readable=False, masked=True)
+
+    def test_masked_readable(self):
+        self._run(readable=True, masked=True)
 
     def test_argument_checks(self):
         from vqcc import gf4096_inverse as gi
@@ -181,6 +188,8 @@ class GF4096InverseReadableAndMaskedTests(unittest.TestCase):
         x = b.create_quantum_register(12, "x")
         with self.assertRaises(ValueError):
             gi.init_gf_inverse(b, x, field, in_place=False, readable=True)
+        with self.assertRaises(ValueError):
+            gi.init_gf_inverse(b, x, field, in_place=True, mask=x[3])
 
 
 if __name__ == "__main__":

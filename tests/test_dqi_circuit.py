@@ -88,19 +88,22 @@ class SmallInstances(unittest.TestCase):
         self.assertGreater(tof, 0)
 
     def test_degree12_round3_small_n(self):
-        """Round 3 at degree 12 (n = 4 and n = 6): mul42 everywhere, readable in-place
-        1/Lam_0 for the Omega pass."""
+        """Round 3 at degree 12 (n = 4 and n = 6): mul42 everywhere, masked Chien inverse in
+        place on u, readable in-place 1/Lam_0 for the Omega pass."""
         dp = DqiParams(m=4095, n=4, degree=12)
-        self.assertEqual((dp.mul_impl, dp.omega_inverse_impl), ("mul42", "readable"))
+        self.assertEqual((dp.mul_impl, dp.chien_impl, dp.omega_inverse_impl),
+                         ("mul42", "masked", "readable"))
         new, _ = self.check(4095, 4, 12, 40, inverse="codex", seed=6)
         self.check(4095, 6, 12, 30, inverse="codex", seed=7)
         old = build_dqi_circuit(DqiParams(m=4095, n=4, degree=12, inverse="codex", **ROUND2))
         t_new = new.operation_statistics().num_toffoli_like
         t_old = old.operation_statistics().num_toffoli_like
-        self.assertEqual((t_old - t_new) % 21, 0)  # 63 -> 42 per product
-        self.assertGreater(t_old, t_new)
+        self.assertEqual((t_old - 4095 * 98 - (t_new - 4095 * 89)) % 21, 0)  # 63 -> 42 per product
+        self.assertGreater(t_old - 4095 * 98, t_new - 4095 * 89)
 
     def test_option_validation(self):
+        with self.assertRaises(ValueError):
+            build_dqi_circuit(DqiParams(m=15, n=4, degree=4, chien="masked"))
         with self.assertRaises(ValueError):
             build_dqi_circuit(DqiParams(m=15, n=4, degree=4, omega_inverse="readable"))
         with self.assertRaises(ValueError):
@@ -174,7 +177,7 @@ class OpStreamProvenance(unittest.TestCase):
         self._scan(6, 15, 4, "mul42")
 
     def test_scan_degree12_round3(self):
-        """n = 4, m = 4095, degree 12: mul42, readable Omega inverse."""
+        """n = 4, m = 4095, degree 12: mul42, masked Chien inverse, readable Omega inverse."""
         self._scan(4, 4095, 12, "auto", inverse="codex")
 
     def _scan(self, n, m, degree, multiplier, inverse="kickmix"):
@@ -258,6 +261,16 @@ class FullInstanceSchema(unittest.TestCase):
                          (595 + 70) * 42 + 75)
         # alloc 2631 + in-place inverse 75 + tmp 12 + AND ancilla 1 (round 2: 2730)
         self.assertEqual(circuit.num_qubits, 2631 + 75 + 12 + 1)
+
+    def test_masked_chien_and_total_cost(self):
+        """Stage C: 4095 x (zero test 11 + masked in-place inverse 78); Q peak 2,631 + 11 + 78."""
+        chien = build_dqi_circuit(DqiParams(), stop_after="chien")
+        omega = 193531 + (595 + 70) * 42 + 75
+        self.assertEqual(chien.operation_statistics().num_toffoli_like - omega, 4095 * 89)
+        self.assertEqual(chien.num_qubits, 2631 + 11 + 78)
+        full = build_dqi_circuit(DqiParams())
+        self.assertEqual(full.operation_statistics().num_toffoli_like, 728147)
+        self.assertEqual(full.num_qubits, 2720)
 
 
 if __name__ == "__main__":

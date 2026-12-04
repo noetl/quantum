@@ -8,7 +8,7 @@ A. forward unnormalised Berlekamp-Massey over S_0..S_{n-1}; every step keeps its
 B. Omega = Lam * S mod x^t, stored IN PLACE in S_0..S_{t-1} (no fresh register; S is restored
    by an exact reverse in D);
 C. Chien search over all m positions, constant in-place multipliers, a zero test, one
-   field inverse, and ``gf2_phase_by_product(w, 1/u, mask=E_j)``
+   field inverse (masked by the zero-test flag), and ``gf2_phase_by_product(w, 1/u, mask=E_j)``
    (0 Toffoli);
 D. undo the in-place Omega (S restored);
 E. the exact reverse of A.
@@ -41,6 +41,9 @@ class DqiParams:
     # "auto" (= mul42 for degree 12, else kickmix) | "mul42" (own 42-AND multiplier; other degrees
     # use the same engine with a schoolbook table, test-only) | "kickmix" (63 Toffoli)
     multiplier: str = "auto"
+    # "auto" (= masked with the codex inverse) | "masked": tower inverse in place on u, its GF(8)
+    # core masked by the zero flag | "mu": mu = flag AND u, then the inverse of mu (round 2)
+    chien: str = "auto"
     # "auto" (= readable with the codex inverse) | "readable": 1/Lam_0 in place on Lam_0, which is
     # moved back to the polynomial basis while g lives (75 qubits) | "copy": out of place (87)
     omega_inverse: str = "auto"
@@ -72,6 +75,16 @@ class DqiParams:
         return self.multiplier
 
     @property
+    def chien_impl(self) -> str:
+        if self.chien == "auto":
+            return "masked" if self.inverse_impl == "codex" else "mu"
+        if self.chien not in ("masked", "mu"):
+            raise ValueError(f"unknown chien {self.chien!r}")
+        if self.chien == "masked" and self.inverse_impl != "codex":
+            raise ValueError("chien='masked' needs the codex inverse")
+        return self.chien
+
+    @property
     def omega_inverse_impl(self) -> str:
         if self.omega_inverse == "auto":
             return "readable" if self.inverse_impl == "codex" else "copy"
@@ -82,7 +95,7 @@ class DqiParams:
         return self.omega_inverse
 
 
-ROUND2 = dict(multiplier="kickmix", omega_inverse="copy")
+ROUND2 = dict(multiplier="kickmix", chien="mu", omega_inverse="copy")
 """``DqiParams(**ROUND2)`` reproduces the round-2 circuit (Q 2,730, T 916,412) exactly."""
 
 
@@ -97,16 +110,17 @@ class _Inverse:
             from vqcc.gf4096_inverse import del_gf_inverse, init_gf_inverse
             self._init, self._del = init_gf_inverse, del_gf_inverse
 
-    def init(self, x, in_place: bool = True, readable: bool = False):
+    def init(self, x, in_place: bool = True, readable: bool = False, mask=None):
         """``y = 1/x``.  ``in_place`` (default) rewrites ``x`` (idle while the inverse lives);
         ``in_place=False`` leaves ``x`` readable (12 more qubits); ``readable=True`` (codex) is
-        in place but moves ``x`` back to the polynomial basis while the inverse lives (read-only)."""
+        in place but moves ``x`` back to the polynomial basis while the inverse lives (read-only).
+        ``mask`` (codex): ``y = 0`` where the mask qubit is 0."""
 
         if self.impl == "codex":
-            h = self._init(self.b, x, self.field, in_place=in_place, readable=readable)
+            h = self._init(self.b, x, self.field, in_place=in_place, readable=readable, mask=mask)
             return h.y, h
-        if readable:
-            raise ValueError("readable needs the codex inverse")
+        if readable or mask is not None:
+            raise ValueError("readable / mask need the codex inverse")
         y, scaffold = self.b.init_gf2_inverse_with_scaffold(x, field=self.field)
         return y, (y, scaffold)
 
@@ -399,15 +413,21 @@ class _Builder:
         v, u, w = lam[0], lam[1], om[0]
 
         flag, tree = self.zero_test_compute(v)
-        mu = self.alloc(d)
-        for k in range(d):
-            b.init_and(flag, u[k], mu[k])
-        y, tok = self.inv.init(mu)
-        b.gf2_phase_by_product(w, y, mask=self.E[j], field=self.field)
-        self.inv.delete(mu, tok)
-        for k in reversed(range(d)):
-            b.del_and(flag, u[k], mu[k])
-        b.free(mu)
+        if p.chien_impl == "masked":
+            # y = 1/u at a root (flag = 1), y = 0 elsewhere; u is idle while y lives
+            y, tok = self.inv.init(u, mask=flag)
+            b.gf2_phase_by_product(w, y, mask=self.E[j], field=self.field)
+            self.inv.delete(u, tok)
+        else:
+            mu = self.alloc(d)
+            for k in range(d):
+                b.init_and(flag, u[k], mu[k])
+            y, tok = self.inv.init(mu)
+            b.gf2_phase_by_product(w, y, mask=self.E[j], field=self.field)
+            self.inv.delete(mu, tok)
+            for k in reversed(range(d)):
+                b.del_and(flag, u[k], mu[k])
+            b.free(mu)
         self.zero_test_delete(v, tree)
 
         for k in range(1, t):

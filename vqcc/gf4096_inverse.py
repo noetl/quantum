@@ -43,6 +43,9 @@ PEAK_EXTRA_QUBITS = 87
 PEAK_EXTRA_QUBITS_IN_PLACE = 75
 """Same, for ``in_place=True`` (the input itself is rewritten into tower coordinates)."""
 
+MASK_EXTRA = 3
+"""Extra Toffoli and qubits of ``mask=``: the 3-bit GF(8) inverse is ANDed with the mask qubit."""
+
 
 # Rows of the linear map from kickmix polynomial coordinates to tower coordinates.
 # Bit j of a row says that polynomial-basis input bit j contributes to that output.
@@ -284,8 +287,11 @@ def _f64_mul(tape: _Tape, left: Sequence[object], right: Sequence[object]) -> li
     return pool[:6]
 
 
-def _f8_inverse(tape: _Tape, value: Sequence[object]) -> list[object]:
-    """The quadratic map x^6 in GF(8), with 0 mapping to 0 (three ANDs)."""
+def _f8_inverse(tape: _Tape, value: Sequence[object], mask: object = None) -> list[object]:
+    """The quadratic map x^6 in GF(8), with 0 mapping to 0 (three ANDs).
+
+    With ``mask`` (a qubit), return ``mask AND x^6`` instead (three more ANDs into fresh qubits).
+    """
 
     if len(value) != 3:
         raise ValueError("GF(8) inversion needs three qubits")
@@ -301,7 +307,12 @@ def _f8_inverse(tape: _Tape, value: Sequence[object]) -> list[object]:
     tape.cx(value[2], result[1])
     tape.cx(value[1], result[2])
     tape.cx(value[2], result[2])
-    return result
+    if mask is None:
+        return result
+    masked = tape.alloc(3)
+    for bit in range(3):
+        tape.init_and(mask, result[bit], masked[bit])
+    return masked
 
 
 def _linear_copy(tape: _Tape, source: Sequence[object], rows: Sequence[int]) -> list[object]:
@@ -328,8 +339,9 @@ def init_gf_inverse(
     in_place: bool = False,
     *,
     readable: bool = False,
+    mask: object = None,
 ) -> GFInverseHandle:
-    """Allocate and return ``y = x^-1``.
+    """Allocate and return ``y = x^-1`` (``y = mask ? x^-1 : 0`` with ``mask``).
 
     With ``in_place=True`` the 12-qubit linear copy of ``x`` is dropped: ``x`` itself is
     rewritten into tower coordinates (a CNOT network) while the handle lives and is restored
@@ -342,13 +354,21 @@ def init_gf_inverse(
     handle lives, but must not be changed.  Deletion first re-applies the network (it is
     recorded on the tape).  Same 75 extra qubits and 75 Toffoli as ``in_place``, plus CNOTs.
 
-    Zero maps to zero.  The returned handle owns all 87 extra qubits (75 when ``in_place``) and
-    must eventually be passed to :func:`del_gf_inverse` with the same builder and input register.
+    ``mask`` (a qubit outside ``x``, unchanged until deletion): the three-bit GF(8) inverse at
+    the bottom of the tower is ANDed with ``mask`` (3 more Toffoli and qubits).  Every later
+    stage is a product with that value, so ``y = x^-1`` where ``mask = 1`` and ``y = 0``
+    where ``mask = 0``.
+
+    Zero maps to zero.  The returned handle owns all 87 extra qubits (75 when ``in_place``; plus
+    3 with ``mask``) and must eventually be passed to :func:`del_gf_inverse` with the same builder
+    and input register.
     """
 
     _validate(field, x)
     if readable and not in_place:
         raise ValueError("readable=True requires in_place=True")
+    if mask is not None and mask in set(x):
+        raise ValueError("mask must not be a qubit of x")
     tape = _Tape(builder)
 
     # Polynomial basis -> a + b*w, with a,b in GF(64).
@@ -370,7 +390,7 @@ def init_gf_inverse(
     small_norm = _f8_mul(tape, p, q)
     _xor_linear_map(tape, p, small_norm, _F8_SQUARE_ROWS)
     _xor_linear_map(tape, q, small_norm, _F8_SQUARE_ROWS)
-    inv_small_norm = _f8_inverse(tape, small_norm)
+    inv_small_norm = _f8_inverse(tape, small_norm, mask)
 
     for bit in range(3):
         tape.cx(q[bit], p[bit])
@@ -399,6 +419,8 @@ def init_gf_inverse(
         _undo_cx_sequence(tape, tower_x, to_tower)
 
     expected = PEAK_EXTRA_QUBITS_IN_PLACE if in_place else PEAK_EXTRA_QUBITS
+    if mask is not None:
+        expected += MASK_EXTRA
     if len(tape.qubits) != expected:
         raise AssertionError(f"inverse allocation drift: {len(tape.qubits)} != {expected}")
     return GFInverseHandle(
