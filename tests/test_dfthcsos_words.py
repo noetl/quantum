@@ -7,12 +7,18 @@ import unittest
 import numpy as np
 
 from vqcc.dfthcsos_words import (
+    _angle_gradient,
+    angles_to_vectors,
     angles_to_words,
+    load_factorization_arrays,
     log_depth_tree,
+    orthogonal_gauge_polish,
     path_tree,
+    progressive_quantize_factorization,
     projector_loss,
     projector_reconstruction_loss,
     quantize_vectors,
+    reconstruct_x,
     refine_projector_group,
     refit_weights,
     round_submitted_weights,
@@ -118,6 +124,91 @@ class DfthcsosWordsTest(unittest.TestCase):
             stored_w.astype(np.float64), axis=1
         )
         np.testing.assert_array_equal(recovered, expected)
+
+    def test_shape_generic_research_and_submission_coordinates(self) -> None:
+        rng = np.random.default_rng(424242)
+        vectors = rng.normal(size=(2, 3, 7))
+        weights = rng.normal(size=(2, 3, 4))
+        offsets = rng.normal(size=(2, 4))
+        research = load_factorization_arrays(
+            {"U": vectors, "w": weights, "Woff": offsets}
+        )
+        self.assertEqual(research["U"].shape, (2, 3, 7))
+        self.assertEqual(research["W"].shape, (2, 3, 4))
+        self.assertEqual(research["H2_I"].shape, (2, 4))
+        self.assertEqual(research["W"].dtype, np.float32)
+        recovered = research["H2_I"].astype(np.float64) - np.sum(
+            research["W"].astype(np.float64), axis=1
+        )
+        # H2_I itself is float32, so recovered native offsets agree to its ulp.
+        np.testing.assert_allclose(recovered, offsets, atol=2e-6, rtol=0.0)
+
+        submission = load_factorization_arrays(research)
+        np.testing.assert_array_equal(submission["W"], research["W"])
+        np.testing.assert_array_equal(submission["H2_I"], research["H2_I"])
+
+    def test_angle_pullback_matches_finite_difference(self) -> None:
+        rng = np.random.default_rng(123456)
+        tree = log_depth_tree(6)
+        angles = rng.uniform(-0.8, 0.8, size=(4, 5))
+        decoded = angles_to_vectors(angles, tree)
+        final_gradient = rng.normal(size=decoded.shape)
+        analytic = _angle_gradient(angles, tree, decoded, final_gradient)
+        numerical = np.empty_like(angles)
+        step = 2e-7
+        for row in range(angles.shape[0]):
+            for column in range(angles.shape[1]):
+                plus, minus = angles.copy(), angles.copy()
+                plus[row, column] += step
+                minus[row, column] -= step
+                f_plus = float(np.sum(angles_to_vectors(plus, tree) * final_gradient))
+                f_minus = float(np.sum(angles_to_vectors(minus, tree) * final_gradient))
+                numerical[row, column] = (f_plus - f_minus) / (2.0 * step)
+        np.testing.assert_allclose(analytic, numerical, atol=2e-8, rtol=2e-8)
+
+    def test_progressive_quantizer_accepts_tiny_nonbaseline_shape(self) -> None:
+        rng = np.random.default_rng(20261203)
+        vectors = rng.normal(size=(2, 3, 5))
+        vectors /= np.linalg.norm(vectors, axis=2, keepdims=True)
+        weights = rng.normal(scale=0.15, size=(2, 3, 2))
+        factors = reconstruct_x(vectors, weights).reshape(-1, 5, 5)
+        tei = np.einsum("ipq,irs->pqrs", factors, factors, optimize=True)
+        result = progressive_quantize_factorization(
+            vectors,
+            weights,
+            log_depth_tree(5),
+            6,
+            np.zeros((5, 5)),
+            tei,
+            stages=3,
+            refit_iterations=1,
+        )
+        self.assertEqual(result.words.shape, (2, 3, 4))
+        self.assertEqual(result.weights.shape, (2, 3, 2))
+        self.assertTrue(np.isfinite(result.error_2))
+        self.assertGreaterEqual(result.stages, 1)
+
+    def test_column_gauge_preserves_reconstruction_and_lowers_lcu_norm(self) -> None:
+        rng = np.random.default_rng(10101)
+        vectors = rng.normal(size=(2, 4, 6))
+        vectors /= np.linalg.norm(vectors, axis=2, keepdims=True)
+        weights = rng.normal(size=(2, 4, 3))
+        offsets = rng.normal(size=(2, 3))
+        before_x = reconstruct_x(vectors, weights)
+        before_h2 = np.einsum("abpq,abst->pqst", before_x, before_x, optimize=True)
+        before_h1 = np.einsum("rc,rcpq->pq", offsets, before_x, optimize=True)
+        before_terms = np.sum(np.abs(weights), axis=1) + np.abs(
+            offsets + np.sum(weights, axis=1)
+        )
+        before_lcu = 0.25 * float(np.sum(before_terms * before_terms))
+
+        polished = orthogonal_gauge_polish(weights, offsets, max_sweeps=1)
+        after_x = reconstruct_x(vectors, polished.weights)
+        after_h2 = np.einsum("abpq,abst->pqst", after_x, after_x, optimize=True)
+        after_h1 = np.einsum("rc,rcpq->pq", polished.offsets, after_x, optimize=True)
+        np.testing.assert_allclose(after_h2, before_h2, atol=2e-11, rtol=2e-11)
+        np.testing.assert_allclose(after_h1, before_h1, atol=2e-11, rtol=2e-11)
+        self.assertLessEqual(polished.lambda_h2, before_lcu + 1e-12)
 
 
 if __name__ == "__main__":
