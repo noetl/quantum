@@ -74,11 +74,11 @@ def neighbours2(p: InvSqrtParams):
                 yield r
 
 
-def parse_start(text: str, booth: bool = False, balanced: bool = False) -> InvSqrtParams:
+def parse_start(text: str) -> InvSqrtParams:
     v = [int(t) for t in text.split(",")]
     k, d = v[0], v[1]
     return InvSqrtParams(k=k, degree=d, f=tuple(v[2:3 + d]), drop=(0,) * d,
-                         phase_bits=v[3 + d], booth=booth, balanced=balanced)
+                         phase_bits=v[3 + d])
 
 
 def main(argv=None) -> int:
@@ -86,15 +86,11 @@ def main(argv=None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--rounds", type=int, default=2, help="local-search rounds (default 2)")
     ap.add_argument("--start", help="k,d,f0..fd,phase_bits (default: shipped defaults)")
-    ap.add_argument("--booth", action="store_true", help="radix-4 Booth rows")
     ap.add_argument("--pairs", action="store_true",
                     help="search two-move neighbourhoods (slower, escapes shallow local optima)")
     args = ap.parse_args(argv)
-    best = (parse_start(args.start, args.booth, args.balanced) if args.start
-            else InvSqrtParams(booth=args.booth, balanced=args.balanced))
+    best = parse_start(args.start) if args.start else InvSqrtParams()
     t0 = time.time()
-    if args.start is None and args.booth:  # the best single-move optima found so far
-        best = dataclasses.replace(best, f=(28, 28, 24), drop=(0, 4))
     best_score, design, cost, note = evaluate(best)
     print(f"start  {best}\n       score={best_score:.0f} {note}", flush=True)
     for rnd in range(args.rounds):
