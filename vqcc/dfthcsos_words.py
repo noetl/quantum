@@ -1441,6 +1441,11 @@ def load_factorization_arrays(
             "H2_I": np.asarray(
                 np.asarray(offsets, dtype=np.float64) + stored_sum, dtype=np.float32
             ),
+            # Retain the continuous research coordinates for build_table's
+            # optimizer. _complete_submission_arrays deliberately drops them
+            # before anything is passed to the official verifier.
+            "w": np.asarray(weights, dtype=np.float64),
+            "Woff": np.asarray(offsets, dtype=np.float64),
         }
     else:
         missing = [key for key in _CORE_FACTORIZATION_KEYS if key not in raw]
@@ -1530,7 +1535,8 @@ def evaluate(
     ``identity_offsets`` is the verifier-native ``W_rho_c``; the submitted
     ``H2_I`` is therefore ``identity_offsets + sum_b(weights)``.
     """
-    params = _complete_submission_arrays(load_factorization_arrays(factorization))
+    loaded_params = load_factorization_arrays(factorization)
+    params = _complete_submission_arrays(loaded_params)
     if weights is not None:
         params["W"] = np.asarray(weights, dtype=np.float32)
     native_w = None if identity_offsets is None else np.asarray(identity_offsets, dtype=np.float64)
@@ -1724,7 +1730,8 @@ def _build_factorization_table(
     settings = _compressed_profile_settings(profile, brot)
     baseline, _, _, _, tree = _build_inputs(data_dir)
     verifier_root = Path(data_dir).expanduser().resolve() / "verifiers"
-    params = _complete_submission_arrays(load_factorization_arrays(factorization))
+    loaded_params = load_factorization_arrays(factorization)
+    params = _complete_submission_arrays(loaded_params)
 
     # load_inputs supplies the fixed official shifts/reference while keeping
     # the submitted (R,B,C) lowercase weights and native identity offsets.
@@ -1736,8 +1743,8 @@ def _build_factorization_table(
         raise ValueError(
             f"factorization has N={ideal.shape[-1]}, but the official tree has N={len(tree) + 1}"
         )
-    target_weights = np.asarray(inputs.w, dtype=np.float64)
-    target_offsets = np.asarray(inputs.W, dtype=np.float64)
+    target_weights = np.asarray(loaded_params.get("w", inputs.w), dtype=np.float64)
+    target_offsets = np.asarray(loaded_params.get("Woff", inputs.W), dtype=np.float64)
 
     progressive = progressive_quantize_factorization(
         ideal,
@@ -1964,8 +1971,8 @@ def _build_factorization_table(
     no_refit_one = _one_body_words(
         inputs,
         no_refit_vectors,
-        target_weights,
-        target_offsets,
+        inputs.w,
+        inputs.W,
         tree,
         brot,
         1,
