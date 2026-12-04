@@ -224,6 +224,39 @@ class PublishPairTests(unittest.TestCase):
             self.assertEqual((out / "a.txt").read_text(), "last-good")
             self.assertFalse((d / "sub.old").exists())
 
+    def test_directory_pair_problem_corrupt_npz(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            sub = self._submission(d, "sub", b"x")
+            (sub / "submission.npz").write_bytes(b"not a zip")
+            rep = d / "r.json"
+            rep.write_text(json.dumps({"submission_sha256": "ab"}))
+            self.assertIn("not a readable submission", published_dir_pair_problem(sub, rep))
+
+    def test_fsync_dir_propagates_errors(self):
+        from vqcc.generate_common import _fsync_dir
+        with tempfile.TemporaryDirectory() as t:
+            _fsync_dir(Path(t))
+            with self.assertRaises(OSError):
+                _fsync_dir(Path(t) / "missing")
+            with mock.patch("os.fsync", side_effect=OSError("boom")):
+                with self.assertRaises(OSError):
+                    _fsync_dir(Path(t))
+
+    def test_publish_dir_pair_fsyncs_nested_dirs(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            staged = d / "staged"
+            (staged / "a" / "b").mkdir(parents=True)
+            (staged / "a" / "b" / "f.txt").write_text("x")
+            seen = []
+            import vqcc.generate_common as gc
+            real = gc._fsync_dir
+            with mock.patch.object(gc, "_fsync_dir", side_effect=lambda p: (seen.append(Path(p).name), real(p))[1]):
+                publish_dir_pair(d / "sub", staged, d / "r.json", {"x": 1})
+            self.assertLess(seen.index("b"), seen.index("a"))
+            self.assertLess(seen.index("a"), seen.index("sub.part"))
+
 
 if __name__ == "__main__":
     unittest.main()

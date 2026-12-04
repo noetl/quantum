@@ -112,7 +112,7 @@ unitary circuit does to each `|x>`.
    `H += (bit_win & ~sign) - sign` by two controlled increments (`init_and` / `del_and`).
    The window junk stays until the undo. Per-level widths `f = (28, 27, 24)`, level 1
    drops rows 0..5 (rows `i < 6` are not used).
-5. **Denormalise**: `Theta = y << s` by four controlled-swap-chain stages (8, 4, 2, 1)
+5. **Denormalise**: `Theta = y << s` by four controlled-swap-chain stages (shifts 1, 2, 4, 8)
    driven by the stored flags, applied smallest-first so the chains are the shortest that
    cover `s <= 10` (118 swaps instead of 128), in a register with 10 spare top qubits.
 6. **Phase**: one `z_pow` per bit of `Theta` (`F = 37` bits, the lowest bit of `y` is a
@@ -120,11 +120,11 @@ unitary circuit does to each `|x>`.
    undone in reverse order.
 
 The cost model is exactly the verifier's: with the model's minimum tolerance margin
-(`3.6e-12` turns) the 34 rotations get `eps = 3.34e-13` and cost 28.6 T each.
+(`3.6e-12` turns) the 34 rotations get `eps = 3.34e-13` and cost 28.5 T each.
 
 ### Cost (official verifier, AMD box, full default shots)
 
-| | Q | Toffoli | T (1 + 34 rot x 28.6) | C = Toffoli + T/4 | Q x C | vs reference |
+| | Q | Toffoli | T (1 + 34 rot x 28.5) | C = Toffoli + T/4 | Q x C | vs reference |
 | --- | --- | --- | --- | --- | --- | --- |
 | reference | 260 | 7735 | 1 + 37 rot | 7988 | 2,076,774 | 1.00x |
 | this generator | 103 | 1578 | 970 | 1820.6 | **187,519.1** | **11.075x** |

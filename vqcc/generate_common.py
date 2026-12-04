@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 from typing import Callable
 
@@ -148,14 +149,14 @@ def run_verifier(script: Path, root: Path, circuit: Path, salt: str, extra: list
 # ---------------------------------------------------------------------------------------------
 
 def _fsync_dir(path: Path) -> None:
-    try:
-        fd = os.open(str(path), os.O_RDONLY)
-    except OSError:
-        return  # platforms that cannot open a directory (not POSIX); best effort
+    """fsync a directory so its entries are durable.  Errors propagate (POSIX); the only
+    platform exception is Windows, where a directory cannot be opened and this is a no-op."""
+
+    if os.name == "nt":
+        return
+    fd = os.open(str(path), os.O_RDONLY)
     try:
         os.fsync(fd)
-    except OSError:
-        pass
     finally:
         os.close(fd)
 
@@ -233,7 +234,7 @@ def published_dir_pair_problem(out: Path, report_path: Path) -> str | None:
     want = report.get("submission_sha256") if isinstance(report, dict) else None
     try:
         got = submission_sha256(out)
-    except (OSError, KeyError, ValueError) as exc:
+    except (OSError, KeyError, ValueError, EOFError, zipfile.BadZipFile) as exc:
         return f"{out} is not a readable submission: {exc}"
     if not want or got != want:
         return f"{out} submission_sha256 {got} != report {want}"
@@ -246,7 +247,9 @@ def publish_dir_pair(out: Path, staged: Path, report_path: Path, report: dict,
     ``<out>.part``, write the report ``.part`` durably, move an existing ``out`` aside to
     ``<out>.old``, rename the new directory into place, rename the report, then delete the
     old directory.  If the directory rename fails the old directory is moved back.  A crash
-    can leave ``<out>.old`` or ``<out>.part`` behind (never a half-copied ``out``); the
+    can leave ``<out>.old`` or ``<out>.part`` behind; every copied file and directory is fsync'ed
+    before the rename that publishes it, so ``out`` never lacks entries of the copied tree after
+    a power loss (assuming the filesystem honours fsync); the
     consumer-side check is :func:`published_dir_pair_problem` (the report's
     ``submission_sha256`` against the directory).  If ``out`` is missing and ``<out>.old``
     exists (a crash between the two renames) the old directory is restored first, never
@@ -275,6 +278,12 @@ def publish_dir_pair(out: Path, staged: Path, report_path: Path, report: dict,
                     os.fsync(fd)
                 finally:
                     os.close(fd)
+        # directories bottom-up (deepest first), then part_dir itself, so every entry of the
+        # copied tree is durable before the rename that publishes it
+        for dpath in sorted((q for q in part_dir.rglob("*") if q.is_dir()),
+                            key=lambda q: len(q.parts), reverse=True):
+            _fsync_dir(dpath)
+        _fsync_dir(part_dir)
         hook("write_report")
         _write_durable(tmp_rep, (json.dumps(report, indent=2) + "\n").encode("utf-8"))
         _fsync_dir(out.parent)
