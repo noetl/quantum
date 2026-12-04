@@ -1,4 +1,5 @@
-"""A 75-Toffoli inverse for kickmix's polynomial-basis ``GF(2^12)``.
+"""A 66-Toffoli (round 3b; 75 with the old Karatsuba GF(64) product) inverse for kickmix's
+polynomial-basis ``GF(2^12)``.
 
 The arithmetic is performed in the tower
 
@@ -16,9 +17,16 @@ invertible linear combination of the AND targets themselves.  Consequently
 no separate product-output registers are needed.  The final GF(8) inverse is
 the three-AND quadratic map ``x -> x^6``.
 
+The three GF(64) products use, by default (``gf64="rank15"``), a symmetric rank-15 bilinear
+formula (15 ANDs; GF(64) regrouped as GF(4)[r]/(r^3+r+1), five projective GF(4) evaluation
+points x a rank-3 GF(4) product, interpolation and reduction folded into the output masks; see
+``_F64_RANK15``).  ``gf64="karatsuba"`` keeps the previous 18-AND Karatsuba product (75-AND
+inverse, round 2 / round 3a).  Inverse cost: 15 + 6 + 3 + 6 + 6 + 15 + 15 = 66 ANDs.
+
 All nonlinear work is emitted with :meth:`kickmix.CircuitBuilder.init_and`.
-The handle retains its 75 AND targets and (unless ``in_place``) a 12-qubit linear copy of the input;
-``del_gf_inverse`` reverses the Clifford network and clears every AND with
+The handle retains its 66 (75) AND targets (``streamed``: only the 30 semantic tower-node qubits,
++3 with ``mask``; every AND is cleared during init) and (unless ``in_place``) a 12-qubit linear
+copy of the input; ``del_gf_inverse`` reverses the Clifford network and clears every AND with
 ``del_and``.  Thus deletion contains only X-basis ``HMR`` measurements and
 their Clifford/classically-controlled phase corrections--never a Z-basis
 measurement of data.  Kickmix's computational-basis simulator cannot prepare
@@ -34,14 +42,37 @@ from typing import Iterable, Sequence
 import kickmix as km
 
 
-INVERSE_TOFFOLI = 75
-"""Measured Toffoli-like count of ``init_gf_inverse`` plus deletion."""
+INVERSE_TOFFOLI = 66
+"""Measured Toffoli-like count of ``init_gf_inverse`` plus deletion (default ``gf64="rank15"``;
+69 with ``mask``, see :data:`MASK_EXTRA` and :func:`inverse_cost`)."""
 
-PEAK_EXTRA_QUBITS = 87
+PEAK_EXTRA_QUBITS = 78
 """Live qubits added by one inverse, including its 12-qubit result."""
 
-PEAK_EXTRA_QUBITS_IN_PLACE = 75
+PEAK_EXTRA_QUBITS_IN_PLACE = 66
 """Same, for ``in_place=True`` (the input itself is rewritten into tower coordinates)."""
+
+GF64_VARIANTS = {"rank15": 15, "karatsuba": 18}
+"""ANDs (= retained qubits) of one GF(64) product per ``gf64`` variant."""
+
+
+def inverse_cost(gf64: str = "rank15", in_place: bool = True, mask: bool = False,
+                 streamed: bool = False) -> tuple[int, int]:
+    """(Toffoli, extra qubits owned by the handle) of one inverse: 3 GF(64) products + 21 (GF(8)
+    part).  ``streamed`` (rank15 only): 30 semantic qubits (+3 mask) instead of one per AND; the
+    rolling AND ancilla adds 1 qubit at the peak during init/delete."""
+
+    ands = 3 * GF64_VARIANTS[gf64] + 21 + (MASK_EXTRA if mask else 0)
+    if streamed:
+        if gf64 != "rank15":
+            raise ValueError("streamed needs gf64='rank15'")
+        held = STREAMED_EXTRA_QUBITS_IN_PLACE + (MASK_EXTRA if mask else 0)
+    else:
+        held = ands
+    return ands, held + (0 if in_place else 12)
+
+MASK_EXTRA = 3
+"""Extra Toffoli and qubits of ``mask=``: the 3-bit GF(8) inverse is ANDed with the mask qubit."""
 
 
 # Rows of the linear map from kickmix polynomial coordinates to tower coordinates.
@@ -65,6 +96,21 @@ _F64_MUL_V_ROWS = (0b001000, 0b010000, 0b100000, 0b001001, 0b010010, 0b100100)
 # Each triple below is a basis, permitting an in-place change of coordinates.
 _F8_PRODUCT_BASIS_1 = (0b001, 0b010, 0b101)  # product indices 0, 1, 4
 _F8_PRODUCT_BASIS_2 = (0b100, 0b011, 0b110)  # product indices 2, 3, 5
+
+# Symmetric rank-15 GF(64) multiplier (Codex design memo, round 3; exhaustively checked in
+# tests/test_gf4096_inverse.py).  Six-bit masks over the wires (p0, p1, p2, q0, q1, q2) of
+# p + q*v: product k is <fx_k, left> AND <fy_k, right>, and it is XORed into the output bits of
+# out_k.  Derivation: p + q*v regrouped as sum_i (p_i + q_i v) r^i, a degree-2 polynomial over
+# GF(4) = {0, 1, v, v+1}; evaluate both operands at 0, 1, v, v+1, inf, multiply each pair with
+# the rank-3 GF(4) product (a0 b0, a1 b1, (a0+a1)(b0+b1)), interpolate the degree-4 product
+# and reduce modulo r^3 + r + 1.  The interpolation and reduction are linear and are folded
+# into the ``out`` masks.
+_F64_RANK15 = (
+    (1, 1, 18), (8, 8, 2), (9, 9, 16), (7, 7, 45), (56, 56, 5),
+    (63, 63, 40), (53, 53, 15), (30, 30, 49), (43, 43, 62),
+    (51, 51, 57), (46, 46, 55), (29, 29, 14), (4, 4, 36),
+    (32, 32, 4), (36, 36, 32),
+)
 
 
 @dataclasses.dataclass
@@ -284,8 +330,48 @@ def _f64_mul(tape: _Tape, left: Sequence[object], right: Sequence[object]) -> li
     return pool[:6]
 
 
-def _f8_inverse(tape: _Tape, value: Sequence[object]) -> list[object]:
-    """The quadratic map x^6 in GF(8), with 0 mapping to 0 (three ANDs)."""
+_F64_RANK15_OUTPUT_ROWS = _extend_rows(
+    tuple(
+        sum(1 << k for k, (_, _, out) in enumerate(_F64_RANK15) if (out >> bit) & 1)
+        for bit in range(6)
+    ),
+    15,
+)
+
+
+def _form_to_wire(tape: _Tape, register: Sequence[object], mask: int) -> tuple[int, list]:
+    """Put the parity of ``mask`` on one wire of ``register`` in place; return (wire, undo)."""
+
+    bits = [i for i in range(len(register)) if (mask >> i) & 1]
+    pivot, rest = bits[0], bits[1:]
+    for i in rest:
+        tape.cx(register[i], register[pivot])
+    return pivot, rest
+
+
+def _f64_mul_rank15(tape: _Tape, left: Sequence[object], right: Sequence[object]) -> list[object]:
+    """GF(64) product with 15 retained AND targets (symmetric rank-15 formula)."""
+
+    if len(left) != 6 or len(right) != 6 or set(left) & set(right):
+        raise ValueError("GF(64) multiplication needs disjoint six-qubit operands")
+    products = tape.alloc(15)
+    for k, (fx, fy, _) in enumerate(_F64_RANK15):
+        lw, lrest = _form_to_wire(tape, left, fx)
+        rw, rrest = _form_to_wire(tape, right, fy)
+        tape.init_and(left[lw], right[rw], products[k])
+        for i in reversed(rrest):
+            tape.cx(right[i], right[rw])
+        for i in reversed(lrest):
+            tape.cx(left[i], left[lw])
+    _apply_matrix_in_place(tape, products, _F64_RANK15_OUTPUT_ROWS)
+    return products[:6]
+
+
+def _f8_inverse(tape: _Tape, value: Sequence[object], mask: object = None) -> list[object]:
+    """The quadratic map x^6 in GF(8), with 0 mapping to 0 (three ANDs).
+
+    With ``mask`` (a qubit), return ``mask AND x^6`` instead (three more ANDs into fresh qubits).
+    """
 
     if len(value) != 3:
         raise ValueError("GF(8) inversion needs three qubits")
@@ -301,7 +387,12 @@ def _f8_inverse(tape: _Tape, value: Sequence[object]) -> list[object]:
     tape.cx(value[2], result[1])
     tape.cx(value[1], result[2])
     tape.cx(value[2], result[2])
-    return result
+    if mask is None:
+        return result
+    masked = tape.alloc(3)
+    for bit in range(3):
+        tape.init_and(mask, result[bit], masked[bit])
+    return masked
 
 
 def _linear_copy(tape: _Tape, source: Sequence[object], rows: Sequence[int]) -> list[object]:
@@ -321,34 +412,215 @@ def _validate(field: km.GF2Field, x: Sequence[object]) -> None:
         raise ValueError("field must be kickmix GF2Field(12) in its default polynomial basis")
 
 
+# --------------------------------------------------------------------------------------
+# Streamed variant (round 3b, B4): only the semantic tower nodes are kept.
+#
+# Every node is a register ``z`` with ``z_o = sum_k [o in out_k] <lmask_k, L> * <rmask_k, R>
+# + (linear terms)`` over live registers L, R.  Computation streams each rank-one term through
+# ONE rolling AND ancilla: expose the two forms on one wire each (CNOTs), ``init_and`` into the
+# ancilla, CNOT it into the output bits ``out_k``, ``del_and`` it at once (the ancilla still
+# equals the AND, so its HMR phase fix-up is the usual CZ), restore the forms.  Deletion (reverse
+# topological order, so L and R are still live and unchanged): undo the linear terms, HMR every
+# node bit (X basis, outcome m_o), then cancel the phase (-1)^(sum_o m_o z_o) =
+# prod_k (-1)^(c_k <l_k, L><r_k, R>) with the classical parity c_k = XOR_{o in out_k} m_o: one
+# CZ per term between the two exposed form wires, classically controlled by c_k.  0 Toffoli.
+# Classical control uses only these HMR outcomes; no data qubit is measured in the Z basis.
+
+
+_F8_FORMS = (0b001, 0b010, 0b100, 0b011, 0b101, 0b110)  # product indices 0..5 of _f8_mul
+_F8_TRIPLES = tuple(
+    (_F8_FORMS[k], _F8_FORMS[k], sum(((row >> k) & 1) << o for o, row in enumerate(_F8_OUTPUT_ROWS[:3])))
+    for k in range(6)
+)
+
+# x^6 in GF(8): (x0+x1+x2+x1*x2, x2+x0*x1, x1+x2+x0*x2); quadratic part as same-register terms.
+_F8_INV_TERMS = ((0b010, 0b100, 0b001), (0b001, 0b010, 0b010), (0b001, 0b100, 0b100))
+_F8_INV_LINEAR_ROWS = (0b111, 0b100, 0b110)
+
+STREAMED_EXTRA_QUBITS_IN_PLACE = 30
+"""Persistent qubits of a streamed in-place inverse (norm 6, GF(8) norm 3, its inverse 3, inverse
+norm 6, output 12); the rolling AND ancilla adds 1 at the peak (and ``mask`` 3 more)."""
+
+
+def _expose(builder, reg: Sequence[object], mask: int) -> tuple[int, list[int]]:
+    bits = [i for i in range(len(reg)) if (mask >> i) & 1]
+    if not bits:
+        raise ValueError("empty linear form")
+    pivot, rest = bits[0], bits[1:]
+    for i in rest:
+        builder.cx(reg[i], reg[pivot])
+    return pivot, rest
+
+
+def _unexpose(builder, reg: Sequence[object], pivot: int, rest: Sequence[int]) -> None:
+    for i in reversed(rest):
+        builder.cx(reg[i], reg[pivot])
+
+
+def _check_term_wires(lreg, lmask, rreg, rmask) -> None:
+    lbits = {lreg[i] for i in range(len(lreg)) if (lmask >> i) & 1}
+    rbits = {rreg[i] for i in range(len(rreg)) if (rmask >> i) & 1}
+    if lbits & rbits:
+        raise ValueError("streamed term: the two forms share a qubit")
+    if lreg is not rreg and set(lreg) & set(rreg):
+        raise ValueError("streamed term: overlapping operand registers")
+    if lreg is rreg and (len(lbits) != 1 or len(rbits) != 1):
+        raise ValueError("same-register terms must be single-bit forms")
+
+
+def _node_compute(builder, out, terms, linear) -> None:
+    for lreg, lmask, rreg, rmask, omask in terms:
+        _check_term_wires(lreg, lmask, rreg, rmask)
+        lw, lrest = _expose(builder, lreg, lmask)
+        rw, rrest = _expose(builder, rreg, rmask)
+        anc = builder.alloc_qubits(1)[0]
+        builder.init_and(lreg[lw], rreg[rw], anc)
+        for o in range(len(out)):
+            if (omask >> o) & 1:
+                builder.cx(anc, out[o])
+        builder.del_and(lreg[lw], rreg[rw], anc)
+        builder.free(km.array([anc]))
+        _unexpose(builder, rreg, rw, rrest)
+        _unexpose(builder, lreg, lw, lrest)
+    for src, o in linear:
+        builder.cx(src, out[o])
+
+
+def _node_delete(builder, out, terms, linear) -> None:
+    for src, o in reversed(linear):
+        builder.cx(src, out[o])
+    bits = builder.alloc_bits(len(out))
+    for o in range(len(out)):
+        builder.hmr(out[o], bits[o])
+    for lreg, lmask, rreg, rmask, omask in terms:
+        par = builder.alloc_bits(1)[0]
+        builder.bit_store(par, False)
+        for o in range(len(out)):
+            if (omask >> o) & 1:
+                builder.cx(bits[o], par)
+        lw, lrest = _expose(builder, lreg, lmask)
+        rw, rrest = _expose(builder, rreg, rmask)
+        builder.push_condition(par)
+        builder.cz(lreg[lw], rreg[rw])
+        builder.pop_condition()
+        _unexpose(builder, rreg, rw, rrest)
+        _unexpose(builder, lreg, lw, lrest)
+        builder.free(par)
+    builder.free(bits)
+
+
+def _linear_terms(src: Sequence[object], rows: Sequence[int]) -> list[tuple[object, int]]:
+    return [(src[i], o) for o, row in enumerate(rows) for i in range(len(src)) if (row >> i) & 1]
+
+
+def _stream_node(tape: _Tape, width: int, terms, linear=()) -> list[object]:
+    out = tape.alloc(width)
+    terms, linear = tuple(terms), tuple(linear)
+    _node_compute(tape.builder, out, terms, linear)
+    tape.actions.append(("node", tuple(out), terms, linear))
+    return out
+
+
+def _streamed_core(tape: _Tape, tower_x: Sequence[object], mask: object) -> list[object]:
+    """The 66-AND tower inverse on tower coordinates, as streamed semantic nodes."""
+
+    a, b = list(tower_x[:6]), list(tower_x[6:])
+    R15 = _F64_RANK15
+    # n = a*b + a^2 + v b^2
+    norm = _stream_node(tape, 6, [(a, fx, b, fy, out) for fx, fy, out in R15],
+                        _linear_terms(a, _F64_SQUARE_ROWS) + _linear_terms(b, _F64_V_SQUARE_ROWS))
+    p, q = norm[:3], norm[3:]
+    # s = p*q + p^2 + q^2 in GF(8)
+    small = _stream_node(tape, 3, [(p, fx, q, fy, out) for fx, fy, out in _F8_TRIPLES],
+                         _linear_terms(p, _F8_SQUARE_ROWS) + _linear_terms(q, _F8_SQUARE_ROWS))
+    # t = s^6
+    t = _stream_node(tape, 3, [(small, l, small, r, o) for l, r, o in _F8_INV_TERMS],
+                     _linear_terms(small, _F8_INV_LINEAR_ROWS))
+    if mask is not None:
+        m = [mask]
+        t = _stream_node(tape, 3, [(m, 1, t, 1 << i, 1 << i) for i in range(3)])
+    # n^-1 = ((p+q) t, q t): forms over the six wires of n
+    inv_norm = _stream_node(
+        tape, 6,
+        [(norm, fx | (fx << 3), t, fy, out) for fx, fy, out in _F8_TRIPLES]
+        + [(norm, fx << 3, t, fy, out << 3) for fx, fy, out in _F8_TRIPLES])
+    # y = ((a+b) n^-1, b n^-1): forms over the twelve tower wires of x
+    x12 = list(tower_x)
+    y = _stream_node(
+        tape, 12,
+        [(x12, fx | (fx << 6), inv_norm, fy, out) for fx, fy, out in R15]
+        + [(x12, fx << 6, inv_norm, fy, out << 6) for fx, fy, out in R15])
+    return y
+
+
 def init_gf_inverse(
-    builder: km.CircuitBuilder, x: km.array, field: km.GF2Field, in_place: bool = False
+    builder: km.CircuitBuilder,
+    x: km.array,
+    field: km.GF2Field,
+    in_place: bool = False,
+    *,
+    readable: bool = False,
+    mask: object = None,
+    gf64: str = "rank15",
+    streamed: bool = False,
 ) -> GFInverseHandle:
-    """Allocate and return ``y = x^-1``.
+    """Allocate and return ``y = x^-1`` (``y = mask ? x^-1 : 0`` with ``mask``).
 
     With ``in_place=True`` the 12-qubit linear copy of ``x`` is dropped: ``x`` itself is
     rewritten into tower coordinates (a CNOT network) while the handle lives and is restored
     by :func:`del_gf_inverse`.  The caller must not read or write ``x`` in between.  This
     saves 12 qubits and no Toffoli.  Otherwise ``x`` is left unchanged throughout.
 
-    Zero maps to zero.  The returned handle owns all 87 extra qubits (75 when ``in_place``) and must
-    eventually be passed to :func:`del_gf_inverse` with the same builder and
-    input register.
+    ``readable=True`` (requires ``in_place``): after the computation the CNOT network that moved
+    ``x`` into tower coordinates is undone, so ``x`` holds its original polynomial-basis value
+    again and may be READ (used as a control, or transformed temporarily and restored) while the
+    handle lives, but must not be changed.  Deletion first re-applies the network (it is
+    recorded on the tape).  Same extra qubits and Toffoli as ``in_place``, plus CNOTs.
+
+    ``mask`` (a qubit outside ``x``, unchanged until deletion): the three-bit GF(8) inverse at
+    the bottom of the tower is ANDed with ``mask`` (3 more Toffoli and qubits).  Every later
+    stage is a product with that value, so ``y = x^-1`` where ``mask = 1`` and ``y = 0``
+    where ``mask = 0``.
+
+    ``gf64``: "rank15" (default, 66 ANDs) or "karatsuba" (the previous 75-AND inverse).
+
+    ``streamed=True`` (rank15 only): keep only the semantic tower nodes (30 qubits, +3 with
+    ``mask``) and stream every AND through one rolling ancilla that is measurement-uncomputed at
+    once; deletion HMRs each node with classically controlled CZ phase fix-ups (see
+    ``_node_delete``).  Same Toffoli count.
+
+    Zero maps to zero.  The returned handle owns all 78 extra qubits (66 when ``in_place``; plus
+    3 with ``mask``; 87 / 75 with ``gf64="karatsuba"``) and must eventually be passed to :func:`del_gf_inverse` with the same builder
+    and input register.
     """
 
     _validate(field, x)
+    if readable and not in_place:
+        raise ValueError("readable=True requires in_place=True")
+    if mask is not None and mask in set(x):
+        raise ValueError("mask must not be a qubit of x")
+    if gf64 not in GF64_VARIANTS:
+        raise ValueError(f"unknown gf64 variant {gf64!r}")
+    if streamed and gf64 != "rank15":
+        raise ValueError("streamed=True needs gf64='rank15'")
+    f64_mul = _f64_mul_rank15 if gf64 == "rank15" else _f64_mul
     tape = _Tape(builder)
 
     # Polynomial basis -> a + b*w, with a,b in GF(64).
     if in_place:
         tower_x = list(x)
-        _apply_matrix_in_place(tape, tower_x, _TOWER_FROM_POLY_ROWS)
+        to_tower = _apply_matrix_in_place(tape, tower_x, _TOWER_FROM_POLY_ROWS)
     else:
         tower_x = _linear_copy(tape, list(x), _TOWER_FROM_POLY_ROWS)
     a, b = tower_x[:6], tower_x[6:]
+    if streamed:
+        y_qubits = _streamed_core(tape, tower_x, mask)
+        _apply_matrix_in_place(tape, y_qubits, _POLY_FROM_TOWER_ROWS)
+        return _finish(builder, x, tape, y_qubits, to_tower if in_place else None, readable,
+                       inverse_cost(gf64, in_place, mask is not None, True)[1])
 
     # n = a^2 + a*b + v*b^2 in GF(64).  The a*b product pool itself stores n.
-    norm = _f64_mul(tape, a, b)
+    norm = f64_mul(tape, a, b)
     _xor_linear_map(tape, a, norm, _F64_SQUARE_ROWS)
     _xor_linear_map(tape, b, norm, _F64_V_SQUARE_ROWS)
 
@@ -358,7 +630,7 @@ def init_gf_inverse(
     small_norm = _f8_mul(tape, p, q)
     _xor_linear_map(tape, p, small_norm, _F8_SQUARE_ROWS)
     _xor_linear_map(tape, q, small_norm, _F8_SQUARE_ROWS)
-    inv_small_norm = _f8_inverse(tape, small_norm)
+    inv_small_norm = _f8_inverse(tape, small_norm, mask)
 
     for bit in range(3):
         tape.cx(q[bit], p[bit])
@@ -371,17 +643,25 @@ def init_gf_inverse(
     # Multiply the top conjugate ((a+b) + b*w) by n^-1.
     for bit in range(6):
         tape.cx(b[bit], a[bit])
-    out_low = _f64_mul(tape, a, inv_norm)
+    out_low = f64_mul(tape, a, inv_norm)
     for bit in reversed(range(6)):
         tape.cx(b[bit], a[bit])
-    out_high = _f64_mul(tape, b, inv_norm)
+    out_high = f64_mul(tape, b, inv_norm)
 
     # Tower basis -> kickmix polynomial basis, in place on twelve AND targets.
     y_qubits = out_low + out_high
     _apply_matrix_in_place(tape, y_qubits, _POLY_FROM_TOWER_ROWS)
-    y = km.array(y_qubits)
+    return _finish(builder, x, tape, y_qubits, to_tower if in_place else None, readable,
+                   inverse_cost(gf64, in_place, mask is not None)[1])
 
-    expected = PEAK_EXTRA_QUBITS_IN_PLACE if in_place else PEAK_EXTRA_QUBITS
+
+def _finish(builder, x, tape: _Tape, y_qubits, to_tower, readable: bool,
+            expected: int) -> GFInverseHandle:
+    y = km.array(y_qubits)
+    if readable:
+        # Every AND is done and the tower coordinates of x are intact; move x back to the
+        # polynomial basis.  Recorded, so deletion re-applies the forward map first.
+        _undo_cx_sequence(tape, list(x), to_tower)
     if len(tape.qubits) != expected:
         raise AssertionError(f"inverse allocation drift: {len(tape.qubits)} != {expected}")
     return GFInverseHandle(
@@ -419,6 +699,8 @@ def del_gf_inverse(
             builder.del_and(action[1], action[2], action[3])
         elif kind == "alloc":
             builder.free(km.array(list(action[1:])))
+        elif kind == "node":
+            _node_delete(builder, action[1], action[2], action[3])
         else:  # pragma: no cover - internal corruption guard
             raise AssertionError(f"unknown inverse-tape action {kind!r}")
     handle._active = False
