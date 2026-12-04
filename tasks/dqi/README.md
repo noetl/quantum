@@ -12,24 +12,28 @@ shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures 
 
 ## Result (official verifier, MS-A2, `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`)
 
-| | reference | round 2 | **round 3 (this branch)** |
-| --- | --- | --- | --- |
-| Q | 1,893 | 2,730 | **2,720** |
-| T (mean Toffoli per shot) | 5,725,109.13 | 916,412 | **728,147** (static: no data-dependent gate) |
-| failures / 102,400 shots | | 0 / 0 | **0 value, 0 phase**, on all 3 salts |
-| eps+, R | | 8.66e-4, 1.19126 | 8.66e-4, 1.19126 |
-| score | 24,439,466,758,900 | 8,136,222,006,454.6 | **6,417,466,368,792.71** |
-| ratio | 1.0 | 3.0038x | **3.8083x** |
+| | reference | round 2 | round 3a | **round 3b (this branch)** |
+| --- | --- | --- | --- | --- |
+| Q | 1,893 | 2,730 | 2,720 | **2,676** |
+| T (mean Toffoli per shot) | 5,725,109.13 | 916,412 | 728,147 | **637,226** (static: no data-dependent gate) |
+| failures / 102,400 shots | | 0 / 0 | 0 / 0 | **0 value, 0 phase**, on all 3 salts |
+| eps+, R | | 8.66e-4, 1.19126 | 8.66e-4, 1.19126 | 8.66e-4, 1.19126 |
+| score | 24,439,466,758,900 | 8,136,222,006,454.6 | 6,417,466,368,792.71 | **5,435,912,212,891.75** |
+| ratio | 1.0 | 3.0038x | 3.8083x | **4.4959x** |
 
-Round 3 `dqi.kmb` sha256 `ab675bb715c0780312735c9e60fa008feff6180e36f6363fe4e23a5727fa5cc4`
-(43,223,643 operations, 418 MB; `official_full: true`, MS-A2, 2026-12-04).  Round 2 sha256
-`a3cef505fdbf2f02a1315b2f3e80c2010fb39f5adfd9a8edc9d36ef4d753d5fa` (42,537,069 operations).
+Round 3b `dqi.kmb` sha256 `7a359348a6963839fade2fe70ca380bab8b675b183205876a96970cda2fbca0a`
+(41,954,738 operations; `official_full: true`, MS-A2, 2026-12-04).  Round 3a sha256
+`ab675bb715c0780312735c9e60fa008feff6180e36f6363fe4e23a5727fa5cc4` (43,223,643 operations).
+Round 2 sha256 `a3cef505fdbf2f02a1315b2f3e80c2010fb39f5adfd9a8edc9d36ef4d753d5fa` (42,537,069
+operations).
 Never committed: `submissions/` and `out-dqi/` are git-ignored.  Local official runs; nothing
 was submitted to Kaggle.
 
-Round 3 (`feat/dqi-chien-round3`): own 42-AND multiplier for every GF product and a masked,
+Round 3a (`feat/dqi-chien-round3`): own 42-AND multiplier for every GF product and a masked,
 in-place Chien inverse; T 916,412 -> 728,147, Q 2,730 -> 2,720 (see "Round 3" below).
-`DqiParams(**ROUND2)` (`vqcc/dqi_circuit.py`) still rebuilds the round-2 circuit exactly.
+Round 3b: BM update degree bound, 66-AND inverse, streamed inverse; T 728,147 -> 637,226,
+Q 2,720 -> 2,676 (see "Round 3b" below).  `DqiParams(**ROUND2)`, `DqiParams(**ROUND3A)` and
+`DqiParams(**ROUND3B_B2)` (`vqcc/dqi_circuit.py`) rebuild the earlier circuits exactly.
 
 ## Originality
 
@@ -59,7 +63,12 @@ measurements are measurement-based uncomputations: `HMR` (X basis), `del_and`, `
 (`gf2_phase_by_product`, CZ).  The round-3 multiplier `ixor_mul42` uses only CNOTs, `init_and`
 and `del_and` (`HMR` on its own AND ancilla + a `CZ` conditioned on that outcome); the BM `c`
 register is cleared by `HMR` + `gf2_phase_by_product(slot, 1/b)`; the masked Chien inverse adds
-three `init_and(flag, ., .)` cleared by `del_and`.  No data qubit is measured by any of them.  The in-place Omega stages (B, D) contain no measurement at all: only
+three `init_and(flag, ., .)` cleared by `del_and`.  The round-3b streamed inverse computes each
+rank-one term into one rolling AND ancilla that is cleared by `del_and` at once, and deletes its
+semantic node registers by `HMR` followed by CZs between live operand qubits, each classically
+conditioned on a parity of those HMR outcomes; the Omega copy of `1/Lam_0` is recomputed away to
+exactly |0> and then `HMR`-ed (outcome-independent, no fix-up).  No data qubit is measured by any
+of them.  The in-place Omega stages (B, D) contain no measurement at all: only
 Toffoli-class products, CNOTs and SWAPs, plus one inverse whose deletion is the usual `del_and` MBU.  Classical control uses only the `E_j` input bits (the `mask=` of
 the final phase) and those uncomputation outcomes.  Every other gate that depends on data is
 quantum-controlled (`cswap`, controlled `iadd`, `flip_if_less_than(control=)`).  The `R` gates
@@ -168,6 +177,75 @@ x flag).  11 + 75 + 3 = **89** per position (-36,855 T), Chien peak 2,631 + 11 +
 (A: d-sums 1,890 + updates `sum_r (min(r+1,35)+1)` = 1,925 + 70 `c`; E: 1,925 + 70, the slots are
 cleared by MBU.)  43.2M instructions (round 2: 42.5M).
 
+## Round 3b: BM update bound, 66-AND inverse, streamed inverse
+
+Design inputs: the Codex design memo (round 3; rank-15 GF(64) triples, the BM bound and the
+streamed-inverse schedule, all prototyped classically).  Implemented, tested and measured here.
+
+**B1 BM update degree bound** (`DqiParams(bm_bound="half")`, `vqcc.dqi_decoder_model.update_top`).
+The update `Lam_i += c Bt_i` runs over `i = 0..ceil(r/2)` instead of `0..min(r+1, t)`, forward and
+reverse identically.  Proof (L = length before step r): if `c = 0` every omitted product is 0,
+even where the cyclic `Bt` wrapped; if `c != 0` with no swap then `d != 0`, so `2L > r`, and the
+`Bt` used is `x^(r-r') B` with `deg <= r + 1 - L <= ceil(r/2)`; with a swap the `Bt` used is the
+old `Lam`, `deg <= L <= floor(r/2)`.  The degree bounds are those of the textbook BM, which the
+cyclic window equals whenever `c != 0` (`test_bound_windows`).  **Promise-specific** (syndromes
+of <= 35 errors): `bm_forward` asserts on every step that each omitted `c*Bt_i` is 0; run on all
+weights 0..35 (random and targeted: consecutive, wrap-around, spread positions, equal values),
+four instance sizes, and 20,000 verifier-distributed shots (`VQCC_DQI_MODEL_SHOTS=20000`, MS-A2).
+Products per pass 1,925 -> 1,295: -1,260 x 42 = **-52,920 T**, Q unchanged.  The CSWAP range is
+NOT shrunk: in 37,777 of 37,791 sampled swaps there is a nonzero coefficient at `ceil(r/2)+1`,
+and after an initial zero run `deg Bt = r + 1 - L` can reach `r + 1`.  The discrepancy range
+cannot use the bound either (a zero run makes `L` jump to `r + 1`).
+
+**B2 66-AND inverse** (`init_gf_inverse(..., gf64="rank15")`, `DqiParams(inverse_gf64=)`).  The
+three 18-AND Karatsuba GF(64) products of the tower inverse are replaced by a symmetric rank-15
+bilinear formula (`_F64_RANK15`, wire order `p0,p1,p2,q0,q1,q2`): `p + q v` regrouped as a
+quadratic over GF(4), evaluated at the five projective GF(4) points, three ANDs per point,
+interpolation and reduction mod `r^3+r+1` folded into the output masks.  Per product: expose
+`<fx,left>` and `<fy,right>` on one wire each (CNOTs), `init_and` into a retained target; the 15
+targets are then CNOT-transformed in place so the first six hold the product.  15 + 6 + 3 + 6 + 6
++ 15 + 15 = **66** ANDs (75 before), 9 fewer retained qubits.  4,237 inverses (140 BM, 2 Omega,
+4,095 Chien): **-38,133 T**.  Tests: the formula on all 64^2 pairs; the circuit inverse on all
+4,096 inputs (in place, out of place, readable, masked x flag) for both variants, clean workspace,
+no surviving phase; op-stream scan.
+
+**B4 streamed inverse** (`init_gf_inverse(..., streamed=True)`, `DqiParams(inverse_streamed=)`).
+Only the semantic tower nodes are kept: norm `n` (6), GF(8) norm `s` (3), `t = s^6` (3; masked
+`flag*t` +3 in Chien), `n^-1` (6), output (12) = **30** qubits (+1 rolling AND ancilla at the
+peak) instead of 66.  Each node is `z_o = XOR_k [o in out_k] <l_k,L><r_k,R>` + linear terms over
+live registers; every term goes through ONE ancilla: expose the forms, `init_and`, CNOT into the
+node bits, `del_and` at once (the ancilla still equals the AND: the usual CZ fix-up), restore.
+Deletion in reverse topological order (L, R still live): undo the linear terms, `HMR` every node
+bit (outcomes `m_o`), then for each term one CZ between the two exposed form wires, classically
+conditioned on `c_k = XOR_{o in out_k} m_o` (a classical-bit parity), which cancels the phase
+`(-1)^(sum_o m_o z_o)`.  Same 66 Toffoli.  Omega no longer holds the inverse: `1/Lam_0` is computed
+in place, CNOT-copied to a 12-qubit `g`, the inverse deleted; at the end it is recomputed once to
+CNOT `g` back to |0> (then `HMR`, outcome-independent): +66 T per Omega pass, **+132 T** total.
+Tests: all 4,096 inputs (x flag) in every mode, no phase survives deletion, workspace clean, the
+rolling ancilla the only transient qubit; small integrated degree-12 circuits (n = 4, 6); scan.
+
+| section | round 3a T | B1 | B2 | B4 predicted | B4 measured | B4 peak Q (cumulative) |
+| --- | --- | --- | --- | --- | --- | --- |
+| A forward BM | 193,531 | 167,071 | 166,441 | 166,441 | **166,441** | 2,674 (2,631 + 30 + `c` 12 + 1) |
+| B Omega in place | 28,005 | 28,005 | 27,996 | 665 x 42 + 2 x 66 = 28,062 | **28,062** | 2,674 (2,631 + `g` 12 + 30 + 1) |
+| C Chien (4095 x) | 364,455 (89) | 364,455 | 327,600 (80) | 327,600 | **327,600** | **2,676** (2,631 + 11 + 33 + 1) |
+| D Omega undo | 28,005 | 28,005 | 27,996 | 28,062 | **28,062** | 2,676 |
+| E reverse BM | 114,151 | 87,691 | 87,061 | 87,061 | **87,061** | 2,676 |
+| **total T** | 728,147 | 675,227 | 637,094 | 637,226 | **637,226** | |
+| **Q** | 2,720 | 2,720 | 2,711 | 2,676 | **2,676** | |
+
+Official per milestone (MS-A2, `official_full: true`, 3 salts, 0 value / 0 phase errors,
+eps+ 8.66e-4, R 1.19126):
+
+| milestone | commit | Q | T | score | ratio | sha256 |
+| --- | --- | --- | --- | --- | --- | --- |
+| B1 | b570b18 | 2,720 | 675,227 | 5,951,060,107,094.85 | 4.1067x | `e576fb05...4203d7` |
+| B2 | 8a8bd05 | 2,711 | 637,094 | 5,577,881,440,475.23 | 4.3815x | `c31d46b2...b07f` |
+| B4 | 3bc3408 | 2,676 | 637,226 | 5,435,912,212,891.75 | **4.4959x** | `7a359348...ca0a` |
+
+B3: `tasks/dqi/generate.py` now records `DqiParams.variant()` (every resolved option) as the
+report `params`.
+
 ### Round 3: considered, not done
 
 * Normalising `Lam` by `1/Lam_0` (so Omega needs no rescale, `v` gets `+1` by an X) costs 35
@@ -225,6 +303,7 @@ Peak is now in stage B/D (2,631 + 87 inverse + 12 `tmp` = 2,730; Chien alone is 
 * **Horiguchi-Koetter instead of Omega** on the current BM design: `e_j ~ x^k / (Lam'(x) B(x))` re-uses
   `Bt` (already held); its Omega-qubit saving is already taken by the in-place Omega, it drops 40k
   Toffoli but needs one 63-Toffoli product per position (+258k); estimated net only ~6% better.
-* A cheaper per-position inverse / zero test (round 3: 89 per position, 50% of T).
+* A cheaper per-position inverse / zero test (round 3b: 80 per position, 51% of T).
 * Bennett pebbling of the BM garbage (trade ~1.3x BM Toffoli for fewer slots): roughly neutral.
-* Static bounds from `L <= r/2 + ...` to drop part of the CSWAP / update ranges.
+* Static bounds for the CSWAP range (the update range is done in round 3b B1; the swap range
+  needs `r + 1 - L`, which is data dependent).
