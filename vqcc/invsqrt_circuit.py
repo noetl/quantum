@@ -50,18 +50,14 @@ class InvSqrtParams:
 
     k: int = 9                              # address bits (intervals: 3 * 2**(k-2))
     degree: int = 2                         # polynomial degree d
-    f: tuple[int, ...] = (28, 28, 26)       # fractional bits of r_0 .. r_d
-    drop: tuple[int, ...] = (0, 4)          # lowest row index kept, per level j = 0..d-1
+    f: tuple[int, ...] = (28, 27, 24)       # fractional bits of r_0 .. r_d
+    drop: tuple[int, ...] = (0, 6)          # lowest row index kept, per level j = 0..d-1
     phase_bits: int = 37                    # F: resolution of the applied phase, 2**-F turns
     offsets: int = 4                        # search +-offsets around the b_0 trim estimate
-    booth: bool = False                     # radix-4 Booth digits instead of one row per bit of V
-    balanced: bool = False                  # balanced digits +-1 (no AND, no tmp): u = 2V - (2^w - 1)
 
     def __post_init__(self):
         if len(self.f) != self.degree + 1 or len(self.drop) != self.degree:
             raise ValueError("f needs degree+1 entries and drop needs degree entries")
-        if self.booth and self.balanced:
-            raise ValueError("booth and balanced are alternative row schemes")
 
     @property
     def w(self) -> int:
@@ -101,39 +97,18 @@ def normalise(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return s, cur
 
 
-def unit(R: np.ndarray, sh: int) -> np.ndarray:
-    """``R >> sh`` (``R << -sh`` for a negative shift): the add-row of one bit of V."""
-
-    return (R >> min(sh, 62)) if sh >= 0 else (R << -sh)
-
-
 def unit_round(R: np.ndarray, sh: int) -> np.ndarray:
-    """``R / 2**sh`` rounded half up (``R << -sh`` for a negative shift): the balanced add-row."""
+    """``R / 2**sh`` rounded half up (``R << -sh`` for a negative shift): one add-row."""
 
     return ((R + (1 << (sh - 1))) >> sh) if sh >= 1 else (R << -sh)
-
-
-def booth_digits(params: InvSqrtParams, j: int) -> int:
-    """Radix-4 Booth digits of level ``j``: bits drop..w-1 plus a virtual zero above them."""
-
-    return (params.w - params.drop[j] + 2) // 2
-
-
-def booth_digit(V: np.ndarray, lo: int, w: int, i: int) -> np.ndarray:
-    """Booth digit -2*v[i+1] + v[i] + v[i-1] of the bits of V in [lo, w) (others are 0)."""
-
-    def bit(t: int):
-        return ((V >> t) & 1) if lo <= t < w else 0
-
-    return -2 * bit(i + 1) + bit(i) + bit(i - 1)
 
 
 def evaluate_levels(params: InvSqrtParams, tables: list[np.ndarray], x: np.ndarray,
                     collect: dict | None = None):
     """Run the fixed-point pipeline; returns (s, X, [R_0..R_d]) as int64 arrays.
 
-    ``collect``, if given, receives the largest value of every add-row (key (j, i)) and the
-    largest sum of the rows of every level (key j), which size the circuit's registers.
+    ``collect``, if given, receives the largest |sum of the rows| of every level (key j) and the
+    smallest signed sum (key ("min", j)), which size the circuit's windows.
     """
 
     k, d, w, f = params.k, params.degree, params.w, params.f
@@ -144,35 +119,14 @@ def evaluate_levels(params: InvSqrtParams, tables: list[np.ndarray], x: np.ndarr
     R[d] = tables[d][A].copy()
     for j in range(d - 1, -1, -1):
         total = np.zeros_like(A)
-        if params.balanced:
-            for i in range(params.drop[j], w):
-                sh = w + f[j + 1] - f[j] - i
-                sgn = 2 * ((V >> i) & 1) - 1
-                total += sgn * unit_round(R[j + 1], sh)
-        elif params.booth:
-            lo = params.drop[j]
-            for m in range(booth_digits(params, j)):
-                i = lo + 2 * m
-                dig = booth_digit(V, lo, w, i)
-                sh = w + f[j + 1] - f[j] - i
-                mag = np.where(np.abs(dig) == 1, unit(R[j + 1], sh),
-                               np.where(np.abs(dig) == 2, unit(R[j + 1], sh - 1), 0))
-                total += np.sign(dig) * mag
-                if collect is not None:
-                    collect[(j, m)] = max(collect.get((j, m), 0), int(mag.max()))
-        else:
-            for i in range(params.drop[j], w):
-                sh = w + f[j + 1] - f[j] - i
-                add = unit(R[j + 1], sh)
-                add = ((V >> i) & 1) * add
-                total += add
-                if collect is not None:
-                    collect[(j, i)] = int(add.max())
+        for i in range(params.drop[j], w):
+            sh = w + f[j + 1] - f[j] - i
+            sgn = 2 * ((V >> i) & 1) - 1  # balanced digit +-1
+            total += sgn * unit_round(R[j + 1], sh)
         R[j] = tables[j][A] + total
         if collect is not None:
-            collect[j] = int(np.abs(total).max()) if params.balanced else int(total.max())
-            if params.booth or params.balanced:
-                collect[("min", j)] = int(total.min())
+            collect[j] = int(np.abs(total).max())
+            collect[("min", j)] = int(total.min())
     return s, X, R
 
 
@@ -195,7 +149,6 @@ class Design:
     tables: list            # d+1 int64 arrays of length 2**k
     widths: list            # register width of r_0..r_d
     win: list               # bits of the row sum of level j (window = win + 1 carry bit)
-    row_bits: dict          # (j, i) -> bit length of the largest add-row
     worst_ratio: float
     min_margin_turns: float
     stats: dict
@@ -206,14 +159,14 @@ def _fit_tables(params: InvSqrtParams) -> list[np.ndarray]:
     tables = [np.zeros(1 << k, dtype=np.int64) for _ in range(d + 1)]
     tmax = 1.0 - 2.0**-w
     width_m = 2.0 ** (w - 20)
-    # variable of the polynomial: t = V / 2**w (rows) or u = 2 t - tmax (balanced +-1 digits)
-    lo_v, hi_v = (-tmax, tmax) if params.balanced else (0.0, tmax)
+    # variable of the polynomial: u = 2 V / 2**w - tmax in [-tmax, tmax] (balanced +-1 digits)
+    lo_v, hi_v = -tmax, tmax
     ts = np.linspace(lo_v, hi_v, 2049)
     for A in range(1 << (k - 2), 1 << k):
         m_top = (A + 1) * width_m
 
         def g(v, m_top=m_top):
-            t = (v + tmax) / 2.0 if params.balanced else v
+            t = (v + tmax) / 2.0
             return (m_top - width_m * (t + 2.0**-w)) ** -0.5
 
         b = remez_relative(g, d, lo_v, hi_v)
@@ -284,11 +237,9 @@ DATA_DIR = Path(__file__).resolve().parent / "data"
 def params_key(params: InvSqrtParams) -> dict:
     key = {"k": params.k, "degree": params.degree, "f": list(params.f),
            "drop": list(params.drop), "phase_bits": params.phase_bits,
-           "offsets": params.offsets}
-    if params.balanced:
-        key["balanced"] = True  # signed +-1 digits: another polynomial variable and rounding
-    if params.booth:
-        key["booth"] = True  # the model (rounding of the add terms) differs from the plain rows
+           "offsets": params.offsets,
+           # the row scheme changes the model (variable, rounding), so it is part of the key
+           "rows": "balanced-round"}
     return key
 
 
@@ -353,10 +304,8 @@ def make_design(params: InvSqrtParams, refit: bool = False) -> Design:
     widths = [int(R[j].max()).bit_length() for j in range(d + 1)]
     stats = {"worst_x": int(x[np.argmax(ratio)]), "mean_ratio": float(ratio.mean())}
     win = [int(collect[j]).bit_length() for j in range(d)]
-    row_bits = {key: int(v).bit_length() for key, v in collect.items()
-                if isinstance(key, tuple) and isinstance(key[0], int)}
     stats["min_total"] = [collect.get(("min", j), 0) for j in range(d)]
-    return Design(params, tables, widths, win, row_bits, float(ratio.max()),
+    return Design(params, tables, widths, win, float(ratio.max()),
                   float(np.min(tol - np.abs(err))), stats)
 
 
@@ -500,15 +449,14 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
     lr, tg, carry = [], [], []
     for j in range(d + 1):
         n = widths[j]
-        junk = 2 if params.balanced else 1  # window carry qubits (balanced: carry and sign)
-        if j < d and win[j] + junk < n:
+        if j < d and win[j] + 2 < n:
             c = win[j]
             low_q = b.alloc_qubits(c)
-            cy = b.alloc_qubits(junk)
+            cy = b.alloc_qubits(2)  # bit win and the sign of the two's complement window
             high_q = b.alloc_qubits(n - c)
             lr.append(list(low_q) + list(high_q))
             tg.append(list(low_q) + list(cy))
-            carry.append((list(cy), list(high_q)) if params.balanced else (cy[0], list(high_q)))
+            carry.append((list(cy), list(high_q)))
         else:
             q = b.alloc_qubits(n)
             lr.append(list(q))
@@ -536,35 +484,7 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
     if _stop == "lookup":
         return b.finish_circuit()
 
-    tmp_len = 0
-    plan = []  # plain: (level, row index, source low bit, target offset, AND length)
-    if params.balanced:
-        for j in range(d - 1, -1, -1):
-            for i in range(params.drop[j], w):
-                sh = w + f[j + 1] - f[j] - i
-                plan.append((j, i))
-                pass  # no addend register
-    elif params.booth:
-        for j in range(d - 1, -1, -1):
-            for m in range(booth_digits(params, j)):
-                plan.append((j, m))
-                tmp_len = max(tmp_len, len(tg[j]))
-    else:
-        for j in range(d - 1, -1, -1):
-            for i in range(params.drop[j], w):
-                sh = w + f[j + 1] - f[j] - i
-                length = design.row_bits.get((j, i), 0)
-                if length == 0:
-                    continue
-                lo, off = (sh, 0) if sh >= 0 else (0, -sh)
-                length = min(length, len(lr[j + 1]) - lo)
-                plan.append((j, i, lo, off, length))
-                tmp_len = max(tmp_len, len(tg[j]) - off)
-    tmp = b.alloc_qubits(tmp_len) if tmp_len else None
-    if params.booth:
-        aux = b.alloc_qubits(2)  # aux[0]: constant |1> (carry-in of a negated digit); aux[1]: sel2
-        dummy, sel2_q = aux[0], aux[1]
-        b.x(dummy)
+    plan = [(j, i) for j in range(d - 1, -1, -1) for i in range(params.drop[j], w)]
 
     def row_balanced(item, inverse):
         """Row i of level j with the balanced digit s_i = +1 if V_i else -1:
@@ -604,143 +524,30 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
             b.cx(nq, q_)
         b.x(nq)
 
-    def row_booth(item, inverse):
-        """One radix-4 Booth digit of level j: target += d * (R >> sh_i), d in -2..2, where
-        d = -2 v[i+1] + v[i] + v[i-1].  sel1 = v[i] ^ v[i-1] (kept in x[i] while the digit is
-        active), sel2 = (v[i+1] ^ v[i-1]) & ~sel1 (one AND into aux[1]), neg = v[i+1].  The
-        addend is tmp = sel1*S1 ^ sel2*S2, ones'-complemented over the whole window when neg;
-        the missing +1 of the two's complement enters through the dummy |1> in front of the
-        adder, whose carry out is exactly neg.  tmp is cleared by measurement-based
-        uncomputation (X-basis measurement of a qubit that is a known AND/XOR of other qubits,
-        then the phase fix-up); nothing is ever measured in the Z basis."""
-        j, m = item
-        lo = params.drop[j]
-        i = lo + 2 * m
-        sh1 = w + f[j + 1] - f[j] - i
-        a_q = x[i - 1] if i - 1 >= lo else None
-        b_q = x[i] if i < w else None
-        c_q = x[i + 1] if i + 1 < w else None
-        src = lr[j + 1]
-        wr = len(src)
-        nt = len(tg[j])
-        if b_q is not None and a_q is not None:
-            b.cx(a_q, b_q)  # b_q now holds sel1
-        sel1 = b_q if b_q is not None else a_q
-        ctl2 = None
-        if b_q is not None:
-            ctl2 = c_q if a_q is None else (a_q if c_q is None else c_q)
-            if a_q is None and c_q is None:
-                ctl2 = None
-        has2 = ctl2 is not None
-
-        def dance(fn):  # make (~sel1, v[i+1]^v[i-1]) available as plain qubits, then restore
-            b.x(sel1)
-            if a_q is not None and c_q is not None:
-                b.cx(a_q, c_q)
-            fn()
-            if a_q is not None and c_q is not None:
-                b.cx(a_q, c_q)
-            b.x(sel1)
-
-        if has2:
-            dance(lambda: b.init_and(sel1, ctl2, sel2_q))
-        terms = []  # per target position p: [(select qubit, source qubit), ...]
-        for p in range(nt):
-            t = []
-            if 0 <= p + sh1 < wr:
-                t.append((sel1, src[p + sh1]))
-            if has2 and 0 <= p + sh1 - 1 < wr:
-                t.append((sel2_q, src[p + sh1 - 1]))
-            terms.append(t)
-        neg = c_q
-        addend = [neg] + list(tmp[:nt]) if neg is not None else list(tmp[:nt])
-        target_q = ([dummy] + list(tg[j])) if neg is not None else list(tg[j])
-
-        def load():
-            for p, t in enumerate(terms):
-                if len(t) >= 1:
-                    b.init_and(t[0][0], t[0][1], tmp[p])
-                if len(t) == 2:
-                    b.ccx(t[1][0], t[1][1], tmp[p])
-            if neg is not None:
-                for p in range(nt):
-                    b.cx(neg, tmp[p])
-
-        def unload():
-            if neg is not None:
-                for p in range(nt):
-                    b.cx(neg, tmp[p])
-            for p, t in enumerate(terms):
-                if len(t) == 1:
-                    b.del_and(t[0][0], t[0][1], tmp[p])
-                elif len(t) == 2:
-                    bit = b.alloc_bits(1)[0]
-                    b.hmr(tmp[p], bit)
-                    b.push_condition(bit)
-                    b.cz(t[0][0], t[0][1])
-                    b.cz(t[1][0], t[1][1])
-                    b.pop_condition()
-
-        load()
-        if inverse:
-            if neg is not None:
-                b.cx(neg, dummy)
-            b.isub(km.array(addend), target=km.array(target_q))
-        else:
-            b.iadd(km.array(addend), target=km.array(target_q))
-            if neg is not None:
-                b.cx(neg, dummy)
-        unload()
-        if has2:
-            dance(lambda: b.del_and(sel1, ctl2, sel2_q))
-        if b_q is not None and a_q is not None:
-            b.cx(a_q, b_q)
-
-    def row(item, inverse):
-        if params.balanced:
-            return row_balanced(item, inverse)
-        if params.booth:
-            return row_booth(item, inverse)
-        j, i, lo, off, length = item
-        src = lr[j + 1][lo:lo + length]
-        t = tmp[:length]
-        b.init_and(x[i], km.array(src), t)
-        # The adder is cheaper when the (always zero) upper part of the offset is explicit.
-        full = tmp[:len(tg[j]) - off]
-        target_j = km.array(tg[j][off:])
-        if inverse:
-            b.isub(full, target=target_j)
-        else:
-            b.iadd(full, target=target_j)
-        b.del_and(x[i], km.array(src), t)
+    row = row_balanced
 
     def settle(j, inverse):
+        """Fold the window's top two bits into H.  The window is the two's complement of
+        win + 2 bits holding A = low + total in (-2**win, 2**(win+1)); H += (bit win & ~sign)
+        - sign (A < 0 borrows from H, A >= 2**win carries into it).  The two top qubits stay
+        as junk until the undo."""
         if carry[j] is None:
             return
-        if params.balanced:
-            # window = two's complement of win + 2 bits: A = low + total in (-2**win, 2**(win+1));
-            # H += (bit win & ~sign) - sign   (A < 0 borrows from H, A >= 2**win carries into it)
-            (bw, sg), high_q = carry[j]
-            up = b.alloc_qubits(1)[0]
-            b.x(sg)
-            b.init_and(bw, sg, up)
-            b.x(sg)
-            if inverse:
-                b.iadd(1, target=km.array(high_q), control=sg)
-                b.isub(1, target=km.array(high_q), control=up)
-            else:
-                b.isub(1, target=km.array(high_q), control=sg)
-                b.iadd(1, target=km.array(high_q), control=up)
-            b.x(sg)
-            b.del_and(bw, sg, up)
-            b.x(sg)
-            b.free(up)
-            return
-        cy, high_q = carry[j]
+        (bw, sg), high_q = carry[j]
+        up = b.alloc_qubits(1)[0]
+        b.x(sg)
+        b.init_and(bw, sg, up)
+        b.x(sg)
         if inverse:
-            b.isub(1, target=km.array(high_q), control=cy)
+            b.iadd(1, target=km.array(high_q), control=sg)
+            b.isub(1, target=km.array(high_q), control=up)
         else:
-            b.iadd(1, target=km.array(high_q), control=cy)
+            b.isub(1, target=km.array(high_q), control=sg)
+            b.iadd(1, target=km.array(high_q), control=up)
+        b.x(sg)
+        b.del_and(bw, sg, up)
+        b.x(sg)
+        b.free(up)
 
     last = None
     for item in plan:
@@ -750,11 +557,6 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
         last = item[0]
     if last is not None:
         settle(last, False)
-    if params.booth:
-        b.x(dummy)
-        b.free(aux)
-    if tmp is not None:
-        b.free(tmp)
     if _stop == "rows":
         return b.finish_circuit()
 
@@ -779,26 +581,16 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
         _shift_right(b, theta_reg, sh, flags[idx], length)
     b.free(extra)
 
-    tmp = b.alloc_qubits(tmp_len) if tmp_len else None
-    if params.booth:
-        aux = b.alloc_qubits(2)
-        dummy, sel2_q = aux[0], aux[1]
-        b.x(dummy)
     last = None
     for item in reversed(plan):
         if item[0] != last:
             settle(item[0], True)  # undo this level's carry increment before its rows
         row(item, True)
         last = item[0]
-    if params.booth:
-        b.x(dummy)
-        b.free(aux)
-    if tmp is not None:
-        b.free(tmp)
     b.del_lookup(table=table_words, address=addr, target=target)
     for j in range(d + 1):
         if carry[j] is not None:
-            b.free(km.array(carry[j][0] if params.balanced else [carry[j][0]]))
+            b.free(km.array(carry[j][0]))
         b.free(km.array(lr[j]))
     b.x(low)
     for j in reversed(range(len(PAIR_STAGES))):

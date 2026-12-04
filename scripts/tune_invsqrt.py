@@ -87,7 +87,6 @@ def main(argv=None) -> int:
     ap.add_argument("--rounds", type=int, default=2, help="local-search rounds (default 2)")
     ap.add_argument("--start", help="k,d,f0..fd,phase_bits (default: shipped defaults)")
     ap.add_argument("--booth", action="store_true", help="radix-4 Booth rows")
-    ap.add_argument("--balanced", action="store_true", help="balanced +-1 digit rows")
     ap.add_argument("--pairs", action="store_true",
                     help="search two-move neighbourhoods (slower, escapes shallow local optima)")
     args = ap.parse_args(argv)
@@ -96,8 +95,6 @@ def main(argv=None) -> int:
     t0 = time.time()
     if args.start is None and args.booth:  # the best single-move optima found so far
         best = dataclasses.replace(best, f=(28, 28, 24), drop=(0, 4))
-    if args.start is None and args.balanced:
-        best = dataclasses.replace(best, f=(28, 27, 24), drop=(0, 5))
     best_score, design, cost, note = evaluate(best)
     print(f"start  {best}\n       score={best_score:.0f} {note}", flush=True)
     for rnd in range(args.rounds):
