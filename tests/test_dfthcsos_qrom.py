@@ -129,10 +129,14 @@ class LoaderTests(unittest.TestCase):
         rng = np.random.default_rng(6)
         table = random_table(rng, 57, 2, 3)
         for max_anc in (None, 5, 4, 3):
-            greedy = q.plan_loader(table, 3, 6, max_anc)
+            greedy = q.plan_loader(table, 3, 6, max_anc, search_diff=False)
             best = q.plan_loader(table, 3, 6, max_anc, exhaustive=True)
             self.assertLessEqual(best.toffoli, greedy.toffoli + 1e-9)
             self.assertLessEqual(greedy.toffoli, best.toffoli * 1.15 + 2)
+            tuned = q.plan_loader(table, 3, 6, max_anc)  # plus the XOR-difference levels
+            self.assertLessEqual(tuned.toffoli, greedy.toffoli + 1e-9)
+            if max_anc is not None:
+                self.assertLessEqual(tuned.ancilla, max_anc)
 
     def test_family_xor_chain(self):
         rng = np.random.default_rng(7)
@@ -163,9 +167,68 @@ class LoaderTests(unittest.TestCase):
             acc ^= deltas[k]
             self.assertTrue(np.array_equal(acc, padded[:, 4 * k:4 * k + 4]))
 
+    def check_plan(self, table, brot, n, kept, budget=None, diff=None, shots=24):
+        """Build with a forced plan; exact XOR/clean/phase and count_loader == kickmix."""
+
+        vals = q.pack_rows(table, brot)
+        toffoli, anc = q.count_loader(vals, len(table), n, kept, budget, diff)
+        plan = q.LoaderPlan(tuple(kept), toffoli, anc, budget,
+                            None if diff is None else tuple(diff))
+        circ = q.build_angle_circuit(table, brot, n, plan=plan)
+        toff = simulate(circ, table, brot, shots=shots)
+        self.assertAlmostEqual(toff, toffoli, delta=0.5 + 0.03 * toffoli ** 0.5)
+        self.assertEqual(circ.num_qubits, n + table.shape[1] * brot + anc)
+        return toffoli, anc
+
+    def test_forced_plans_modes_and_edge_lengths(self):
+        # every combination of holder levels, XOR-difference splits and walk budgets is exact
+        rng = np.random.default_rng(10)
+        n = 7
+        kepts = [(), (6,), (4,), (3, 6), (2, 4, 6), (5, 6), (2, 3, 4, 5, 6), (2, 3)]
+        diffs = [None, (), tuple(range(1, n)), (1, 3, 5)]
+        for rows in (128, 127, 100, 65, 64, 33):
+            table = random_table(rng, rows, 2, 3)
+            for i, kept in enumerate(kepts):
+                for j, diff in enumerate(diffs):
+                    budget = (None, 2, 3, 5)[(i + j + rows) % 4]
+                    with self.subTest(rows=rows, kept=kept, diff=diff, budget=budget):
+                        self.check_plan(table, 3, n, kept, budget, diff, shots=8)
+
+    def test_low_ancilla_budgets(self):
+        rng = np.random.default_rng(11)
+        for rows in (512, 497, 300, 257):
+            table = random_table(rng, rows, 2, 4)
+            prev = None
+            for max_anc in (7, 6, 5, 4):
+                with self.subTest(rows=rows, max_anc=max_anc):
+                    _, plan, _ = self.check(table, 4, 9, max_anc, shots=8)
+                    if prev is not None:
+                        self.assertGreaterEqual(plan.toffoli, prev - 1e-9)
+                    prev = plan.toffoli
+
+    def test_leaf_level_needs_no_holder(self):
+        # all kept: n - 2 holders (levels 2 .. n-1), and still at most L - 2 Toffolis
+        rng = np.random.default_rng(12)
+        table = random_table(rng, 128, 2, 3)
+        _, plan, _ = self.check(table, 3, 7)
+        self.assertEqual(plan.ancilla, 5)
+        self.assertLessEqual(plan.toffoli, 128 - 2)
+
+    def test_pruning_with_tight_budgets(self):
+        rng = np.random.default_rng(13)
+        table = random_table(rng, 200, 2, 4)
+        table[16:48] = 0
+        table[64:96] = 7
+        table[128:160] = table[96:128]
+        for max_anc in (None, 5, 4):
+            self.check(table, 4, 8, max_anc, shots=8)
+        table = np.tile(random_table(rng, 16, 2, 4), (12, 1))[:181]
+        for max_anc in (None, 4, 3):
+            self.check(table, 4, 8, max_anc, shots=8)
+
     def test_wide_selection_exercises_conditioned_mcz_beyond_six_controls(self):
-        # 11 selection bits with a tight ancilla budget drop loader levels, so nodes keep 7
-        # pending controls and the phase fix takes the c > 6 ladder of ``_cond_mcz``.
+        # 11 selection bits with holders only at levels 9 and 10 (plain splits): the top nodes
+        # carry 9 selection literals, so their clear takes the c > 6 ladder of ``_cond_mcz``.
         rng = np.random.default_rng(9)
         table = random_table(rng, 1 << 11, 1, 2)
         seen = []
@@ -177,10 +240,18 @@ class LoaderTests(unittest.TestCase):
 
         q._Walker._cond_mcz = spy
         try:
-            self.check(table, 2, 11, max_anc=5, shots=1)
+            self.check_plan(table, 2, 11, (9, 10), None, (), shots=1)
         finally:
             q._Walker._cond_mcz = original
         self.assertGreater(max(seen), 6)
+
+    def test_model_dfthcsos_shape_budget_six(self):
+        # the production shape: 3,976 random 10-bit rows of J = 11 words, 12 selection bits
+        rng = np.random.default_rng(14)
+        table = rng.integers(0, 1 << 10, size=(3976, 11), dtype=np.int64)
+        plan = q.plan_loader(table, 10, 12, 6)
+        self.assertLessEqual(plan.ancilla, 6)
+        self.assertLess(plan.toffoli, 4100)
 
     def test_bad_inputs(self):
         with self.assertRaises(ValueError):

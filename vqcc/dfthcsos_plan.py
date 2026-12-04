@@ -36,8 +36,10 @@ NUM_ANGLES = 75
 BASE_QUBITS = 90 + 544  # Q_total = BASE_QUBITS + J * brot
 MIN_ANCILLA = 5
 #: measured Toffolis per circuit (one pass) by ancilla budget, 3,976 addresses, 12 selection bits
-TOFFOLI_BY_ANCILLA = {5: 5820.0, 6: 4704.0, 7: 4270.0, 8: 4083.5, 9: 4011.0, 10: 3984.5,
-                      11: 3974.0}
+#: (random 10-bit tables, J = 10 and 11, identical over seeds; holder-free leaf level, holder
+#: transitions and XOR-difference splits of ``vqcc/dfthcsos_qrom.py``)
+TOFFOLI_BY_ANCILLA = {5: 4193.5, 6: 4039.0, 7: 3994.0, 8: 3971.5, 9: 3964.5, 10: 3963.0,
+                      11: 3963.0}
 REF_ADDRESSES = 3976
 HEURISTIC_T_BROT12 = 13757.0
 HEURISTIC_T_PER_BIT = 300.0

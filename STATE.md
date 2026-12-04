@@ -122,6 +122,15 @@ error_1 5.00, error_2 19.53 mHa, Lambda 298.6164, E_gap 4.0551, lambda_eff 49.04
 score 2,594,884,811.17, **1.2932x**, 3 salts PASS (details: `tasks/dfthcsos/README.md`). The refit's
 last bits depend on the BLAS thread count, so `generate.py` pins it to 1 for this path (deterministic on the same machine and BLAS build; thread count pinned to 1).
 
+**dfthcsos round 3 ([PR #46](https://github.com/noetl/quantum/pull/46), merged):** same command and words as round 2;
+a cheaper low-ancilla ANGLE loader (`vqcc/dfthcsos_qrom.py`: holder-free leaf level, Gray-code
+holder transitions, XOR-difference splits, planner search over the difference levels; measured
+Toffolis per file at 6 ancillas 4,704 -> 4,039, at 11 ancillas 3,974 -> 3,963) makes the auto
+planner pick J 11 / 6 ancillas / K 7 (128 angle qubits) instead of J 10 / 11 / K 8. Official
+verifier on MS-A2, 3 salts PASS: error_1 5.00, error_2 19.53 mHa, lambda_eff 49.0449 (unchanged),
+T 65,340.009 (worst salt), Q 741, score 2,374,605,821.22, **1.4131x** (local). Geometric mean
+with invsqrt 11.075x and dqi 4.4959x (PR #45): **4.1284x** (local calculation).
+
 ## Original invsqrt generator (merged to main in PR #38)
 
 `tasks/invsqrt/generate.py` builds our own piecewise-minimax design (see

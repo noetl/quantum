@@ -16,7 +16,36 @@ heuristic(R, B, C, brot)` and `Q_total = 90 + J * brot + max(544, angles_temp)` 
 shape (`R, B, C = 65, 60, 60`). Constraints: every ANGLE_k has at most 128 qubits, `error_1,
 error_2 <= 20 mHa`, `Lambda > 49.0`, `E_gap > 3.914898`.
 
-## Headline result: 1.2932x the reference
+## Headline result: 1.4131x the reference
+
+```
+python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \
+    --batch-size auto --ancillas auto
+```
+
+Same command, same words and factorization as the round-2 headline (PR #43, below); only the
+ANGLE loader changed (`vqcc/dfthcsos_qrom.py`, see Design: holder-free leaf level, Gray-code
+holder transitions, XOR-difference splits, planner search over the XOR-difference levels). The
+cheaper low-ancilla loader makes `--batch-size auto --ancillas auto` pick **J 11 with an ancilla
+budget of 6** at brot 10 (`12 + 11*10 + 6 = 128` angle qubits), so K drops from 8 to 7 circuits.
+
+Official verifier on MS-A2 (`official_full: true`, 3 salts PASS): shape (R,B,C) 65 x 60 x 30,
+J 11, ancilla budget 6, K 7, 128 angle qubits (12 + 110 + 6), kept levels [5, 7, 8, 9, 10, 11],
+XOR-difference levels 1..11, model 4,039 Toffolis per circuit (was J 10 / 11 ancillas / K 8 /
+3,974); error_1 5.00 mHa, error_2 19.53 mHa (19.5332), Lambda 298.6164, E_gap 4.0551,
+lambda_eff 49.0449 (unchanged); T_total 65,340.009 (worst salt; per salt 65,339.983 /
+65,340.009 / 65,339.998) and Q_total 741 (were 72,378 and 731); **score 2,374,605,821.22 = 1.4131x**
+the reference 3,355,599,588.3155 (was 2,594,884,811.17 = 1.2932x). `submission_sha256`
+c1166b8161189b4e8a80f509c2f631f16bbaca9425ced1c6b41a1e7678f6eecc. Test suite (MS-A2): 298 OK
+(1 skipped).
+
+Determinism: the words are those of PR #43 (same pipeline, same BLAS thread pinning, see below);
+the loader and planner are deterministic, so the notes of the previous headline apply unchanged.
+
+### Previous headline: 1.2932x (PR #43)
+
+The same command, run with the PR #43 loader (its auto planner then picked J 10 / 11 ancillas /
+K 8):
 
 ```
 python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \
@@ -156,14 +185,34 @@ loader walks the binary tree of the 12 selection bits (most significant first):
   the end: the classical XOR of the contributing `HMR` outcomes is free, each monomial of degree
   `d` costs `d - 2` Toffoli-like gates on half the shots. With 8 ancillas this took 4,120 to
   4,083.5 Toffolis per circuit.
+* **Holder-free leaf level** (round 3). Two constant halves `a`, `b` under a control are loaded
+  as `a` under the control and `a XOR b` under `control AND b`; a fan-out under two or more
+  conjuncts is one `CCX` on one target bit, CNOT-conjugated onto every set bit. With a
+  single-qubit parent that is one Toffoli per pair, like the sibling trick, but needs no ancilla,
+  so only levels `2 .. n-1` are holder candidates.
+* **Gray-code holder transitions** (round 3). A holder is not cleared when its subtree is done:
+  the next node at the same level is reached by `x ^= AND(old) XOR AND(new)` when that is a single
+  AND (one literal flipped, added or removed), via one `CCX`, instead of a clear plus a fresh
+  ladder. Children are walked in reflected Gray-code order so consecutive nodes differ in one
+  literal; the holder is cleared once at the end of its run.
+* **XOR-difference splits** (round 3). At the split levels in `diff` the left half is loaded under
+  the parent's control unchanged and `left XOR right` under `control AND b`: one literal fewer on
+  the left, so the dropped region's nodes carry fewer conjuncts (cheaper ladders and transitions).
+  The deferred phase polynomial also picks each selection bit's polarity greedily.
+* **Planner search** (round 3). `plan_loader` runs a fit-constrained local search over the kept
+  set (add / drop / swap from several seeds), then starts from the better of the default `diff`
+  set (the non-kept levels) and "every level" and toggles one level at a time. The headline's
+  plan: kept [5, 7, 8, 9, 10, 11], diff 1..11, 4,039 Toffolis per circuit at 6 ancillas.
 * **Pruning.** Addresses `>= L` are don't-cares (a node whose right half is out of range ignores
   its split bit); an all-zero subtree emits nothing; a subtree with equal rows fans out from its
   own control; two equal halves ignore the split bit. Random 12-bit angle deltas hit none of
   these, so they are for correctness at the edges (and for tiny tables), not a saving here.
 
-Measured model (real baseline tables, K circuits equal): ancillas 11 → 3,974; 10 → 3,984.5;
-9 → 4,011; **8 → 4,083.5**; 7 → 4,270; 6 → 4,704; 5 → 5,820; fewer than 5 is infeasible with
-this scheme.
+Measured model (Toffolis per ANGLE file, 3,976 random 10-bit rows, 12 selection bits, J 10 and
+J 11 identical; `TOFFOLI_BY_ANCILLA` in `vqcc/dfthcsos_plan.py`), before -> after the round-3
+loader: ancillas 11: 3,974 -> 3,963; 10: 3,984.5 -> 3,963; 9: 4,011 -> 3,964.5; 8: 4,083.5 ->
+3,971.5; 7: 4,270 -> 3,994; **6: 4,704 -> 4,039**; 5: 5,820 -> 4,193.5; fewer than 5 is
+infeasible with this scheme. (The 1.0512x / 1.1994x / 1.2932x runs used the "before" loader.)
 
 `vqcc/dfthcsos_baseline_words.py` provides the words (`get_words(data_dir, brot, method)`),
 `vqcc/dfthcsos_submission.py` writes the directory and computes the verifier's
@@ -216,7 +265,7 @@ Word tables and auto parameters:
 # --profile is fast | balanced | thorough (default balanced, anything else is refused)
 python tasks/dfthcsos/generate.py --words codex --profile balanced --brot 10 \
     --batch-size auto --ancillas auto
-# 1.2932x: C-truncated factorization (see the headline); --save-table keeps the final table
+# 1.4131x (headline; 1.2932x with the PR #43 loader): C-truncated factorization; --save-table keeps the final table
 python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \
     --batch-size auto --ancillas auto
 # a prebuilt table npz kept outside the repo (keys words, tree_edges, W, H2_I, brot; brot must match;
@@ -229,7 +278,8 @@ python tasks/dfthcsos/generate.py --words-npz ~/scratch/vqcc-runs/dfthcsos/words
 `--batch-size auto` / `--ancillas auto` minimise the predicted `T_total * Q_total` over `(J, ancilla
 budget)` with the measured Toffoli-vs-ancilla table above (`vqcc/dfthcsos_plan.py`; respects
 `12 + J*brot + anc <= 128`) and print the predicted table; explicit integers still work. It picks
-J 9 / 8 ancillas at brot 12, J 9 / 11 at brot 11, J 10 / 11 at brot 10, J 11 / 11 at brot 9. The
+J 9 / 8 ancillas at brot 12, J 10 / 6 at brot 11, **J 11 / 6 at brot 10**, J 11 / 10 at brot 9
+(round 3; before the round-3 loader: J 9 / 11, J 10 / 11 and J 11 / 11 at brot 11, 10, 9). The
 words come back as decoded `U` (`(R, B, 76)` float32), with `W`, `H2_I`, `tree_edges` from the table
 and `H1_I`, `Hsym_lower` from the baseline; the JSON report records `words_table` (`words_sha256`,
 `weights_sha256`, metrics) and `auto_prediction`; `params.words` is `baseline12`, `nearest`,
@@ -248,13 +298,12 @@ kickmix, fixture data or unpinned verifier files make the output a `*.dev` direc
 * **Smaller R*B is the big lever** but needs a much better continuous factorization first.
 * **brot 8 with B >= 129** (merging groups) halves the inner-QROAM temporary register (Michael
   Rustad's observation); not tried.
-* Cheaper loaders for the same table.
+* Cheaper loaders for the same table (round 3 brought 6 ancillas from 4,704 to 4,039; the floor
+  at 11 ancillas moved from 3,974 to 3,963).
 
 * **brot 9** (J 11 or 12) needs error_2 < 20 mHa from the current 27.3 mHa: a stronger quantizer
   or refit (the `thorough` profile, a better search) is the lever.
-* A cheaper low-ancilla loader: share ladders between sibling dropped nodes without holding an
-  extra qubit during descent, and a floor below 5 ancillas. Today a low-ancilla budget costs
-  4,704 Toffolis per circuit at 6 ancillas versus 3,974 at 11.
-* **J 11 with 6 ancillas at brot 10** (`12 + 11*10 + 6 = 128`, K 7): wins only if the loader gets
-  cheaper at 6 ancillas.
+* A floor below 5 ancillas, and closing the remaining gap at 6 ancillas (4,039 vs 3,963 at 11).
+* Done in round 3: **J 11 with 6 ancillas at brot 10** (`12 + 11*10 + 6 = 128`, K 7), the
+  1.4131x headline.
 * Lower `lambda_eff` with a better factorization / weight refit (the other factor).

@@ -3,7 +3,7 @@
 
     python tasks/dfthcsos/generate.py --words codex --brot 10 --batch-size auto --ancillas auto  # recommended
     python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \\
-        --batch-size auto --ancillas auto                                      # 1.2932x
+        --batch-size auto --ancillas auto                                      # 1.4131x
     python tasks/dfthcsos/generate.py --words baseline12 --brot 12 --batch-size 8
     python tasks/dfthcsos/generate.py --words baseline12 --brot 12 --batch-size 9
     python tasks/dfthcsos/generate.py --words nearest --brot 13 --batch-size 8
@@ -445,7 +445,9 @@ def _main(argv: list[str] | None = None) -> int:
                        "max_anc": max_anc, "selection_bits": sel_bits,
                        "circuits": len(circuits)},
             "loaders": [{"kept_levels": list(p.kept), "model_toffoli": p.toffoli,
-                         "ancilla": p.ancilla} for p in plans],
+                         "ancilla": p.ancilla,
+                         "diff_levels": None if p.diff is None else list(p.diff)}
+                        for p in plans],
             "submission_sha256": local_sha,
             "file_sha256": hashes,
             "scores": scores,
