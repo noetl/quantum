@@ -12,28 +12,43 @@ Binary tree over the selection bits, most significant first.  A tree node at dep
 event "the top ``d`` address bits equal a given prefix".  Its *control* is the AND of ``d``
 literals.  Two things make this cheaper than the textbook one-ancilla-per-level iteration:
 
-* **Kept levels.**  A node at depth ``d`` is *materialised* (one ancilla qubit holds its AND)
+* **Kept levels.**  A node at depth ``d`` is *materialised* (one *holder* qubit holds its AND)
   only if ``d`` is in the set ``kept``; otherwise its control stays a list of pending literals
   on top of the nearest materialised ancestor.  A materialised node whose parent is a single
   qubit/literal is built with the *sibling trick* (one Toffoli per pair: the left child
   ``p AND NOT b`` is computed, the right child is ``CNOT(p, x)``).  A node whose parent is not a
   single qubit is built by an AND ladder (``c - 1`` Toffolis for ``c`` controls, intermediate
-  ladder qubits are cleared at once by measurement), and cleared later by ``HMR`` plus a
-  *conditioned* multi-controlled ``Z`` over the ``c`` controls.  That ``Z`` costs ``c - 2``
-  Toffoli-like gates on the half of the shots whose outcome is 1, so ``(c - 2) / 2`` per shot.
-  Dropping a level saves one ancilla at the price of extra Toffolis, which are cheap near the
-  root (few nodes) and expensive near the leaves; ``plan_loader`` picks the cheapest ``kept``
-  set within an ancilla budget.
+  ladder qubits are cleared at once by measurement).  Dropping a level saves one holder at the
+  price of extra Toffolis, which are cheap near the root (few nodes) and expensive near the
+  leaves; ``plan_loader`` picks the cheapest ``kept`` set within an ancilla budget.
+* **No holder for the leaf level.**  Two constant halves ``a``, ``b`` under a control are loaded
+  as ``a`` under the control and ``a XOR b`` under ``control AND b``; a fan-out under two or more
+  conjuncts is one ``CCX`` on one target bit, CNOT-conjugated onto every set bit.  With a
+  single-qubit parent that is one Toffoli per pair, as with the sibling trick, but it needs no
+  ancilla, so levels ``2 .. n-1`` are the only holder candidates.
+* **Transitions.**  A holder is not cleared when its subtree is done: it lingers, and the next
+  node materialised at the same level is reached by ``x ^= AND(old) XOR AND(new)`` when that is
+  a single AND (one literal flipped, added or removed), ``len - 1`` Toffolis via a CCX, instead
+  of a clear plus a fresh ladder.  Children are walked in reflected Gray-code order so that
+  consecutive nodes differ in one literal.  The holder is cleared once at the end of its run by
+  ``HMR`` plus a *conditioned* multi-controlled ``Z`` over its ``c`` controls (``c - 2``
+  Toffoli-like gates on half of the shots), or, for selection-only controls, a deferred phase
+  polynomial (below).
+* **XOR-difference splits.**  At the split levels in ``diff`` (by default the levels that are
+  not kept) the left half is loaded under the parent's control unchanged and ``left XOR right``
+  under ``control AND b``: one literal fewer on the left, so the dropped region's nodes carry
+  fewer conjuncts (cheaper ladders and transitions).
 * **Pruning.**  Addresses ``>= L`` never occur, so they are don't-cares: a node whose right
   half is entirely out of range ignores its split bit.  A node whose rows are all equal
   (including the single-address case) fans its value out straight from its own control; an
   all-zero subtree emits nothing; a node whose two halves hold the same table ignores its
   split bit as well (zero Toffolis for that level).
 
-The data bits are written with a CNOT fan-out from the node control into the word registers.
-Only measurement-based uncomputation is used: ``HMR`` plus ``CZ``/``CCZ`` conditioned on the
-outcome.  No ``Z_POW``.  The selection register is never measured (it is only X-conjugated
-around single gates and restored at once).
+The data bits are written with a CNOT fan-out from the node control into the word registers
+(or a CNOT-conjugated ``CCX`` as above).  Workspace is returned to ``|0>`` only by
+measurement-based uncomputation: ``HMR`` plus ``CZ``/``CCZ`` conditioned on the outcome.  No
+``Z_POW``.  The selection register is never measured (it is only X-conjugated around single
+gates or the final phase polynomial and restored at once).
 
 The Toffoli count of a circuit is exact for the static gates and an expectation (each
 conditioned gate counts 1/2 per level of nesting) for the conditioned ones, which is how the
@@ -111,6 +126,8 @@ def pack_rows(table, brot: int) -> list[int]:
 class _CountEmit:
     """Counts expected Toffoli-like gates and the peak number of live ancillas."""
 
+    counting = True  # Clifford-only gate runs (CNOT fan-outs) may be skipped
+
     def __init__(self) -> None:
         self.alive = 0
         self.peak = 0
@@ -139,6 +156,9 @@ class _CountEmit:
         self.toffoli += 0.5 ** self._depth
 
     def ccz(self, a, b, c) -> None:
+        self.toffoli += 0.5 ** self._depth
+
+    def ccx(self, a, b, t) -> None:
         self.toffoli += 0.5 ** self._depth
 
     def hmr(self, q):
@@ -172,13 +192,18 @@ class _CountEmit:
 class _KmEmit:
     """Emits into a ``kickmix.CircuitBuilder``."""
 
+    counting = False
+
     def __init__(self, builder) -> None:
         self.b = builder
+        self.alive = 0
 
     def alloc(self):
+        self.alive += 1
         return self.b.alloc_qubits(1)[0]
 
     def free(self, q) -> None:
+        self.alive -= 1
         self.b.free(q)
 
     def x(self, q) -> None:
@@ -195,6 +220,9 @@ class _KmEmit:
 
     def ccz(self, a, b, c) -> None:
         self.b.ccz(a, b, c)
+
+    def ccx(self, a, b, t) -> None:
+        self.b.ccx(a, b, t)
 
     def hmr(self, q):
         bit = self.b.alloc_bits(1)[0]
@@ -252,7 +280,8 @@ class _Ctl:
 
 
 class _Walker:
-    def __init__(self, em, vals, num_addresses, n, sel, targets, kept) -> None:
+    def __init__(self, em, vals, num_addresses, n, sel, targets, kept, budget=None,
+                 diff=()) -> None:
         self.em = em
         self.vals = vals
         self.L = num_addresses
@@ -260,17 +289,15 @@ class _Walker:
         self.sel = sel
         self.targets = targets
         self.kept = frozenset(kept)
-        nz = [0]
-        for v in vals:
-            nz.append(nz[-1] + (v != 0))
-        self.nz = nz
-        ch = [0, 0]
-        for i in range(1, len(vals)):
-            ch.append(ch[-1] + (vals[i] != vals[i - 1]))
-        self.ch = ch  # ch[i] = #{1 <= j < i : vals[j] != vals[j-1]} (ch has length L+1)
+        self.budget = budget
+        self.diff = frozenset(diff)
         self.deferred: list = []  # (controls, HMR bit) of nodes built from selection bits only
+        self.linger: dict = {}  # level -> (holder qubit, controls whose AND it holds)
 
     # -- gate helpers ------------------------------------------------------------------
+    def _room(self, extra: int) -> bool:
+        return self.budget is None or self.em.alive + extra <= self.budget
+
     def _flip(self, lits):
         for q, p in lits:
             if not p:
@@ -289,6 +316,50 @@ class _Walker:
         self.em.pop()
         self._flip((a, b))
         self.em.free_bit(bit)
+
+    def _ladder(self, conj) -> list:
+        """AND ladder: ``temps[i] = AND(conj[0..i+1])`` (``len(conj) - 1`` fresh qubits)."""
+
+        temps = []
+        for j in range(1, len(conj)):
+            t = self.em.alloc()
+            self._and(conj[0] if j == 1 else (temps[-1], 1), conj[j], t)
+            temps.append(t)
+        return temps
+
+    def _unladder(self, conj, temps) -> None:
+        """Clear a ladder, last rung first: every rung's phase fix is a free ``CZ``."""
+
+        for i in range(len(temps) - 1, -1, -1):
+            self._uncompute_and(conj[0] if i == 0 else (temps[i - 1], 1), conj[i + 1], temps[i])
+            self.em.free(temps[i])
+
+    def _xor_and(self, conj, t) -> None:
+        """``t ^= AND(conj)`` for any qubit ``t`` (a real ``CCX``, no clean target needed).
+
+        Costs ``len(conj) - 1`` Toffolis for two or more conjuncts; the ladder of
+        ``len(conj) - 2`` temporaries is cleared with free ``CZ`` fixes.
+        """
+
+        em = self.em
+        c = len(conj)
+        if c == 0:
+            em.x(t)
+            return
+        if c == 1:
+            q, p = conj[0]
+            em.cx(q, t)
+            if not p:
+                em.x(t)
+            return
+        head = conj[:-1]
+        temps = self._ladder(head)
+        a = (temps[-1], 1) if temps else head[0]
+        b = conj[-1]
+        self._flip((a, b))
+        em.ccx(a[0], b[0], t)
+        self._flip((a, b))
+        self._unladder(head, temps)
 
     def _cond_mcz(self, bit, ctrls) -> None:
         """Phase ``(-1)^AND(ctrls)`` on the shots where ``bit`` is set (c >= 2)."""
@@ -324,31 +395,14 @@ class _Walker:
         em.pop()
         self._flip(ctrls)
 
-    def _materialise(self, ctl, then) -> None:
-        """Run ``then(single-qubit control)`` for a control of ``c >= 2`` conjuncts."""
+    # -- materialised holders ------------------------------------------------------------
+    def _clear(self, x, ctrls, selection_only: bool) -> None:
+        """Return the holder ``x = AND(ctrls)`` to ``|0>``: ``HMR`` plus a conditioned phase fix."""
 
         em = self.em
-        ctrls = ctl.controls()
-        c = len(ctrls)
-        inter = []
-        prev = em.alloc()
-        self._and(ctrls[0], ctrls[1], prev)
-        for j in range(2, c):
-            nxt = em.alloc()
-            self._and((prev, 1), ctrls[j], nxt)
-            inter.append(prev)
-            prev = nxt
-        final = prev
-        for idx in range(len(inter) - 1, -1, -1):  # clear the ladder, top first, free CZ fixes
-            if idx == 0:
-                self._uncompute_and(ctrls[0], ctrls[1], inter[0])
-            else:
-                self._uncompute_and((inter[idx - 1], 1), ctrls[idx + 1], inter[idx])
-            em.free(inter[idx])
-        then(_Ctl(final))
-        bit = em.hmr(final)
-        em.free(final)
-        if ctl.base is None and 3 <= c <= DEFER_MAX_CONTROLS:
+        bit = em.hmr(x)
+        em.free(x)
+        if selection_only and 3 <= len(ctrls) <= DEFER_MAX_CONTROLS:
             # every control is a selection bit: the phase fix is a function of the (unchanged)
             # selection register, so it is merged with the other nodes' fixes at the very end
             self.deferred.append((ctrls, bit))
@@ -356,34 +410,127 @@ class _Walker:
         self._cond_mcz(bit, ctrls)
         em.free_bit(bit)
 
+    def _flush(self, min_level: int) -> None:
+        """Clear the lingering holders at ``min_level`` and deeper (deepest first)."""
+
+        for level in sorted((lv for lv in self.linger if lv >= min_level), reverse=True):
+            x, ctrls, sel_only = self.linger.pop(level)
+            self._clear(x, ctrls, sel_only)
+
+    @staticmethod
+    def _delta(old, new):
+        """Conjuncts ``g`` with ``AND(old) ^ AND(new) == AND(g)``, or ``None``.
+
+        That holds when the two differ in the polarity of one literal (``g`` = the shared
+        conjuncts) or when one has one extra literal ``l`` (``g`` = the smaller set plus ``NOT l``).
+        """
+
+        key = lambda q: getattr(q, "id", q)  # noqa: E731
+        ko = {key(q): (q, p) for q, p in old}
+        kn = {key(q): (q, p) for q, p in new}
+        so, sn = set(ko), set(kn)
+        if so == sn:
+            diffs = [k for k in kn if bool(ko[k][1]) != bool(kn[k][1])]
+            if len(diffs) != 1:
+                return None
+            return [kn[k] for k in kn if k != diffs[0]]
+        small, big = (ko, kn) if len(so) < len(sn) else (kn, ko)
+        extra = set(big) - set(small)
+        if len(big) != len(small) + 1 or len(extra) != 1 or not set(small) <= set(big):
+            return None
+        if any(bool(small[k][1]) != bool(big[k][1]) for k in small):
+            return None
+        q, p = big[extra.pop()]
+        return list(small.values()) + [(q, 0 if p else 1)]
+
+    def _materialise(self, ctl, level: int, then) -> None:
+        """Run ``then(single-qubit control)`` for the node ``ctl`` (``c >= 2`` conjuncts) at a
+        kept ``level``.
+
+        The holder is not cleared afterwards: it lingers, and the next node materialised at the
+        same level is reached by a *transition* ``x ^= AND(old) ^ AND(new)`` when that is one
+        AND (the Gray-code walk makes consecutive nodes differ in one literal), instead of a
+        clear plus a fresh ``c - 1`` ladder, whichever is cheaper.
+        """
+
+        ctrls = ctl.controls()
+        self._flush(level + 1)
+        held = self.linger.pop(level, None)
+        x = None
+        if held is not None:
+            hx, old, sel_only = held
+            g = self._delta(old, ctrls)
+            rebuild = max(0, len(old) - 2) / 2 + len(ctrls) - 1
+            if g is not None and max(0, len(g) - 1) <= rebuild:
+                self._xor_and(g, hx)
+                x = hx
+            else:
+                self._clear(hx, old, sel_only)
+        if x is None:
+            temps = self._ladder(ctrls)
+            x = temps.pop()
+            self._unladder(ctrls[:-1], temps)
+        then(_Ctl(x))
+        self._flush(level + 1)
+        self.linger[level] = (x, ctrls, ctl.base is None)
+
     def flush_deferred(self) -> None:
         """Apply the summed phase ``(-1)^(sum_n m_n AND(ctrls_n))`` of the deferred nodes.
 
-        Expanding negated literals ``(1 + s)``, the sum is a GF(2) polynomial in the selection
-        bits.  Each monomial's coefficient is the XOR (classical, free) of the HMR outcomes that
-        contribute, i.e. a uniformly random bit, so a monomial of degree ``d`` costs ``d - 2``
-        Toffoli-like gates on half of the shots (degree <= 2 is Clifford).
+        Writing every selection bit as ``u = s XOR f`` (``f`` chosen greedily, applied as ``X``
+        gates) and expanding the negated literals ``(1 + u)``, the sum is a GF(2) polynomial
+        in ``u``.  Each monomial's coefficient is the XOR (classical, free) of the HMR outcomes
+        that contribute, i.e. a uniformly random bit, so a monomial of degree ``d`` costs
+        ``d - 2`` Toffoli-like gates on half of the shots (degree <= 2 is Clifford).
         """
 
         em = self.em
+        if not self.deferred:
+            return
         key = lambda q: getattr(q, "id", q)  # noqa: E731
-        poly: dict[frozenset, list] = {}
         qubit_of: dict = {}
-        for ctrls, bit in self.deferred:
-            pos = [q for q, p in ctrls if p]
-            neg = [q for q, p in ctrls if not p]
-            for q, _ in ctrls:
+        terms = []
+        for idx, (ctrls, _bit) in enumerate(self.deferred):
+            lits = []
+            for q, p in ctrls:
                 qubit_of[key(q)] = q
-            for r in range(len(neg) + 1):
-                for sub in itertools.combinations(neg, r):
-                    mono = frozenset(key(q) for q in (*pos, *sub))
-                    poly.setdefault(mono, []).append(bit)
+                lits.append((key(q), p))
+            terms.append(lits)
+
+        def expand(flip):
+            poly: dict = {}
+            for idx, lits in enumerate(terms):
+                pos = [k for k, p in lits if bool(p) != (k in flip)]
+                neg = [k for k, p in lits if bool(p) == (k in flip)]
+                for r in range(len(neg) + 1):
+                    for sub in itertools.combinations(neg, r):
+                        mono = frozenset((*pos, *sub))
+                        poly[mono] = poly.get(mono, frozenset()) ^ {idx}
+            return {m: s for m, s in poly.items() if s}
+
+        def cost(poly):
+            return sum(max(0, len(m) - 2) for m in poly)
+
+        names = sorted(qubit_of, key=str)
+        flip: frozenset = frozenset()
+        best = cost(expand(flip))
+        improved = True
+        while improved:
+            improved = False
+            for k in names:
+                cand = flip ^ {k}
+                cc = cost(expand(cand))
+                if cc < best:
+                    flip, best, improved = cand, cc, True
+        poly = expand(flip)
+        flipped = [qubit_of[k] for k in sorted(flip, key=str)]
+        for q in flipped:
+            em.x(q)
         for mono in sorted(poly, key=lambda m: (len(m), sorted(map(str, m)))):
-            sources = poly[mono]
             acc = em.new_bit()
             em.bit_zero(acc)
-            for src in sources:
-                em.bit_xor(src, acc)
+            for idx in sorted(poly[mono]):
+                em.bit_xor(self.deferred[idx][1], acc)
             qs = [qubit_of[k] for k in sorted(mono, key=str)]
             if not qs:
                 em.neg_if(acc)
@@ -394,90 +541,144 @@ class _Walker:
             else:
                 self._cond_mcz(acc, [(q, 1) for q in qs])
             em.free_bit(acc)
+        for q in flipped:
+            em.x(q)
         for _, bit in self.deferred:
             em.free_bit(bit)
         self.deferred = []
 
     # -- data --------------------------------------------------------------------------
-    def _fan(self, ctl, value: int) -> None:
-        if len(ctl.controls()) >= 2:
-            self._materialise(ctl, lambda c: self._fan(c, value))
-            return
+    def _fan(self, conj, value: int) -> None:
+        """XOR ``value`` into the word registers under ``AND(conj)``.
+
+        Two or more conjuncts: one ``t0 ^= AND(conj)`` (``len(conj) - 1`` Toffolis) on one
+        target bit, CNOT-conjugated so that it lands on every set bit of ``value``.
+        """
+
         em = self.em
-        bits = [i for i in range(len(self.targets)) if (value >> i) & 1]
-        if not bits:
+        if not value:
             return
-        simple = ctl.simple()
-        if simple is None:  # unconditional
+        if em.counting:  # same Toffolis and ancillas, none of the Clifford fan-out
+            if len(conj) >= 2:
+                self._xor_and(conj, self.targets[0])
+            return
+        bits = [i for i in range(len(self.targets)) if (value >> i) & 1]
+        if not conj:
             for i in bits:
                 em.x(self.targets[i])
             return
-        q, p = simple
-        self._flip([(q, p)])
-        for i in bits:
-            em.cx(q, self.targets[i])
-        self._flip([(q, p)])
+        if len(conj) == 1:
+            q, p = conj[0]
+            self._flip([(q, p)])
+            for i in bits:
+                em.cx(q, self.targets[i])
+            self._flip([(q, p)])
+            return
+        t0 = self.targets[bits[0]]
+        rest = [self.targets[i] for i in bits[1:]]
+        for t in rest:
+            em.cx(t0, t)
+        self._xor_and(conj, t0)
+        for t in rest:
+            em.cx(t0, t)
 
-    def _is_zero(self, lo: int, hi: int) -> bool:
-        return self.nz[hi] == self.nz[lo]
+    def _fan_pair(self, ctl, bq, a: int, b: int) -> None:
+        """Two constant halves: ``a`` under ``ctl`` and ``a ^ b`` under ``ctl AND b``.
 
-    def _is_const(self, lo: int, hi: int) -> bool:
-        return self.ch[hi] == self.ch[lo + 1]
+        With a single-qubit control this is one Toffoli and needs no ancilla for the child
+        level (the leaf level of the tree is never materialised).
+        """
 
-    def _child(self, ctl, bq, bitval: int, level: int, lo: int) -> None:
-        new = _Ctl(ctl.base, ctl.lits + ((bq, bitval),))
+        conj = ctl.controls()
+        c = len(conj)
+        if c >= 2 and self._room(c - 1):
+            temps = self._ladder(conj)
+            top = (temps[-1], 1)
+            self._fan([top], a)
+            self._fan([top, (bq, 1)], a ^ b)
+            self._unladder(conj, temps)
+            return
+        self._fan(conj, a)
+        self._fan(conj + [(bq, 1)], a ^ b)
+
+    def _child(self, ctl, bq, bitval, level: int, data, rev: bool) -> None:
+        new = ctl if bitval is None else _Ctl(ctl.base, ctl.lits + ((bq, bitval),))
         if level in self.kept and len(new.controls()) >= 2:
-            self._materialise(new, lambda c: self.visit(c, level, lo))
+            self._materialise(new, level, lambda c: self.visit(c, level, data, rev))
         else:
-            self.visit(new, level, lo)
+            self.visit(new, level, data, rev)
 
-    def visit(self, ctl, level: int, lo: int) -> None:
-        """Load the rows of the node at ``level`` starting at address ``lo``."""
+    def visit(self, ctl, level: int, data, rev: bool = False) -> None:
+        """XOR the rows ``data`` of the node at ``level`` into the words under ``ctl``.
 
-        if lo >= self.L:
+        ``data`` lists the node's rows from its first address; rows past its end are
+        don't-cares (addresses ``>= L``).  A split whose child level is in ``diff`` loads the
+        left half under ``ctl`` and ``left XOR right`` under ``ctl AND b`` (one literal fewer on
+        the left, no holder needed for it); otherwise left under ``ctl AND NOT b`` and right
+        under ``ctl AND b``.  Children are walked in reflected Gray-code order (``rev`` swaps
+        them; the second child is always walked reversed) so that consecutive nodes at a level
+        differ in one literal.
+        """
+
+        if not data or not any(data):
             return
-        size = 1 << (self.n - level)
-        hi = min(lo + size, self.L)
-        if self._is_zero(lo, hi):
+        if data.count(data[0]) == len(data):
+            self._fan(ctl.controls(), data[0])
             return
-        if self._is_const(lo, hi):
-            self._fan(ctl, self.vals[lo])
+        half = 1 << (self.n - level - 1)
+        if len(data) <= half:  # right half out of range: don't-care split bit
+            self.visit(ctl, level + 1, data, rev)
             return
-        half = size >> 1
-        mid = lo + half
-        if mid >= self.L:  # right half out of range: don't-care split bit
-            self.visit(ctl, level + 1, lo)
-            return
-        m = min(half, self.L - mid)
-        if self.vals[lo:lo + m] == self.vals[mid:mid + m]:  # halves equal: split bit irrelevant
-            self.visit(ctl, level + 1, lo)
+        left, right = data[:half], data[half:]
+        if left[:len(right)] == right:  # halves equal: split bit irrelevant
+            self.visit(ctl, level + 1, left, rev)
             return
         bq = self.sel[self.n - 1 - level]
-        z0 = self._is_zero(lo, mid)
-        z1 = self._is_zero(mid, hi)
+        if left.count(left[0]) == len(left) and right.count(right[0]) == len(right):
+            self._fan_pair(ctl, bq, left[0], right[0])
+            return
         lv = level + 1
+        if lv in self.diff:
+            kids = [(None, left), (1, [u ^ v for u, v in zip(left, right)])]
+        else:
+            kids = [(0, left), (1, right)]
+        if rev:
+            kids.reverse()
+        kids = [(bv, d) for bv, d in kids if any(d)]
         simple = ctl.simple()
-        if not z0 and not z1 and lv in self.kept and simple is not None:
+        if (len(kids) == 2 and kids[0][0] is not None and kids[1][0] is not None
+                and lv in self.kept and simple is not None):
             em = self.em
+            (f, fdata), (_, sdata) = kids
+            self._flush(lv)
             x = em.alloc()
-            self._and(simple, (bq, 0), x)  # x = parent AND NOT b
-            self.visit(_Ctl(x), lv, lo)
+            self._and(simple, (bq, f), x)  # x = parent AND first literal
+            self.visit(_Ctl(x), lv, fdata, False)
+            self._flush(lv + 1)
             self._flip([simple])
-            em.cx(simple[0], x)  # x = parent AND b
+            em.cx(simple[0], x)  # x = parent AND second literal
             self._flip([simple])
-            self.visit(_Ctl(x), lv, mid)
-            self._uncompute_and(simple, (bq, 1), x)
+            self.visit(_Ctl(x), lv, sdata, True)
+            self._flush(lv + 1)
+            self._uncompute_and(simple, (bq, 1 - f), x)
             em.free(x)
             return
-        if not z0:
-            self._child(ctl, bq, 0, lv, lo)
-        if not z1:
-            self._child(ctl, bq, 1, lv, mid)
+        for i, (bitval, d) in enumerate(kids):
+            self._child(ctl, bq, bitval, lv, d, i > 0)
 
 
-def _walk(em, vals, num_addresses, n, sel, targets, kept) -> None:
-    walker = _Walker(em, vals, num_addresses, n, sel, targets, kept)
-    walker.visit(_Ctl(), 0, 0)
+def default_diff(n: int, kept) -> frozenset:
+    """Split levels loaded in XOR-difference form by default: the levels that are not kept."""
+
+    kept = frozenset(kept)
+    return frozenset(lv for lv in range(1, n) if lv not in kept)
+
+
+def _walk(em, vals, num_addresses, n, sel, targets, kept, budget=None, diff=None) -> None:
+    walker = _Walker(em, vals, num_addresses, n, sel, targets, kept, budget,
+                     default_diff(n, kept) if diff is None else diff)
+    walker.visit(_Ctl(), 0, list(vals[:num_addresses]))
+    walker._flush(0)
     walker.flush_deferred()
 
 
@@ -493,15 +694,22 @@ class LoaderPlan:
     kept: tuple[int, ...]
     toffoli: float  # expected Toffoli-like gates per shot
     ancilla: int  # peak workspace qubits beyond selection and word registers
+    budget: int | None = None  # ancilla budget the walk may fill with local shortcuts
+    diff: tuple[int, ...] | None = None  # XOR-difference split levels (None: default_diff)
 
 
-def count_loader(vals, num_addresses: int, n: int, kept) -> tuple[float, int]:
-    """(expected Toffolis per shot, peak ancillas) of a loader over packed rows ``vals``."""
+def count_loader(vals, num_addresses: int, n: int, kept, budget: int | None = None,
+                 diff=None) -> tuple[float, int]:
+    """(expected Toffolis per shot, peak ancillas) of a loader over packed rows ``vals``.
+
+    ``budget`` (``None``: unlimited) lets the walk use a wider shortcut where the extra
+    temporaries still fit; it never raises the peak above ``max(budget, kept-driven peak)``.
+    """
 
     em = _CountEmit()
     sel = [("s", i) for i in range(n)]
     targets = [("t", i) for i in range(max(1, max((v.bit_length() for v in vals), default=1)))]
-    _walk(em, vals, num_addresses, n, sel, targets, kept)
+    _walk(em, vals, num_addresses, n, sel, targets, kept, budget, diff)
     return em.toffoli, em.peak
 
 
@@ -509,59 +717,79 @@ def plan_loader(table, brot: int, sel_bits: int, max_anc: int | None = None,
                 exhaustive: bool = False) -> LoaderPlan:
     """Pick the ``kept`` levels with the fewest expected Toffolis within ``max_anc`` ancillas.
 
-    ``max_anc=None`` keeps every level (the fewest Toffolis).  Otherwise a greedy descent drops
-    the level whose removal costs least until the peak fits, followed by a re-add pass;
-    ``exhaustive=True`` tries every subset (``sel_bits <= 12``; slow, for tests/offline use).
+    Candidate levels are ``2 .. sel_bits - 1`` (level 1 is a bare literal and the leaf level is
+    loaded by ``_fan_pair`` without a holder).  ``max_anc=None`` keeps every level (the fewest
+    Toffolis).  Otherwise a local search (add, drop or swap one level while the peak fits) runs
+    from a few seeds: a cheapest-drop descent to ``max_anc`` levels and the deepest ``r``
+    levels with or without one shallow level; ``exhaustive=True`` tries every subset (slow, for
+    tests/offline use).
     """
 
     vals = pack_rows(table, brot)
     num_addresses = len(vals)
     n = sel_bits
-    levels = tuple(range(2, n + 1))
+    levels = tuple(range(2, n))
     memo: dict[frozenset, tuple[float, int]] = {}
 
     def cost(kept: frozenset):
         if kept not in memo:
-            memo[kept] = count_loader(vals, num_addresses, n, kept)
+            memo[kept] = count_loader(vals, num_addresses, n, kept, max_anc)
         return memo[kept]
+
+    def fits(kept: frozenset) -> bool:
+        return max_anc is None or cost(kept)[1] <= max_anc
 
     full = frozenset(levels)
     if exhaustive:
         best = None
         for r in range(len(levels) + 1):
             for sub in itertools.combinations(levels, r):
-                t, a = cost(frozenset(sub))
-                if max_anc is not None and a > max_anc:
+                kept = frozenset(sub)
+                if not fits(kept):
                     continue
+                t, a = cost(kept)
                 if best is None or (t, a) < best[0]:
-                    best = ((t, a), frozenset(sub))
+                    best = ((t, a), kept)
         if best is None:
             raise ValueError(f"no loader fits in {max_anc} ancillas")
         (t, a), kept = best
-        return LoaderPlan(tuple(sorted(kept)), t, a)
+        return LoaderPlan(tuple(sorted(kept)), t, a, max_anc)
 
-    kept = full
-    if max_anc is not None:
-        while cost(kept)[1] > max_anc:
-            if not kept:
-                raise ValueError(f"no loader fits in {max_anc} ancillas")
-            cands = [(cost(kept - {lv}), lv) for lv in kept]
-            fit = [c for c in cands if c[0][1] <= max_anc]
-            pool = fit or [min(cands, key=lambda c: (c[0][1], c[0][0]))]
-            _, lv = min(pool, key=lambda c: (c[0][0], c[0][1], -c[1]))
-            kept = kept - {lv}
-        improved = True
-        while improved:  # re-add a level if it is now cheaper and still fits
-            improved = False
-            for lv in levels:
-                if lv in kept:
-                    continue
-                t, a = cost(kept | {lv})
-                if a <= max_anc and t < cost(kept)[0] - 1e-9:
-                    kept = kept | {lv}
-                    improved = True
+    cap = len(levels) if max_anc is None else max_anc
+    seeds = [full]
+    if not fits(full):
+        seeds = []
+        cur = full  # drop the cheapest level (ignoring the peak) down to max_anc levels
+        while len(cur) > max_anc:
+            cur = min((cur - {lv} for lv in cur), key=lambda k: (cost(k)[0], cost(k)[1]))
+        seeds.append(cur)
+        for r in range(max_anc, 0, -1):  # the deepest r levels, plus one shallow level
+            bottom = frozenset(levels[len(levels) - r:])
+            seeds.append(bottom)
+            seeds += [bottom | {lv} for lv in levels if lv not in bottom and r < max_anc]
+            if r < max_anc and any(fits(sd) for sd in seeds):
+                break
+    best = None
+    for seed in dict.fromkeys(seeds):
+        if not fits(seed):
+            continue
+        cur = seed
+        while True:  # local search: add, drop or swap one level while it fits and helps
+            moves = [cur | {lv} for lv in levels if lv not in cur]
+            moves += [cur - {lv} for lv in cur]
+            moves += [(cur - {a}) | {b} for a in cur for b in levels if b not in cur]
+            nxt = min((m for m in moves if len(m) <= cap + 1 and fits(m)),
+                      key=lambda m: cost(m)[0], default=None)
+            if nxt is None or cost(nxt)[0] >= cost(cur)[0] - 1e-9:
+                break
+            cur = nxt
+        if best is None or cost(cur) < cost(best):
+            best = cur
+    if best is None:
+        raise ValueError(f"no loader fits in {max_anc} ancillas")
+    kept = best
     t, a = cost(kept)
-    return LoaderPlan(tuple(sorted(kept)), t, a)
+    return LoaderPlan(tuple(sorted(kept)), t, a, max_anc)
 
 
 # --------------------------------------------------------------------------------------------
@@ -594,7 +822,8 @@ def build_angle_circuit(table, brot: int, sel_bits: int | None = None, *,
     words = [builder.create_quantum_register(brot, word_register(j)) for j in range(j_count)]
     sel = [selection[i] for i in range(n)]
     targets = [words[j][b] for j in range(j_count) for b in range(brot)]
-    _walk(_KmEmit(builder), pack_rows(table, brot), num_addresses, n, sel, targets, plan.kept)
+    _walk(_KmEmit(builder), pack_rows(table, brot), num_addresses, n, sel, targets, plan.kept,
+          plan.budget, plan.diff)
     return builder.finish_circuit()
 
 
