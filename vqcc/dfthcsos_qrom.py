@@ -22,9 +22,10 @@ literals.  Two things make this cheaper than the textbook one-ancilla-per-level 
   price of extra Toffolis, which are cheap near the root (few nodes) and expensive near the
   leaves; ``plan_loader`` picks the cheapest ``kept`` set within an ancilla budget.
 * **No holder for the leaf level.**  Two constant halves ``a``, ``b`` under a control are loaded
-  as ``a`` under the control and ``a XOR b`` under ``control AND b``; a fan-out under two or more
-  conjuncts is one ``CCX`` on one target bit, CNOT-conjugated onto every set bit.  With a
-  single-qubit parent that is one Toffoli per pair, as with the sibling trick, but it needs no
+  as ``a`` under the control and ``a XOR b`` under ``control AND b``; a fan-out under ``c >= 2``
+  conjuncts costs ``c - 1`` Toffolis (an AND ladder over the first ``c - 1`` conjuncts, cleared
+  with free ``CZ`` fixes, plus one ``CCX`` on one target bit, CNOT-conjugated onto every set
+  bit).  With a single-qubit parent that is one Toffoli per pair, as with the sibling trick, but it needs no
   ancilla, so levels ``2 .. n-1`` are the only holder candidates.
 * **Transitions.**  A holder is not cleared when its subtree is done: it lingers, and the next
   node materialised at the same level is reached by ``x ^= AND(old) XOR AND(new)`` when that is
@@ -460,6 +461,11 @@ class _Walker:
         if held is not None:
             hx, old, sel_only = held
             g = self._delta(old, ctrls)
+            # Heuristic pricing, not exact: clearing ``old`` is always priced as the
+            # conditioned MCZ, (len - 2) / 2 expected Toffolis, although a selection-only holder
+            # with 3 .. DEFER_MAX_CONTROLS controls is cleared through the deferred phase
+            # polynomial at a different (shared) cost.  It only affects which option is picked,
+            # never correctness.
             rebuild = max(0, len(old) - 2) / 2 + len(ctrls) - 1
             if g is not None and max(0, len(g) - 1) <= rebuild:
                 self._xor_and(g, hx)
@@ -591,6 +597,10 @@ class _Walker:
 
         conj = ctl.controls()
         c = len(conj)
+        # TODO(dfth3 review #1): this ``_room`` check saves no ancillas (the fallback's
+        # ``_xor_and`` builds the same c - 1 ladder) and costs c - 1 extra Toffolis when a != 0;
+        # dropping it would change emitted circuits, so it is left for a separate change that
+        # re-measures TOFFOLI_BY_ANCILLA.
         if c >= 2 and self._room(c - 1):
             temps = self._ladder(conj)
             top = (temps[-1], 1)
@@ -702,8 +712,11 @@ def count_loader(vals, num_addresses: int, n: int, kept, budget: int | None = No
                  diff=None) -> tuple[float, int]:
     """(expected Toffolis per shot, peak ancillas) of a loader over packed rows ``vals``.
 
-    ``budget`` (``None``: unlimited) lets the walk use a wider shortcut where the extra
-    temporaries still fit; it never raises the peak above ``max(budget, kept-driven peak)``.
+    ``budget`` (``None``: unlimited) only selects between two equally wide forms of the
+    leaf-pair load in ``_fan_pair`` (a shared ladder when ``c - 1`` more temporaries would fit
+    under the budget, two separate ``CCX`` ladders otherwise); it is a hint, not a cap, and
+    enforces nothing.  The returned peak may exceed ``budget``: only ``plan_loader`` (its
+    ``fits()`` check on the returned peak) enforces ``max_anc``.
     """
 
     em = _CountEmit()
@@ -722,8 +735,11 @@ def plan_loader(table, brot: int, sel_bits: int, max_anc: int | None = None,
     Toffolis).  Otherwise a local search (add, drop or swap one level while the peak fits) runs
     from a few seeds: a cheapest-drop descent to ``max_anc`` levels and the deepest ``r``
     levels with or without one shallow level; ``exhaustive=True`` tries every subset (slow, for
-    tests/offline use).  With ``search_diff`` the XOR-difference split levels are then improved
-    from the better of ``default_diff`` and "every level" by toggling one level at a time.
+    tests/offline use) and returns at once: it skips the XOR-difference search and its plan has
+    ``diff=None`` (``default_diff``), whatever ``search_diff`` says.  Otherwise, with
+    ``search_diff`` the XOR-difference split levels are then improved from the better of
+    ``default_diff`` and "every level" by toggling one level at a time, while it fits and helps,
+    for at most 4 toggles (a cap on planning time; the result need not be a local optimum).
     """
 
     vals = pack_rows(table, brot)
@@ -803,7 +819,7 @@ def plan_loader(table, brot: int, sel_bits: int, max_anc: int | None = None,
     starts = [default_diff(n, kept), frozenset(range(1, n))]
     diff = min((d for d in starts if max_anc is None or dcost(d)[1] <= max_anc),
                key=lambda d: dcost(d)[0], default=starts[0])
-    for _ in range(4):
+    for _ in range(4):  # at most 4 toggles (see the docstring)
         moves = [diff ^ {lv} for lv in range(1, n)]
         nxt = min((m for m in moves if max_anc is None or dcost(m)[1] <= max_anc),
                   key=lambda m: dcost(m)[0], default=None)
