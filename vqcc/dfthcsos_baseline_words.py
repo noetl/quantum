@@ -139,7 +139,10 @@ def table_fingerprint(words, tree_edges, w, h2_i) -> dict[str, str]:
 
 
 def validate_table(table: dict, brot: int, base: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-    """Fail closed (ValueError) unless ``table`` has the shapes/ranges of the baseline's shape.
+    """Fail closed (ValueError) unless ``table`` is a consistent factorization of any shape.
+
+    ``W`` is ``(R, B, C)``, ``H2_I`` ``(R, C)``, ``words`` ``(76 + R*B, 75)``; the shape is read
+    from ``W`` (the baseline only fixes the tree size and orbital count).
 
     Returns the normalised arrays ``words`` (int64), ``tree_edges`` (int64), ``W``/``H2_I``
     (float32).
@@ -172,9 +175,10 @@ def validate_table(table: dict, brot: int, base: dict[str, np.ndarray]) -> dict[
         visited.add(child)
     if tree.shape != base["tree_edges"].shape:
         raise ValueError("tree_edges shape differs from the baseline")
-    if w.shape != base["W"].shape or h2.shape != base["H2_I"].shape:
-        raise ValueError(f"W/H2_I shapes {w.shape}/{h2.shape} differ from the baseline's "
-                         f"{base['W'].shape}/{base['H2_I'].shape}")
+    if w.ndim != 3 or min(w.shape) < 1:
+        raise ValueError(f"W must be a non-empty (R, B, C) array, got shape {w.shape}")
+    if h2.shape != (w.shape[0], w.shape[2]):
+        raise ValueError(f"H2_I shape {h2.shape} != (R, C) = {(w.shape[0], w.shape[2])}")
     rank, bases = w.shape[0], w.shape[1]
     expected_rows = NUM_ANGLES + 1 + rank * bases
     if words.shape != (expected_rows, NUM_ANGLES):
@@ -183,6 +187,16 @@ def validate_table(table: dict, brot: int, base: dict[str, np.ndarray]) -> dict[
         raise ValueError(f"words must lie in [0, 2**{brot})")
     return {"words": words.astype(np.int64), "tree_edges": tree.astype(np.int64),
             "W": w.astype(np.float32), "H2_I": h2.astype(np.float32)}
+
+
+def factorization_info(w, h2_i) -> dict:
+    """Shape ``(R, B, C)`` and the sha256 of the (float32) factorization weights."""
+
+    shape = [int(v) for v in np.shape(w)]
+    d = hashlib.sha256()
+    for a in (w, h2_i):
+        d.update(np.ascontiguousarray(a, dtype=np.float32).tobytes())
+    return {"shape_RBC": shape, "factorization_sha256": d.hexdigest()}
 
 
 def load_words_npz(path, brot: int) -> dict:
@@ -249,11 +263,13 @@ def get_table(data_dir, brot: int, method: str = "baseline12", profile: str = "d
         info["metrics"] = _jsonable(table.get("metrics", {}))
         info.update(table_fingerprint(clean["words"], clean["tree_edges"], clean["W"],
                                       clean["H2_I"]))
+        info.update(factorization_info(clean["W"], clean["H2_I"]))
         weights = build_submission_weights(clean, brot, base)
         return {"words": clean["words"], "tree_edges": clean["tree_edges"],
                 "weights": weights, "info": info}
     words, tree, weights = get_words(data_dir, brot, method)
     info.update(table_fingerprint(words, tree, weights["W"], weights["H2_I"]))
+    info.update(factorization_info(weights["W"], weights["H2_I"]))
     return {"words": words, "tree_edges": tree, "weights": weights, "info": info}
 
 

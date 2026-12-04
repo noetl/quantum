@@ -378,6 +378,8 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(report["words_table"]["method"], "words-npz")
             self.assertEqual(report["words_table"]["words_npz"], str(path))
             self.assertEqual(report["params"]["brot"], 11)
+            self.assertEqual(report["shape_RBC"], [2, 3, 4])
+            self.assertEqual(len(report["factorization_sha256"]), 64)
             with np.load(tmp / "o" / "d.dev" / "submission.npz") as z:
                 np.testing.assert_array_equal(z["W"], table["W"])
                 self.assertEqual(z["U"].shape, (2, 3, 76))

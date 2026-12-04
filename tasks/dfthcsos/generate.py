@@ -94,11 +94,15 @@ def main(argv: list[str] | None = None) -> int:
                     help="quantizer profile of vqcc.dfthcsos_words.build_table (--words codex): "
                          "fast | balanced | thorough (default balanced)")
     ap.add_argument("--words-npz", dest="words_npz", metavar="PATH",
-                    help="prebuilt table npz (words, tree_edges, W, H2_I, brot) from outside the "
-                         "repo; replaces --words, its brot must equal --brot")
+                    help="prebuilt table npz (words (76+R*B, 75), tree_edges, W (R,B,C), H2_I "
+                         "(R,C), brot; any shape) from outside the repo; replaces --words, its "
+                         "brot must equal --brot")
     ap.add_argument("--ancillas", "--max-anc", default=None, dest="max_anc",
                     help="ancilla budget of every loader (default: what the 128-qubit cap "
                          "allows), or 'auto': the model's best budget for the chosen J")
+    ap.add_argument("--exact-top", type=int, default=4, dest="exact_top",
+                    help="auto plan: re-price the best N calibrated (J, ancilla) candidates with "
+                         "the exact loader counting model on the real table (default 4)")
     ap.add_argument("--shots-per-address", type=int, default=DEFAULT_SHOTS,
                     dest="shots_per_address", help="verifier shots (non-default = dev run)")
     ap.add_argument("--kickmix", choices=("official", "installed"), default="official",
@@ -214,17 +218,28 @@ def main(argv: list[str] | None = None) -> int:
     words, tree_edges, weights = table["words"], table["tree_edges"], table["weights"]
     words = np.asarray(words, dtype=np.int64)
     sel_bits = qrom.selection_bits(words.shape[0])
+    shape_rbc = tuple(table["info"]["shape_RBC"])
     predicted = None
+    heur = None
     if auto_j or auto_anc:
         try:
+            try:
+                heur = plan_model.heuristic(root, *shape_rbc, args.brot)
+            except OSError:
+                if not fixture and shape_rbc != (65, 60, 60):  # legacy constants: baseline shape / fixtures
+                    raise ValueError("the official costs_prepare.py is needed under --data-dir "
+                                     f"for shape {shape_rbc}")
+                heur = plan_model.legacy_heuristic(args.brot)
             j_auto, anc_auto, predicted = plan_model.choose(
                 args.brot, words.shape[0], j=None if auto_j else args.batch_size,
-                anc=None if auto_anc else args.max_anc)
+                anc=None if auto_anc else args.max_anc, heur=heur, words=words,
+                exact_top=args.exact_top)
         except ValueError as exc:
             print(f"dfthcsos: refused. {exc}. Nothing was written.")
             return 2
-        print("dfthcsos: auto (J, ancillas) from the measured model; predicted "
-              "(lambda_eff factor omitted):\n" + plan_model.format_table(predicted), flush=True)
+        print(f"dfthcsos: auto (J, ancillas) for shape (R,B,C)={shape_rbc}: official heuristic "
+              f"T={heur['T']:,} Q={heur['persistent']}+J*brot+max({heur['temporary']}, anc), "
+              "loader from the counting model; predicted (lambda_eff factor omitted):\n" + plan_model.format_table(predicted), flush=True)
         if auto_j:
             args.batch_size = j_auto
         if auto_anc:
@@ -305,6 +320,10 @@ def main(argv: list[str] | None = None) -> int:
             "verifier_args": extra,
             "salts": [r["salt"] for r in runs],
             "words_table": table["info"],
+            "shape_RBC": list(shape_rbc),
+            "factorization_sha256": table["info"].get("factorization_sha256"),
+            "plan": {"heuristic": heur, "J": args.batch_size, "max_anc": max_anc,
+                     "auto_j": auto_j, "auto_anc": auto_anc},
             "auto_prediction": predicted[:8] if predicted else None,
             "params": {"brot": args.brot, "batch_size": args.batch_size,
                        "words": "words-npz" if args.words_npz is not None else args.words,
