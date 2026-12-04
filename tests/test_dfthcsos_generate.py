@@ -523,6 +523,50 @@ class CTruncateArgumentTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn("blocked", text)  # got past --save-table to the data check
 
+    def test_save_table_refuses_output_collisions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "subs" / "dfthcsos"  # does not exist yet (fresh run)
+            dev = out.with_name(out.name + ".dev")
+            clashes = [out, out / "submission.npz", out / "ANGLE_0.npy",
+                       out.with_name(out.name + ".report.json"),
+                       dev, dev / "submission.npz", dev / "ANGLE_0.npy",
+                       dev.with_name(dev.name + ".report.json"),
+                       out.with_name(out.name + ".part") / "submission.npz",
+                       out.with_name(out.name + ".report.json.part"),
+                       Path(tmp) / "subs" / "x" / ".." / "dfthcsos" / "submission.npz"]
+            for st in clashes:
+                with self.subTest(save_table=str(st)):
+                    code, text = self._run(["--data-dir", str(Path(tmp) / "nope"), "--out",
+                                            str(out), "--save-table", str(st)])
+                    self.assertEqual(code, 2)
+                    self.assertIn("collides with the output", text)
+                    self.assertIn("Nothing was written.", text)
+                    self.assertNotIn("blocked", text)
+            self.assertFalse((Path(tmp) / "subs").exists())
+            # --out already ending in .dev: no .dev.dev candidate, but itself is guarded.
+            code, text = self._run(["--data-dir", str(Path(tmp) / "nope"), "--out", str(dev),
+                                    "--save-table", str(dev / "submission.npz")])
+            self.assertEqual(code, 2)
+            self.assertIn("collides with the output", text)
+            # Safe siblings (outside the repo, and under submissions/) get past this check.
+            safe = [Path(tmp) / "subs" / "table.npz", Path(tmp) / "subs" / "dfthcsos-table.npz",
+                    ROOT / "submissions" / "dfthcsos-collision-test-table.npz"]
+            for st in safe:
+                with self.subTest(safe=str(st)):
+                    code, text = self._run(["--data-dir", str(Path(tmp) / "nope"), "--out",
+                                            str(out), "--save-table", str(st)])
+                    self.assertEqual(code, 2)
+                    self.assertIn("blocked", text)  # reached the data check
+                    self.assertFalse(st.exists())
+
+    def test_save_table_rechecked_after_final_out_name(self):
+        src = GENERATE.read_text(encoding="utf-8")
+        recheck = src.index("_save_table_refusal(save_table, [out])")
+        self.assertLess(src.index('out = out.with_name(out.name + ".dev")'), recheck)
+        self.assertLess(recheck, src.index("os.replace(part_dir, out)"))
+        self.assertLess(src.index("os.replace(part_dir, out)"),
+                        src.index("os.replace(tmp_table, save_table)"))
+
 
 class CTruncateGateAndBlasTests(unittest.TestCase):
     def _get_table(self, metrics):

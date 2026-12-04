@@ -106,6 +106,36 @@ def _slim(payload: dict) -> dict:
     return {k: v for k, v in payload.items() if k not in _SLIM_DROP}
 
 
+def _save_table_clash(save_table: Path, outs: list[Path]) -> Path | None:
+    """The output path ``save_table`` would clobber, or None.
+
+    For each candidate output directory: the directory itself or anything under it, its report
+    (``<out>.report.json``), and the publish temporaries (``<out>.part`` and anything under it,
+    ``<out>.report.json.part``). Compared as resolved paths.
+    """
+    st = save_table.resolve()
+    for out in outs:
+        od = out.expanduser().resolve()
+        part = od.with_name(od.name + ".part")
+        report = od.with_name(od.name + ".report.json")
+        for d in (od, part):
+            if st == d or d in st.parents:
+                return d
+        for f in (report, report.with_name(report.name + ".part")):
+            if st == f:
+                return f
+    return None
+
+
+def _save_table_refusal(save_table: Path, outs: list[Path]) -> bool:
+    clash = _save_table_clash(save_table, outs)
+    if clash is None:
+        return False
+    print(f"dfthcsos: refused. --save-table {save_table} collides with the output {clash} "
+          "(the output directory, a file under it, or its report). Nothing was written.")
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         return _main(argv)
@@ -191,6 +221,12 @@ def _main(argv: list[str] | None = None) -> int:
         if save_table.exists() and not args.overwrite:
             print(f"dfthcsos: refused. {save_table} exists (use --overwrite). Nothing was written.")
             return 2
+        given_out = Path(args.out)
+        candidates = [given_out]
+        if not given_out.name.endswith(".dev"):
+            candidates.append(given_out.with_name(given_out.name + ".dev"))
+        if _save_table_refusal(save_table, candidates):
+            return 2
     if args.profile not in PROFILES:
         print(f"dfthcsos: refused. unknown --profile {args.profile!r}; choose one of "
               f"{', '.join(PROFILES)}. Nothing was written.")
@@ -272,6 +308,8 @@ def _main(argv: list[str] | None = None) -> int:
         out = out.with_name(out.name + ".dev")
     if out.exists() and not args.overwrite:
         print(f"dfthcsos: refused. {out} exists (use --overwrite). Nothing was written.")
+        return 2
+    if save_table is not None and _save_table_refusal(save_table, [out]):
         return 2
 
     import numpy as np  # noqa: E402
