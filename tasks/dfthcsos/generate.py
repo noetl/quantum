@@ -421,6 +421,11 @@ def main(argv: list[str] | None = None) -> int:
         shutil.copytree(staged, part_dir)
         report_part = report_path.with_name(report_path.name + ".part")
         report_part.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        if out.exists():
+            shutil.rmtree(out)
+        os.replace(part_dir, out)
+        os.replace(report_part, report_path)
+        # Kept outside the publish block above so it rebases cleanly over a shared publish helper.
         if save_table is not None:
             save_table.parent.mkdir(parents=True, exist_ok=True)
             tmp_table = save_table.with_name(save_table.name + ".part.npz")
@@ -428,11 +433,9 @@ def main(argv: list[str] | None = None) -> int:
                      W=weights["W"], H2_I=weights["H2_I"], brot=np.int64(args.brot))
             os.replace(tmp_table, save_table)
             report["saved_table"] = str(save_table)
-            report_part.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        if out.exists():
-            shutil.rmtree(out)
-        os.replace(part_dir, out)
-        os.replace(report_part, report_path)
+            report_tmp = report_path.with_name(report_path.name + ".part")
+            report_tmp.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            os.replace(report_tmp, report_path)
     print(f"dfthcsos: wrote {out} and {report_path} (official_full={official_full}); "
           f"score {worst:.1f}, {report['ratio_vs_reference']:.4f}x vs reference")
     return 0
