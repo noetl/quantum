@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import unittest
+from pathlib import Path
+
+import numpy as np
 
 from vqcc import dfthcsos_plan as plan
 
@@ -39,6 +43,35 @@ class AutoSelectionTests(unittest.TestCase):
     def test_nothing_fits(self):
         with self.assertRaises(ValueError):
             plan.choose(40, j=4)
+
+    def test_injected_heuristic_changes_q_and_choice(self):
+        heur = {"T": 20000.0, "persistent": 70, "temporary": 300}
+        row = plan.predict(9, 8, 12, heur=heur)
+        self.assertEqual(row["Q"], 70 + 9 * 12 + 300)
+        self.assertAlmostEqual(row["T"], 2 * 9 * 4083.5 + 20000.0)
+        j, anc, rows = plan.choose(12, heur=heur)
+        self.assertEqual(rows[0]["product"], min(r["product"] for r in rows))
+
+    def test_exact_words_pricing_small_table(self):
+        rng = np.random.default_rng(0)
+        words = rng.integers(0, 1 << 6, size=(300, 75))
+        heur = {"T": 1000.0, "persistent": 50, "temporary": 100}
+        row = plan.predict(8, 6, 6, heur=heur, words=words)
+        self.assertEqual(row["K"], 10)
+        self.assertEqual(row["qubits"], 9 + 8 * 6 + 6)
+        self.assertGreater(row["T"], 1000.0)
+        j, anc, rows = plan.choose(6, heur=heur, words=words, exact_top=3)
+        self.assertLessEqual(rows[0]["product"], rows[1]["product"] + 1e-9)
+
+    @unittest.skipUnless(os.environ.get("VQCC_DATA_DIR") and (Path(os.environ.get("VQCC_DATA_DIR", ""))
+                         / "verifiers/dfthcsos/scoreinfra/costs_prepare.py").is_file(),
+                         "competition verifier not available")
+    def test_official_heuristic_matches_legacy_baseline(self):
+        h = plan.heuristic(os.environ["VQCC_DATA_DIR"], 65, 60, 60, 12)
+        self.assertEqual((h["persistent"], h["temporary"]), (90, 544))
+        self.assertAlmostEqual(h["T"], plan.HEURISTIC_T_BROT12, delta=1.0)
+        h2 = plan.heuristic(os.environ["VQCC_DATA_DIR"], 24, 60, 30, 10)
+        self.assertLess(h2["T"], h["T"])
 
 
 if __name__ == "__main__":

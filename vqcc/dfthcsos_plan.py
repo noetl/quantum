@@ -13,11 +13,23 @@ planner minimises ``T_total * Q_total`` with
 
 The model is calibrated at 12 selection bits (3,976 addresses); for other table sizes the loader
 cost is scaled by ``(L - 2) / 3,974``.  It is a predictor for choosing parameters, not a verifier.
+
+Shape-generic prediction (any factorization ``(R, B, C)``): ``heuristic(data_dir, R, B, C, brot)``
+runs the OFFICIAL cost model (``SpinFreeData_V1`` of ``<data>/verifiers/dfthcsos/scoreinfra/
+costs_prepare.py``, ``chi = 10``, ``N = 76``) imported at run time from ``--data-dir`` (its code
+is not copied here) and gives the heuristic Toffolis and the persistent/temporary qubits;
+``Q = hp + J*brot + max(ht, anc)``.  The loader Toffolis per circuit come from the calibrated
+table above scaled to the table's address count, or, with ``words=`` (the real table), from the
+exact counting model of ``vqcc/dfthcsos_qrom.py`` (``exact_top`` re-ranks the best candidates that
+way).  Without ``heur`` the legacy ``(65, 60, 60)`` constants are used.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import math
+import sys
+from pathlib import Path
 
 QUBIT_CAP = 128
 NUM_ANGLES = 75
@@ -29,6 +41,41 @@ TOFFOLI_BY_ANCILLA = {5: 5820.0, 6: 4704.0, 7: 4270.0, 8: 4083.5, 9: 4011.0, 10:
 REF_ADDRESSES = 3976
 HEURISTIC_T_BROT12 = 13757.0
 HEURISTIC_T_PER_BIT = 300.0
+KEEP_BITS = 10  # chi of the verifier's cost model
+NUM_ORBITALS = 76
+#: the legacy heuristic of the (65, 60, 60) baseline shape: persistent 90, temporary 544 qubits
+LEGACY_HEURISTIC = {"persistent": 90, "temporary": 544}
+
+
+def heuristic(data_dir, r: int, b: int, c: int, brot: int) -> dict:
+    """The verifier's heuristic costs for shape ``(r, b, c)`` at ``brot`` (official code, at run time).
+
+    Returns ``{"T", "persistent", "temporary", "outer_T", "inner_T", "givens_T", "shape", "brot"}``.
+    """
+
+    path = Path(data_dir) / "verifiers" / "dfthcsos" / "scoreinfra" / "costs_prepare.py"
+    spec = importlib.util.spec_from_file_location("_dfthcsos_costs_prepare", path)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # dataclasses look the module up by name
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.modules.pop(spec.name, None)
+    model = mod.SpinFreeData_V1(R=int(r), B=int(b), C=int(c), N=NUM_ORBITALS, chi=KEEP_BITS,
+                                beta=int(brot))
+    oq, iq = model.outer_state_prep_qubit_cost(), model.inner_state_prep_qubit_cost()
+    outer, inner, giv = (int(model.outer_state_prep()), int(model.inner_state_prep()),
+                         int(model.givens_rotations()))
+    return {"T": outer + inner + giv, "outer_T": outer, "inner_T": inner, "givens_T": giv,
+            "persistent": int(oq["persistent"]) + int(iq["persistent"]),
+            "temporary": max(int(oq["temporary"]), int(iq["temporary"])),
+            "shape": [int(r), int(b), int(c)], "brot": int(brot)}
+
+
+def legacy_heuristic(brot: int) -> dict:
+    return {"T": HEURISTIC_T_BROT12 + HEURISTIC_T_PER_BIT * (brot - 12), **LEGACY_HEURISTIC}
 
 
 def selection_bits(num_addresses: int) -> int:
@@ -44,50 +91,90 @@ def toffoli_per_circuit(anc: int, num_addresses: int = REF_ADDRESSES) -> float |
     return base * (num_addresses - 2) / (REF_ADDRESSES - 2)
 
 
-def predict(j: int, anc: int, brot: int, num_addresses: int = REF_ADDRESSES) -> dict | None:
-    """Predicted ``{J, anc, K, qubits, T, Q, product}`` or ``None`` if (J, anc) is infeasible."""
+def _exact_circuit_toffolis(words, j: int, brot: int, anc: int) -> list[float] | None:
+    """Per-circuit Toffolis of the real table from the counting model (``None`` if infeasible)."""
 
+    from vqcc import dfthcsos_qrom as qrom
+
+    try:
+        return list(qrom.model_family(words, j, brot, max_anc=anc)["toffoli_per_circuit"])
+    except ValueError:
+        return None
+
+
+def predict(j: int, anc: int, brot: int, num_addresses: int = REF_ADDRESSES, *,
+            heur: dict | None = None, words=None) -> dict | None:
+    """Predicted ``{J, anc, K, qubits, T, Q, product}`` or ``None`` if (J, anc) is infeasible.
+
+    ``heur`` is :func:`heuristic` (default: the legacy baseline-shape constants); ``words`` the
+    actual table, whose exact modelled loader cost replaces the calibrated one.
+    """
+
+    heur = heur or legacy_heuristic(brot)
+    if words is not None:
+        num_addresses = len(words)
     sel = selection_bits(num_addresses)
-    t_circuit = toffoli_per_circuit(anc, num_addresses)
-    if t_circuit is None or j < 1 or sel + j * brot + anc > QUBIT_CAP:
+    if anc < MIN_ANCILLA or j < 1 or sel + j * brot + anc > QUBIT_CAP:
         return None
     k = math.ceil(NUM_ANGLES / j)
-    t_total = 2 * k * t_circuit + HEURISTIC_T_BROT12 + HEURISTIC_T_PER_BIT * (brot - 12)
-    q_total = BASE_QUBITS + j * brot
+    if words is not None:
+        per = _exact_circuit_toffolis(words, j, brot, anc)
+        if per is None:
+            return None
+        loader = 2 * sum(per)
+    else:
+        loader = 2 * k * toffoli_per_circuit(anc, num_addresses)
+    t_total = loader + heur["T"]
+    q_total = heur["persistent"] + j * brot + max(heur["temporary"], anc)
     return {"J": j, "anc": anc, "K": k, "qubits": sel + j * brot + anc,
             "T": t_total, "Q": q_total, "product": t_total * q_total}
 
 
 def table(brot: int, num_addresses: int = REF_ADDRESSES, *, j: int | None = None,
-          anc: int | None = None) -> list[dict]:
+          anc: int | None = None, heur: dict | None = None, words=None,
+          exact_top: int = 0) -> list[dict]:
     """All feasible candidates (optionally with J and/or anc fixed), best first.
 
     An explicit ``anc`` is a budget: the loader may use fewer, but the model charges that count.
-    Ties go to fewer ancillas, then smaller J.
+    Ties go to fewer ancillas, then smaller J.  With ``words`` and ``exact_top > 0`` the best
+    ``exact_top`` calibrated candidates are re-priced with the exact counting model and re-ranked
+    (``words`` alone with ``exact_top = 0`` prices everything exactly: slow).
     """
 
-    sel = selection_bits(num_addresses)
+    if words is not None:
+        num_addresses = len(words)
     js = [j] if j is not None else range(1, NUM_ANGLES + 1)
     ancs = [anc] if anc is not None else range(MIN_ANCILLA, max(TOFFOLI_BY_ANCILLA) + 1)
+    exact_all = words is not None and exact_top <= 0
     rows = [r for jj in js for aa in ancs
-            if (r := predict(jj, aa, brot, num_addresses)) is not None]
+            if (r := predict(jj, aa, brot, num_addresses, heur=heur,
+                             words=words if exact_all else None)) is not None]
     rows.sort(key=lambda r: (r["product"], r["anc"], r["J"]))
-    # keep only the best anc per J for display and selection
-    best: dict[int, dict] = {}
+    best: dict[int, dict] = {}  # keep only the best anc per J for display and selection
     for r in rows:
         best.setdefault(r["J"], r)
-    return sorted(best.values(), key=lambda r: (r["product"], r["anc"], r["J"]))
+    out = sorted(best.values(), key=lambda r: (r["product"], r["anc"], r["J"]))
+    if words is not None and exact_top > 0:
+        head = [r for r in out[:exact_top]]
+        repriced = [x for r in head
+                    if (x := predict(r["J"], r["anc"], brot, num_addresses, heur=heur,
+                                     words=words)) is not None]
+        repriced.sort(key=lambda r: (r["product"], r["anc"], r["J"]))
+        out = repriced + out[exact_top:]
+    return out
 
 
 def choose(brot: int, num_addresses: int = REF_ADDRESSES, *, j: int | None = None,
-           anc: int | None = None) -> tuple[int, int, list[dict]]:
+           anc: int | None = None, heur: dict | None = None, words=None,
+           exact_top: int = 0) -> tuple[int, int, list[dict]]:
     """``(J, anc, predicted table)``; raises ``ValueError`` if nothing fits under the cap."""
 
-    rows = table(brot, num_addresses, j=j, anc=anc)
+    rows = table(brot, num_addresses, j=j, anc=anc, heur=heur, words=words, exact_top=exact_top)
     if not rows:
+        n = len(words) if words is not None else num_addresses
         raise ValueError(f"no (J, ancilla) fits {QUBIT_CAP} qubits at brot {brot} "
                          f"(J={j or 'auto'}, ancillas={anc or 'auto'}; "
-                         f"{selection_bits(num_addresses)} selection bits, >= {MIN_ANCILLA} "
+                         f"{selection_bits(n)} selection bits, >= {MIN_ANCILLA} "
                          "ancillas needed)")
     return rows[0]["J"], rows[0]["anc"], rows
 
