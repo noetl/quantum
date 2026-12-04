@@ -14,7 +14,11 @@ A. Unnormalised Berlekamp-Massey over S_0..S_{n-1} (S_i = sum_j e_j alpha^{(i+1)
      if f: swap(Lam, Bt); swap(b, d)
      c := d / b; Lam_i += c Bt_i; if f: L := r + 1 - L; Bt := x * Bt   (cyclic, mod x^(t+1) - 1)
    Lam is a nonzero scalar multiple of the textbook locator.
-B. Omega_k := sum_{i<=k} Lam_i S_{k-i}, k = 0..t-1.
+B. Omega_k := sum_{i<=k} Lam_i S_{k-i}, k = 0..t-1, stored IN PLACE in the S registers
+   (:func:`omega_inplace_forward`): g = 1/Lam_0 (Lam_0 is a nonzero scalar, not 1); for
+   k = t-1..0 (descending, so S_{k-i}, i >= 1, are still the original syndromes):
+   S_k := Lam_0 S_k (tmp = Lam_0 S_k; S_k ^= g tmp = 0; swap), then S_k ^= sum_{i=1..k} Lam_i S_{k-i}.
+   Uncompute (:func:`omega_inplace_reverse`): k = 0..t-1 ascending, the exact inverse.
 C. Chien over j = 0..m-1 at x_j = alpha^-j: e_j = (x Omega(x)) / (x Lam'(x)) when Lam(x_j) = 0, else 0.
 """
 
@@ -104,6 +108,10 @@ def bm_forward(f: Field, S: list[int], trace=None):
             d ^= f.mul(Lam[i], S[r - i])
         slots.append(d)
         fl = int(d != 0 and 2 * L <= r)
+        if r == p.n - 1:
+            # Last step never swaps for <= t errors: a swap needs 2L <= n-1 (so L <= t-1 for
+            # n = 2t, L <= t for n = 2t+1) and gives L' = n - L >= t+1 > t = max final L.
+            assert fl == 0, "last-step swap: more than t errors"
         flags.append(fl)
         sw_top = min(r + 1, t)
         if fl:
@@ -130,6 +138,38 @@ def omega(f: Field, Lam: list[int], S: list[int]) -> list[int]:
             acc ^= f.mul(Lam[i], S[k - i])
         out.append(acc)
     return out
+
+
+def omega_inplace_forward(f: Field, Lam: list[int], S: list[int]) -> list[int]:
+    """Omega computed in place in a copy of the syndrome registers (the circuit's stage B)."""
+
+    t = f.p.t
+    g = f.inv(Lam[0])
+    R = list(S)
+    for k in reversed(range(t)):
+        tmp = f.mul(Lam[0], R[k])
+        R[k] ^= f.mul(g, tmp)  # zeroes R[k] when Lam_0 != 0
+        R[k], tmp = tmp, R[k]
+        assert tmp == 0, "Lam_0 == 0: in-place scaling impossible"
+        for i in range(1, k + 1):
+            R[k] ^= f.mul(Lam[i], R[k - i])
+    return R
+
+
+def omega_inplace_reverse(f: Field, Lam: list[int], R: list[int]) -> list[int]:
+    """Exact inverse of :func:`omega_inplace_forward` (stage D): returns the original S[0..t-1]."""
+
+    t = f.p.t
+    g = f.inv(Lam[0])
+    R = list(R)
+    for k in range(t):
+        for i in range(1, k + 1):
+            R[k] ^= f.mul(Lam[i], R[k - i])
+        tmp = f.mul(g, R[k])
+        R[k] ^= f.mul(Lam[0], tmp)
+        R[k], tmp = tmp, R[k]
+        assert tmp == 0
+    return R
 
 
 def chien(f: Field, Lam: list[int], Om: list[int]) -> dict[int, int]:

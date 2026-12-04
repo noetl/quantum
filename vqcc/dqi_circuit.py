@@ -5,10 +5,11 @@ classical register-level model):
 
 A. forward unnormalised Berlekamp-Massey over S_0..S_{n-1}; every step keeps its
    discrepancy ("slot_r") and its swap flag ("f_r") as garbage;
-B. Omega = Lam * S mod x^t (sum of products, uncomputed later by measurement);
+B. Omega = Lam * S mod x^t, stored IN PLACE in S_0..S_{t-1} (no fresh register; S is restored
+   by an exact reverse in D);
 C. Chien search over all m positions, constant in-place multipliers, a zero test, one
    field inverse, and ``gf2_phase_by_product(w, 1/u, mask=E_j)`` (0 Toffoli);
-D. uncompute Omega;
+D. undo the in-place Omega (S restored);
 E. the exact reverse of A.
 
 Physical validity: no syndrome-dependent qubit is ever measured in the Z basis.  The only
@@ -62,9 +63,12 @@ class _Inverse:
             from vqcc.gf4096_inverse import del_gf_inverse, init_gf_inverse
             self._init, self._del = init_gf_inverse, del_gf_inverse
 
-    def init(self, x):
+    def init(self, x, in_place: bool = True):
+        """``y = 1/x``.  ``in_place`` (default) rewrites ``x`` (idle while the inverse lives);
+        ``in_place=False`` leaves ``x`` readable (12 more qubits)."""
+
         if self.impl == "codex":
-            h = self._init(self.b, x, self.field, in_place=True)  # x is idle while the inverse lives
+            h = self._init(self.b, x, self.field, in_place=in_place)
             return h.y, h
         y, scaffold = self.b.init_gf2_inverse_with_scaffold(x, field=self.field)
         return y, (y, scaffold)
@@ -178,6 +182,8 @@ class _Builder:
         top = min(r + 1, t)
 
         def swap():
+            if f is None:
+                return
             for i in range(top + 1):
                 b.cswap(f, lam[i], bt[i])
             b.cswap(f, bq, slot)
@@ -193,6 +199,8 @@ class _Builder:
             self.inv.delete(bq, tok)
 
         def update_L():
+            if f is None:
+                return
             b.cx(f, Lreg)
             b.iadd((r + 2) % (1 << p.lbits), target=Lreg, control=f)
 
@@ -210,7 +218,8 @@ class _Builder:
             bq = self.alloc(d)
             Lreg = self.alloc(p.lbits)
             slots = [self.alloc(d) for _ in range(n)]
-            flags = [self.alloc(1)[0] for _ in range(n)]
+            # f_{n-1} is provably 0 for <= t errors (see decoder model): no qubit, no swap, no L update
+            flags = [self.alloc(1)[0] for _ in range(n - 1)] + [None]
             b.x(lam[0][0])
             b.x(bt[1 % W][0])
             b.x(bq[0])
@@ -221,19 +230,19 @@ class _Builder:
         for r in range(n):
             with b.mark(f"bm_fwd_{r}"):
                 self.mul_acc([(lam[i], S[r - i]) for i in range(min(r, t) + 1)], slots[r])
-                self.xor_flag(flags[r], slots[r], Lreg, r)
+                if flags[r] is not None:
+                    self.xor_flag(flags[r], slots[r], Lreg, r)
                 self.bm_core(r, lam, bt, slots[r], bq, flags[r], Lreg, True)
                 bt = [bt[(k - 1) % W] for k in range(W)]
         if self.stage("bm_forward"):
             return b.finish_circuit()
 
-        # ---- B: Omega -----------------------------------------------------------
+        # ---- B: Omega in place in S_0..S_{t-1} -------------------------------------------
         with b.mark("omega"):
-            om = [self.alloc(d) for _ in range(t)]
-            for k in range(t):
-                self.mul_acc([(lam[i], S[k - i]) for i in range(k + 1)], om[k])
+            self.omega_inplace(lam, forward=True)
         if self.stage("omega"):
             return b.finish_circuit()
+        om = S[:t]
 
         # ---- C: Chien ---------------------------------------------------------------
         for j in range(p.m):
@@ -242,12 +251,9 @@ class _Builder:
         if self.stage("chien"):
             return b.finish_circuit()
 
-        # ---- D: uncompute Omega ---------------------------------------------------------
+        # ---- D: undo the in-place Omega ---------------------------------------------------------
         with b.mark("omega_del"):
-            for k in reversed(range(t)):
-                self.mbu_sum(om[k], [(lam[i], S[k - i]) for i in range(k + 1)])
-            for reg in om:
-                b.free(reg)
+            self.omega_inplace(lam, forward=False)
         if self.stage("omega_del"):
             return b.finish_circuit()
 
@@ -256,7 +262,8 @@ class _Builder:
             with b.mark(f"bm_rev_{r}"):
                 bt = [bt[(k + 1) % W] for k in range(W)]
                 self.bm_core(r, lam, bt, slots[r], bq, flags[r], Lreg, False)
-                self.xor_flag(flags[r], slots[r], Lreg, r)
+                if flags[r] is not None:
+                    self.xor_flag(flags[r], slots[r], Lreg, r)
                 self.mbu_sum(slots[r], [(lam[i], S[r - i]) for i in range(min(r, t) + 1)])
         if self.stage("bm_reverse"):
             return b.finish_circuit()
@@ -267,6 +274,52 @@ class _Builder:
         if self.stage("final"):
             return b.finish_circuit()
         return b.finish_circuit()
+
+    # -- in-place Omega ------------------------------------------------------------------
+    def rescale(self, sk, c, cinv, tmp):
+        """``sk := c * sk`` in place (c, cinv readable, c != 0): tmp = c sk; sk ^= cinv tmp (= 0);
+        swap tmp into sk's qubits (the verifier needs the S{i} qubits themselves).  ``tmp`` is a
+        caller-owned 12-qubit register that is |0> before and after; 2 x 63 Toffoli."""
+
+        b = self.b
+        b.init_gf2_mul(c, sk, target=tmp, field=self.field)
+        b.ixor_gf2_mul(cinv, tmp, target=sk, field=self.field)
+        for q in range(self.p.degree):
+            b.swap(sk[q], tmp[q])  # tmp is exactly |0> again; reused for the next k (no R)
+
+    def omega_inplace(self, lam, forward: bool):
+        """Forward: S_k := Omega_k = Lam_0 S_k + sum_{i>=1} Lam_i S_{k-i}, k descending (the lower
+        S are still original).  Reverse: ascending, exact inverse.  g = 1/Lam_0 is held (out of
+        place, so Lam_0 stays readable) during the whole pass.
+
+        Invariant Lam_0 != 0 (needed for g and for ``tmp`` to end exactly |0>).  Proof: Lam_0 = 1
+        and Bt_0 = 0 initially (Bt starts as x).  Bt := x*Bt keeps Bt_0 = 0 after every step, and a
+        swap exchanges Lam and Bt only before the update, with the update then adding c*Bt, so
+        (i) with no swap Lam_0 += c*Bt_0 = Lam_0 is unchanged, (ii) with a swap the new Lam is
+        the old Bt (whose constant term is 0) plus (b_old/d)*(old Lam): Lam_0 = (b_old/d)*Lam_0_old
+        != 0, since d != 0 (swap condition) and b_old is 1 or an earlier nonzero discrepancy.
+        (Bt_0 = 0 at every update because Bt := x*Bt closes each step, also after a swap.  Bt is
+        a cyclic window mod x^(t+1) - 1, so a wrap can put a nonzero value in Bt_0, but for <= t
+        errors a wrap only happens after the locator has converged, when every later d is 0, so
+        c = 0 and neither the update nor a swap reads the wrapped value; see the README.)
+        With nu = 0 errors there is no swap and Lam_0 = 1.  This holds for the verifier's
+        promised inputs (syndromes of <= t errors; the decoder is only claimed correct there).
+        For an arbitrary non-codeword syndrome the BM analysis above does not apply and Lam_0 = 0
+        could occur, leaving ``tmp`` dirty: outside the official distribution."""
+
+        t, S = self.p.t, self.S
+        g, tok = self.inv.init(lam[0], in_place=False)
+        tmp = self.alloc(self.p.degree)
+        if forward:
+            for k in reversed(range(t)):
+                self.rescale(S[k], lam[0], g, tmp)
+                self.mul_acc([(lam[i], S[k - i]) for i in range(1, k + 1)], S[k])
+        else:
+            for k in range(t):
+                self.mul_acc([(lam[i], S[k - i]) for i in range(1, k + 1)], S[k])
+                self.rescale(S[k], g, lam[0], tmp)
+        self.b.free(tmp)
+        self.inv.delete(lam[0], tok)
 
     # -- Chien position --------------------------------------------------------------------
     def chien_position(self, j: int, lam, om):

@@ -15,7 +15,8 @@ from pathlib import Path
 import numpy as np
 
 from vqcc.dqi_decoder_model import (Field, Params, bm_forward, chien, chien_fast, decode,
-                                    decode_phase, omega, random_error, syndromes)
+                                    decode_phase, omega, omega_inplace_forward,
+                                    omega_inplace_reverse, random_error, syndromes)
 
 SHOTS = int(os.environ.get("VQCC_DQI_MODEL_SHOTS", "300"))
 FULL = Params()
@@ -119,6 +120,25 @@ class FullInstance(unittest.TestCase):
             out.append((Lam[:], Bsh, disc(Lam, r + 1) if r + 1 < n else 0))
         return out
 
+    def test_last_swap_flag_zero(self):
+        """f_{n-1} == 0 for every <= t error pattern (any weight, targeted and random, several
+        (m, n, degree)), so the circuit drops its qubit, swap and L update.  bm_forward also
+        asserts it."""
+        rng = np.random.default_rng(11)
+        for p in (FULL, Params(m=15, n=6, degree=4), Params(m=31, n=8, degree=5)):
+            f = Field(p)
+            for w in range(p.t + 1):
+                for _ in range(max(2, SHOTS // 36)):
+                    S = syndromes(f, random_error(f, rng, w))
+                    flags = bm_forward(f, S)[5]
+                    self.assertEqual(flags[-1], 0, f"{p} w={w}")
+        # targeted: consecutive positions, and positions at the field's wrap-around
+        f = Field(FULL)
+        for w in (FULL.t - 1, FULL.t):
+            for start in (0, FULL.m - w):
+                e = {start + k: 1 + k for k in range(w)}
+                self.assertEqual(bm_forward(f, syndromes(f, e))[5][-1], 0)
+
     def test_bound_windows(self):
         """deg Lam <= L, L monotone <= nu; the cyclic Bt never wraps when it is used.
 
@@ -149,6 +169,22 @@ class FullInstance(unittest.TestCase):
             self.assertEqual(seen, sorted(seen))
             if w:
                 self.assertGreater(used[0], 0)
+
+    def test_inplace_omega(self):
+        """Omega stored in the S registers: equals the fresh Omega, Lam_0 != 0 (and not always 1),
+        and the reverse restores the syndromes exactly."""
+        f = Field(FULL)
+        rng = np.random.default_rng(8)
+        not_one = 0
+        for w in list(range(36)) * max(1, SHOTS // 36):
+            S = syndromes(f, random_error(f, rng, w))
+            Lam = bm_forward(f, S)[0]
+            self.assertNotEqual(Lam[0], 0)
+            not_one += Lam[0] != 1
+            R = omega_inplace_forward(f, Lam, S)
+            self.assertEqual(R[:FULL.t], omega(f, Lam, S))
+            self.assertEqual(omega_inplace_reverse(f, Lam, R)[:FULL.t], S[:FULL.t])
+        self.assertGreater(not_one, 0)
 
     def test_every_weight_random(self):
         f = Field(FULL)

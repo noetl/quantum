@@ -1,6 +1,6 @@
 # VQCC state: the single source of truth
 
-**As of 2026-12-02 (UTC).** This file is the canonical snapshot. The wiki
+**As of 2026-12-03 (UTC).** This file is the canonical snapshot. The wiki
 [Status](https://github.com/noetl/quantum/wiki/Status) page, issues
 [#19](https://github.com/noetl/quantum/issues/19),
 [#9](https://github.com/noetl/quantum/issues/9) and
@@ -75,16 +75,18 @@ used, never `--seed`.
 - **Ranking only. Not original work, not prize-eligible.** Credits:
   `portfolio/CREDITS.md`.
 
-## Original dqi generator (branch `feat/dqi-original-decoder`, not merged)
+## Original dqi generator (merged to main in PR #39; in-place Omega improvement on branch `feat/dqi-euclid-decoder`, this PR)
 
 `tasks/dqi/generate.py` builds our own Berlekamp-Massey + Forney/Chien decoder (see
 `tasks/dqi/README.md`; classical model `vqcc/dqi_decoder_model.py`) and writes it only if the
-official verifier passes at every salt. Official local runs on the AMD box (not Kaggle; nothing
-submitted): Q 3,150, T 873,098, 0 failures in 102,400 shots at `""`, `noetl-s1`, `noetl-s2`,
-score 10,320,264,540,539, **2.37x** the reference (24,439,466,758,900). Circuit sha256
-`875b0624f4a7ae48074f6918f45f44d676153204b41d41aa141d7ba7d6f306bc`.
+official verifier passes at every salt. Main (PR #39) measures Q 3,150, T 873,098, score 1.0320e13, **2.368x** (local). The in-place Omega
+improvement (branch `feat/dqi-euclid-decoder`, this PR) measures, local official runs on the AMD box
+(not Kaggle; nothing submitted; `official_full: true`, 3 salts `""`, `noetl-s1`, `noetl-s2`,
+102,400 shots each, 0 value / 0 phase errors): Q 2,730, T 916,412, eps+ 8.66e-4, R 1.19126,
+score 8,136,222,006,454.628, **3.0038x** the reference (24,439,466,758,900.453). Circuit sha256
+`c8d75a8da7e5e7d3f13ef44a3ae94c35dace4b3aeceda3a5fcc88d2eb5227ce0` (Omega in place in S, last swap flag f_69 dropped).
 
-## Original dfthcsos generator (branch `feat/dfthcsos-original-generator`, not merged, based on `feat/dqi-original-decoder`)
+## Original dfthcsos generator (merged to main in PR #40)
 
 `tasks/dfthcsos/generate.py` builds our own `ANGLE_k` loaders (`vqcc/dfthcsos_qrom.py`: unary
 iteration with a tunable ancilla budget) on the organisers' baseline words and writes the family
@@ -97,7 +99,7 @@ error-aware quantizer (`vqcc/dfthcsos_words.py`, `--words codex --profile balanc
 --batch-size auto --ancillas auto`): J 10, 11 ancillas, K 8, T 76,741, Q 734, error_2 19.37 mHa
 (limit 20), lambda_eff 49.6689, score 2,797,746,585.77, **1.1994x**, 3 salts PASS.
 
-## Original invsqrt generator (branch `feat/invsqrt-original-generator`, not merged)
+## Original invsqrt generator (merged to main in PR #38)
 
 `tasks/invsqrt/generate.py` builds our own piecewise-minimax design (see
 `tasks/invsqrt/README.md`) and writes it only if the official verifier passes at every
