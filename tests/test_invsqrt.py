@@ -397,7 +397,7 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(t[9], "BIT_INVERT b4 if b1")  # in-place toggle: id kept
         # unbalanced scopes and malformed operands fail closed
         for bad in ("POP_CONDITION\n", "PUSH_CONDITION if b1\n", "HMR q1 b2 b3\n",
-                    "HMR q1 b2 if\n", "BIT_STORE0 q3\n", "MYSTERY b3\n"):
+                    "HMR q1 b2 if\n", "BIT_STORE0 q3\n", "MYSTERY b3\n", "HMR b1 b2\n"):
             with self.assertRaises(ValueError, msg=bad):
                 canon(bad)
 

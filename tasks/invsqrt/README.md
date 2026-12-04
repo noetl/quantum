@@ -89,12 +89,12 @@ unitary circuit does to each `|x>`.
    of the top bits (an AND ladder with measurement-based clean-up) into a flag qubit, then
    a controlled shift written as a chain of `22 - sh` CSWAPs (the vacated top is zero).
    The four flags are the binary digits of `s` and stay until the end.
-2. **Select**: the top `k = 9` bits of `X` pick one of 288 occupied intervals (`A` in
+2. **Select**: the top `k = 9` bits of `X` pick one of 384 occupied intervals (`A` in
    `[128, 512)`); the remaining `w = 13` bits are `V`, the position inside the interval.
 3. **Coefficients**: per interval a degree-2 relative-minimax polynomial in the balanced
    variable `u = 2V/2^w - tmax` (`vqcc/invsqrt_fit.py`, Remez on `[-tmax, tmax]`),
    `b_0..b_2` rounded to fixed point, `b_0` trimmed per interval against the exact model.
-   All come out of **one** QROM pass over the 288 occurring addresses (own
+   All come out of **one** QROM pass over the 384 occurring addresses (own
    `unary_iteration`, 383 Toffolis; the library's measurement-based `del_lookup` removes it
    for about 41).
 4. **Horner by balanced +-1 add-rows**: `r_j = b_j + sum_i s_i * round(r_{j+1} / 2^sh_ij)`
@@ -150,14 +150,14 @@ gets a fresh id, reads use the current one):
 conditional `HMR` / `BIT_STORE` is a fresh definition that keeps its old value on the other
 branch (`; keep <old> cond <ids>`), and anything it does not understand raises instead of
 guessing. The previous design's fingerprint `993c925a...880` is unchanged by the rewrite of
-that function (tested).
+that function by reasoning (the old circuit has no conditional HMR/BIT_STORE; not re-tested, the old circuit is no longer built).
 
 Breakdown of the 1578 Toffolis (static; the verifier counts the mean executed per shot):
 
 | stage | forward | undo |
 | --- | --- | --- |
 | normalise (flags + shifts) | 84 | 84 |
-| QROM (288 addresses) | 383 | 41 (`del_lookup`) |
+| QROM (384 addresses) | 383 | 41 (`del_lookup`) |
 | Horner rows (both levels, with window folds) | 375 | 375 |
 | denormalise | 118 | 118 |
 | total | 960 | 618 |
@@ -220,7 +220,7 @@ Booth was a stepping stone; the shipped design has only the balanced rows (the B
 plain rows were deleted from the code, they are in the git history). Idea by idea against
 the brief:
 
-- (a) recompute `r_2`: costs a second 288-address lookup (+383 Toffoli) to save 7 qubits:
+- (a) recompute `r_2`: costs a second 384-address lookup (+383 Toffoli) to save 7 qubits:
   loses. Not built.
 - (b) coefficients before carry/row workspace: subsumed: with no `tmp`/aux register the row
   phase peaks at x + flags + registers + the adder's carries; coefficient loading
@@ -241,7 +241,7 @@ the brief:
 ### Atomic publish (all three generators)
 
 `generate.py` of invsqrt, dqi and dfthcsos publish through `vqcc.generate_common.publish_pair`
-(`publish_dir_pair` for the dqi directory). Both files are written to fsync'd `.part` files
+(`publish_dir_pair` for the dfthcsos directory). Both files are written to fsync'd `.part` files
 (the report first, then the circuit), then the circuit is `os.replace`d, then the report,
 with the directory fsync'd after each rename. Guarantee: no partial or truncated file is ever
 visible under a final name, and a failure before the first rename leaves the previous pair

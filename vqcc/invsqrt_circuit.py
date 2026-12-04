@@ -7,10 +7,12 @@ Design (all of it this repository's own; see tasks/invsqrt/README.md):
 2. ``A`` = the top ``k`` bits of ``X`` selects one of 3*2**(k-2) intervals of M = X/2**20.
    ``V`` = the complement of the remaining ``w = 22-k`` bits is the position inside the
    interval, counted down from its upper end.  Only Clifford ``X`` gates are needed.
-3. One ``init_lookup`` loads the quantised minimax coefficients ``b_0..b_d`` of a degree-d
-   polynomial in ``t = V / 2**w``.  The fit is non-negative, so everything is unsigned.
-4. Horner evaluation by add-rows: ``r_j = b_j + sum_i V_i * (r_{j+1} >> sh_ij)`` with
-   truncated fixed point and per-level fractional widths; ``y = r_0 ~ 1/sqrt(M)``.
+3. One unary-iteration QROM loads the quantised coefficients ``b_0..b_d`` of a degree-d
+   polynomial in ``t = V / 2**w`` (stored values are non-negative; the circuit asserts
+   ``R[j] >= 0`` for the table it is built from).
+4. Horner evaluation by balanced-digit add-rows: ``r_j = b_j + sum_i s_i * round(r_{j+1} / 2**sh_ij)``
+   with ``s_i = +-1`` from the bits of ``V`` (add or subtract, round half up) and per-level
+   fractional widths; the row sum is added into a two's-complement window; ``y = r_0 ~ 1/sqrt(M)``.
 5. ``Theta = y << s`` (log shifter, controlled by the stored flags) is the phase in
    units of ``2**-F`` turns; one ``z_pow`` per bit of Theta.
 6. Everything is undone in reverse (``del_lookup`` / ``del_and`` for the cheap parts).
@@ -148,7 +150,7 @@ class Design:
     params: InvSqrtParams
     tables: list            # d+1 int64 arrays of length 2**k
     widths: list            # register width of r_0..r_d
-    win: list               # bits of the row sum of level j (window = win + 1 carry bit)
+    win: list               # bits of max|row sum| of level j (window = win + 2 two's-complement bits)
     worst_ratio: float
     min_margin_turns: float
     stats: dict
@@ -305,6 +307,11 @@ def make_design(params: InvSqrtParams, refit: bool = False) -> Design:
     stats = {"worst_x": int(x[np.argmax(ratio)]), "mean_ratio": float(ratio.mean())}
     win = [int(collect[j]).bit_length() for j in range(d)]
     stats["min_total"] = [collect.get(("min", j), 0) for j in range(d)]
+    # the circuit treats every level register as unsigned and the window as win+2 bits
+    for j in range(d + 1):
+        assert int(R[j].min()) >= 0, f"level {j} register goes negative"
+    for j in range(d):
+        assert stats["min_total"][j] > -(1 << win[j]), f"level {j} sum leaves the window"
     return Design(params, tables, widths, win, float(ratio.max()),
                   float(np.min(tol - np.abs(err))), stats)
 
@@ -443,9 +450,9 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
     low = x[:w]
     b.x(low)  # V = complement of the low bits
 
-    # Level registers.  A level whose rows sum to < 2**win is added into a window of
-    # win + 1 qubits (the top one starts at 0 and catches the carry); the bits above the
-    # window form H and receive that carry once, with a controlled increment.
+    # Level registers.  A level whose signed row sum has |total| < 2**win is added into a
+    # two's-complement window of win + 2 qubits (low win bits, bit win and the sign bit);
+    # the bits above the window form H and receive the borrow / carry once (see settle).
     lr, tg, carry = [], [], []
     for j in range(d + 1):
         n = widths[j]
@@ -600,6 +607,7 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
 
 
 _BIT_NAME = re.compile(r"b(\d+)\Z")
+_QUBIT_NAME = re.compile(r"q(\d+)\Z")
 _TOKEN = re.compile(r"\S+")
 
 #: Classical-bit writers and the operand signature (after the opcode, before ``if``):
@@ -699,6 +707,8 @@ def canonical_kmx_text(kmx: str) -> str:
                 conds.append(repl[cond_idx + 1])
             for i, kind in zip(operands, sig):
                 if kind == "q":
+                    if not _QUBIT_NAME.match(words[i]):
+                        raise bad(line, "qubit operand expected")
                     continue
                 if not _BIT_NAME.match(words[i]):
                     raise bad(line, "classical bit operand expected")
