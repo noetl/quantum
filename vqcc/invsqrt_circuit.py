@@ -404,6 +404,49 @@ def _denorm_chain_lengths(w0: int) -> list[tuple[int, int, int]]:
     return out
 
 
+def _gidney_add(b, a, t, cin, inverse: bool) -> None:
+    """``t += a + cin`` (``t -= a + cin`` if ``inverse``) modulo ``2**len(t)``: Gidney's ripple
+    adder (one AND per bit, carries cleared by measurement-based uncomputation) written out so
+    that (i) the carry-in is an existing qubit and (ii) ``a`` may list the SAME qubit several
+    times (a sign-extension bit): every use toggles it by the carry and restores it at once.
+    ``a[p]`` and ``t[p]`` are the addend and target bits of weight 2**p.  The only measurements
+    are the X-basis measurements of the carry qubits inside ``del_and`` (known AND of two
+    qubits, followed by the CZ phase fix-up)."""
+
+    n = len(t)
+    if inverse:  # t - (a + cin) = ~(~t + a + cin)
+        for q in t:
+            b.x(q)
+    ws = b.alloc_qubits(n - 1) if n > 1 else []
+    c = [cin] + list(ws)
+    same = [a[p] == c[p] for p in range(n - 1)]  # addend bit is the carry qubit itself
+    for p in range(n - 1):
+        if same[p]:  # a_p ^ c_p = 0, so c_{p+1} = c_p
+            b.cx(c[p], c[p + 1])
+            continue
+        b.cx(c[p], a[p])
+        b.cx(c[p], t[p])
+        b.init_and(a[p], t[p], c[p + 1])
+        b.cx(c[p], c[p + 1])
+        b.cx(c[p], a[p])
+    top = n - 1
+    if a[top] != c[top]:
+        b.cx(a[top], t[top])
+        b.cx(c[top], t[top])
+    for p in reversed(range(n - 1)):
+        b.cx(c[p], c[p + 1])
+        if not same[p]:
+            b.cx(c[p], a[p])
+            b.del_and(a[p], t[p], c[p + 1])
+            b.cx(c[p], a[p])
+            b.cx(a[p], t[p])
+    if n > 1:
+        b.free(ws)
+    if inverse:
+        for q in t:
+            b.x(q)
+
+
 def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None = None,
                           refit: bool = False):
     """Return the kickmix circuit for ``params`` (defaults: the tuned parameters).
@@ -494,8 +537,7 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
             for i in range(params.drop[j], w):
                 sh = w + f[j + 1] - f[j] - i
                 plan.append((j, i))
-                have = sum(1 for p_ in range(len(tg[j])) if 0 <= p_ + sh < len(lr[j + 1]))
-                tmp_len = max(tmp_len, len(tg[j]) - have)
+                pass  # no addend register
     elif params.booth:
         for j in range(d - 1, -1, -1):
             for m in range(booth_digits(params, j)):
@@ -513,11 +555,7 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
                 plan.append((j, i, lo, off, length))
                 tmp_len = max(tmp_len, len(tg[j]) - off)
     tmp = b.alloc_qubits(tmp_len) if tmp_len else None
-    if params.balanced:
-        aux = b.alloc_qubits(1)  # constant |1> in front of the target: carry-in of a negated row
-        dummy = aux[0]
-        b.x(dummy)
-    elif params.booth:
+    if params.booth:
         aux = b.alloc_qubits(2)  # aux[0]: constant |1> (carry-in of a negated digit); aux[1]: sel2
         dummy, sel2_q = aux[0], aux[1]
         b.x(dummy)
@@ -526,9 +564,11 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
         """Row i of level j with the balanced digit s_i = +1 if V_i else -1:
         target += s_i * (R >> sh_i).  For s_i = -1 the addend is the ones' complement of the
         shifted source over the whole window (sign extension), taken IN PLACE on the source
-        register by CX gates from neg = ~V_i, with the +1 of the two's complement entering
-        through the dummy |1> in front of the target.  No AND and no measurement: Clifford
-        gates around one adder."""
+        register by CX gates from neg = ~V_i, and the +1 of the two's complement is the
+        carry-in of the adder, which is the qubit neg itself.  The sign-extension positions
+        use the single qubit neg as addend bit (see ``_gidney_add``), so there is no addend
+        register at all: no AND and no measurement here, only Clifford gates around one
+        adder."""
         j, i = item
         sh = w + f[j + 1] - f[j] - i
         src = lr[j + 1]
@@ -536,27 +576,18 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
         nt = len(tg[j])
         nq = x[i]
         b.x(nq)  # nq = neg
-        addend = [nq]
-        srcs, copies = [], []
+        addend, srcs = [], []
         for p_ in range(nt):
             q_ = p_ + sh
             if 0 <= q_ < wr:
                 addend.append(src[q_])
                 srcs.append(src[q_])
             else:
-                c_ = tmp[len(copies)]
-                addend.append(c_)
-                copies.append(c_)
-        for q_ in srcs + copies:
+                addend.append(nq)
+        for q_ in srcs:
             b.cx(nq, q_)
-        target_q = [dummy] + list(tg[j])
-        if inverse:
-            b.cx(nq, dummy)
-            b.isub(km.array(addend), target=km.array(target_q))
-        else:
-            b.iadd(km.array(addend), target=km.array(target_q))
-            b.cx(nq, dummy)
-        for q_ in srcs + copies:
+        _gidney_add(b, addend, list(tg[j]), nq, inverse)
+        for q_ in srcs:
             b.cx(nq, q_)
         b.x(nq)
 
@@ -706,7 +737,7 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
         last = item[0]
     if last is not None:
         settle(last, False)
-    if params.booth or params.balanced:
+    if params.booth:
         b.x(dummy)
         b.free(aux)
     if tmp is not None:
@@ -736,11 +767,7 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
     b.free(extra)
 
     tmp = b.alloc_qubits(tmp_len) if tmp_len else None
-    if params.balanced:
-        aux = b.alloc_qubits(1)
-        dummy = aux[0]
-        b.x(dummy)
-    elif params.booth:
+    if params.booth:
         aux = b.alloc_qubits(2)
         dummy, sel2_q = aux[0], aux[1]
         b.x(dummy)
@@ -750,7 +777,7 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
             settle(item[0], True)  # undo this level's carry increment before its rows
         row(item, True)
         last = item[0]
-    if params.booth or params.balanced:
+    if params.booth:
         b.x(dummy)
         b.free(aux)
     if tmp is not None:
