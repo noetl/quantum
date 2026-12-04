@@ -97,7 +97,7 @@ def main(argv=None) -> int:
     if args.start is None and args.booth:  # the best single-move optima found so far
         best = dataclasses.replace(best, f=(28, 28, 24), drop=(0, 4))
     if args.start is None and args.balanced:
-        best = dataclasses.replace(best, f=(29, 29, 26), drop=(0, 4))
+        best = dataclasses.replace(best, f=(28, 27, 24), drop=(0, 5))
     best_score, design, cost, note = evaluate(best)
     print(f"start  {best}\n       score={best_score:.0f} {note}", flush=True)
     for rnd in range(args.rounds):

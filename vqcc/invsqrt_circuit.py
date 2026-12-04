@@ -107,6 +107,12 @@ def unit(R: np.ndarray, sh: int) -> np.ndarray:
     return (R >> min(sh, 62)) if sh >= 0 else (R << -sh)
 
 
+def unit_round(R: np.ndarray, sh: int) -> np.ndarray:
+    """``R / 2**sh`` rounded half up (``R << -sh`` for a negative shift): the balanced add-row."""
+
+    return ((R + (1 << (sh - 1))) >> sh) if sh >= 1 else (R << -sh)
+
+
 def booth_digits(params: InvSqrtParams, j: int) -> int:
     """Radix-4 Booth digits of level ``j``: bits drop..w-1 plus a virtual zero above them."""
 
@@ -142,7 +148,7 @@ def evaluate_levels(params: InvSqrtParams, tables: list[np.ndarray], x: np.ndarr
             for i in range(params.drop[j], w):
                 sh = w + f[j + 1] - f[j] - i
                 sgn = 2 * ((V >> i) & 1) - 1
-                total += sgn * unit(R[j + 1], sh)
+                total += sgn * unit_round(R[j + 1], sh)
         elif params.booth:
             lo = params.drop[j]
             for m in range(booth_digits(params, j)):
@@ -576,7 +582,14 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
         nt = len(tg[j])
         nq = x[i]
         b.x(nq)  # nq = neg
+        # Rounding to nearest: R / 2**sh = (R >> sh) + R[sh-1] (half up).  s_i * round(.) for
+        # s_i = -1 is ~(R >> sh) + (1 - R[sh-1]): the carry-in is R[sh-1] ^ neg, i.e. the
+        # source bit below the cut complemented in place with the others.
+        cin = nq
         addend, srcs = [], []
+        if 1 <= sh <= wr:
+            cin = src[sh - 1]
+            srcs.append(cin)
         for p_ in range(nt):
             q_ = p_ + sh
             if 0 <= q_ < wr:
@@ -586,7 +599,7 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
                 addend.append(nq)
         for q_ in srcs:
             b.cx(nq, q_)
-        _gidney_add(b, addend, list(tg[j]), nq, inverse)
+        _gidney_add(b, addend, list(tg[j]), cin, inverse)
         for q_ in srcs:
             b.cx(nq, q_)
         b.x(nq)
