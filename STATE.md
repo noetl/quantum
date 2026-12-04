@@ -121,7 +121,20 @@ artifact to use is the one `generate.py` writes on the AMD box (Linux `7711afb1`
 float64 fit rounding, fixed by freezing the table, and then only in classical bit numbering). Every run: Q 127,
 Toffoli 2114, `t_base` 1, 34 rotations, `rotation_eps` 3.2301199649000896e-13,
 `toffoli_equivalent` 2356.8089528367477, score **299314.737010267**, worst error /
-tolerance 0.9013, **6.938x** better than the reference 2076774.233715282. It is original
+tolerance 0.9013, **6.938x** better than the reference 2076774.233715282. That was the
+design of PR #38.
+
+**invsqrt2 (branch `feat/invsqrt-cost-round2`, local, not pushed).** New row scheme
+(balanced +-1 digits, rounding to nearest, own Gidney adder, no `tmp` register), frozen
+table, `f = (28, 27, 24)`. Official local run via `generate.py` on the AMD box
+(`official_full: true`), PASS on `""`, `noetl-s1`, `noetl-s2` (200,540,928 shots each):
+Q 103, Toffoli 1578, 34 rotations, `rotation_eps` 3.342660075237009e-13,
+`toffoli_equivalent` 1820.5737664548376, score **187519.09794484827**, worst error /
+tolerance 0.9027, **11.075x** better than the reference. Circuit sha256 (Linux)
+`706e487d...ed73fde`, canonical fingerprint `118df873...319eb72`. The variants table is in
+`tasks/invsqrt/README.md`. The generators now publish atomically (`publish_pair`), and the
+canonical fingerprint parser handles conditional bit writers. Local only: nothing was
+submitted or pushed. It is original
 work (Track A).
 
 ## Submission status

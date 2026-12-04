@@ -13,8 +13,9 @@
 > per-interval minimax coefficients, a truncated fixed-point Horner evaluation by
 > add-rows, then one `z_pow` per bit of the denormalised value. `python
 > tasks/invsqrt/generate.py` builds it and writes it only if the official verifier
-> passes at every salt. On a local reduced run (1 shot per x, full range, three salts)
-> it scored 299,314.7, 6.94x better than the reference. Details, the cost table and the
+> passes at every salt. On a full official local run (three salts, 200,540,928 shots each)
+> it scored 187,519.1 (Q 103, Toffoli 1578), 11.08x better than the reference
+> (the PR #38 design scored 299,314.7, 6.94x). Details, the cost table and the
 > list of untried ideas: [tasks/invsqrt/README.md](../../tasks/invsqrt/README.md).
 
 At the time of version 9, main was `da8490eed953875d6e7bb3a2f306554f41620905`, the merge of
