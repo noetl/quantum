@@ -100,13 +100,24 @@ class SmallInstances(unittest.TestCase):
         dp = DqiParams(m=4095, n=4, degree=12)
         self.assertEqual((dp.mul_impl, dp.chien_impl, dp.omega_inverse_impl),
                          ("mul42", "masked", "readable"))
-        new, _ = self.check(4095, 4, 12, 40, inverse="codex", seed=6)
+        new, _ = self.check(4095, 4, 12, 40, inverse="codex", seed=6, **ROUND3A)
         self.check(4095, 6, 12, 30, inverse="codex", seed=7)
         old = build_dqi_circuit(DqiParams(m=4095, n=4, degree=12, inverse="codex", **ROUND2))
         t_new = new.operation_statistics().num_toffoli_like
         t_old = old.operation_statistics().num_toffoli_like
         self.assertEqual((t_old - 4095 * 98 - (t_new - 4095 * 89)) % 21, 0)  # 63 -> 42 per product
         self.assertGreater(t_old - 4095 * 98, t_new - 4095 * 89)
+
+    def test_degree12_rank15_inverse_small_n(self):
+        """B2: the 66-AND inverse (rank-15 GF(64) products) in every inverse site (BM 2n, Omega 2,
+        Chien 4095) saves exactly 9 Toffoli per inverse and simulates correctly."""
+        self.assertEqual(DqiParams().inverse_gf64_impl, "rank15")
+        c66, _ = self.check(4095, 4, 12, 40, inverse="codex", seed=10)
+        c75, _ = self.check(4095, 4, 12, 10, inverse="codex", seed=10, inverse_gf64="karatsuba")
+        t66 = c66.operation_statistics().num_toffoli_like
+        t75 = c75.operation_statistics().num_toffoli_like
+        n = 4
+        self.assertEqual(t75 - t66, 9 * (2 * n + 2 + 4095))
 
     def test_option_validation(self):
         with self.assertRaises(ValueError):
@@ -115,6 +126,10 @@ class SmallInstances(unittest.TestCase):
             build_dqi_circuit(DqiParams(m=15, n=4, degree=4, omega_inverse="readable"))
         with self.assertRaises(ValueError):
             build_dqi_circuit(DqiParams(m=15, n=4, degree=4, multiplier="bogus"))
+        with self.assertRaises(ValueError):
+            build_dqi_circuit(DqiParams(m=15, n=4, degree=4, bm_bound="bogus"))
+        with self.assertRaises(ValueError):
+            DqiParams(inverse_gf64="bogus").inverse_gf64_impl
 
     def test_rejects_m_not_field_order(self):
         for m in (14, 16, 30, 4095):
@@ -183,15 +198,18 @@ class OpStreamProvenance(unittest.TestCase):
     def test_scan_own_multiplier(self):
         self._scan(6, 15, 4, "mul42")
 
+    def test_scan_degree12_round3a(self):
+        self._scan(4, 4095, 12, "auto", inverse="codex", inverse_gf64="karatsuba")
+
     def test_scan_degree12_round3(self):
         """n = 4, m = 4095, degree 12: mul42, masked Chien inverse, readable Omega inverse."""
         self._scan(4, 4095, 12, "auto", inverse="codex")
 
-    def _scan(self, n, m, degree, multiplier, inverse="kickmix"):
+    def _scan(self, n, m, degree, multiplier, inverse="kickmix", **kw):
         from vqcc.kickmix_file import _parse_kmb, iter_kmb_ops, open_kmb
 
         circuit = build_dqi_circuit(DqiParams(m=m, n=n, degree=degree, inverse=inverse,
-                                              multiplier=multiplier))
+                                              multiplier=multiplier, **kw))
         regs = circuit.register_data
         syn = {q.id for i in range(n) for q in regs[f"S{i}"]}
         written = {b.id for j in range(m) for b in regs[f"E{j}"]}
@@ -249,13 +267,17 @@ class FullInstanceSchema(unittest.TestCase):
         for name, reg in regs.items():
             self.assertEqual(len(reg), 12)
             self.assertTrue(all(isinstance(x, km.q if name[0] == "S" else km.b) for x in reg))
-        # d-sums 1890 + updates 1295 (B1: i <= ceil(r/2)) + c 70 products x 42, 70 inverses x 75,
-        # 69 flags
-        self.assertEqual(circuit.operation_statistics().num_toffoli_like, 167071)
+        # d-sums 1890 + updates 1295 (B1: i <= ceil(r/2)) + c 70 products x 42, 70 inverses x 66
+        # (B2), 69 flags
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like, 166441)
         self.assertEqual(circuit.operation_statistics().num_toffoli_like,
-                         193531 - 630 * 42)
-        self.assertEqual(circuit.num_qubits, 2631 + 75 + 12 + 1)  # inverse, c, AND ancilla
+                         193531 - 630 * 42 - 70 * 9)
+        self.assertEqual(circuit.num_qubits, 2631 + 66 + 12 + 1)  # inverse, c, AND ancilla
         self.assertNotIn("Z_POW", str(circuit.operation_statistics()))
+
+    def test_b1_only_forward_cost_reproduced(self):
+        circuit = build_dqi_circuit(DqiParams(inverse_gf64="karatsuba"), stop_after="bm_forward")
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like, 167071)
 
     def test_round3a_forward_cost_reproduced(self):
         circuit = build_dqi_circuit(DqiParams(**ROUND3A), stop_after="bm_forward")
@@ -270,20 +292,21 @@ class FullInstanceSchema(unittest.TestCase):
     def test_inplace_omega_cost(self):
         """Stage B: 595 products + 35 rescales (2 products) x 42 + one readable in-place inverse."""
         circuit = build_dqi_circuit(DqiParams(), stop_after="omega")
-        self.assertEqual(circuit.operation_statistics().num_toffoli_like - 167071,
-                         (595 + 70) * 42 + 75)
-        # alloc 2631 + in-place inverse 75 + tmp 12 + AND ancilla 1 (round 2: 2730)
-        self.assertEqual(circuit.num_qubits, 2631 + 75 + 12 + 1)
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like - 166441,
+                         (595 + 70) * 42 + 66)
+        # alloc 2631 + in-place inverse 66 + tmp 12 + AND ancilla 1 (round 2: 2730)
+        self.assertEqual(circuit.num_qubits, 2631 + 66 + 12 + 1)
 
     def test_masked_chien_and_total_cost(self):
-        """Stage C: 4095 x (zero test 11 + masked in-place inverse 78); Q peak 2,631 + 11 + 78."""
+        """Stage C: 4095 x (zero test 11 + masked in-place inverse 69); Q peak 2,631 + 11 + 69."""
         chien = build_dqi_circuit(DqiParams(), stop_after="chien")
-        omega = 167071 + (595 + 70) * 42 + 75
-        self.assertEqual(chien.operation_statistics().num_toffoli_like - omega, 4095 * 89)
-        self.assertEqual(chien.num_qubits, 2631 + 11 + 78)
+        omega = 166441 + (595 + 70) * 42 + 66
+        self.assertEqual(chien.operation_statistics().num_toffoli_like - omega, 4095 * 80)
+        self.assertEqual(chien.num_qubits, 2631 + 11 + 69)
         full = build_dqi_circuit(DqiParams())
-        self.assertEqual(full.operation_statistics().num_toffoli_like, 728147 - 1260 * 42)
-        self.assertEqual(full.num_qubits, 2720)
+        self.assertEqual(full.operation_statistics().num_toffoli_like,
+                         728147 - 1260 * 42 - 4237 * 9)
+        self.assertEqual(full.num_qubits, 2711)
 
 
 if __name__ == "__main__":

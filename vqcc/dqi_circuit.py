@@ -50,6 +50,9 @@ class DqiParams:
     # "auto" (= "half") | "half": BM update over i = 0..ceil(r/2) (promise-specific bound, proved
     # in vqcc.dqi_decoder_model.update_top and asserted there per step) | "full": 0..min(r+1, t)
     bm_bound: str = "auto"
+    # GF(64) product inside the codex inverse: "auto" (= "rank15") | "rank15": 15 ANDs, 66-AND
+    # inverse | "karatsuba": 18 ANDs, 75-AND inverse (round 2 / round 3a)
+    inverse_gf64: str = "auto"
 
     @property
     def t(self) -> int:
@@ -96,6 +99,14 @@ class DqiParams:
         return self.bm_bound
 
     @property
+    def inverse_gf64_impl(self) -> str:
+        if self.inverse_gf64 == "auto":
+            return "rank15"
+        if self.inverse_gf64 not in ("rank15", "karatsuba"):
+            raise ValueError(f"unknown inverse_gf64 {self.inverse_gf64!r}")
+        return self.inverse_gf64
+
+    @property
     def omega_inverse_impl(self) -> str:
         if self.omega_inverse == "auto":
             return "readable" if self.inverse_impl == "codex" else "copy"
@@ -106,20 +117,22 @@ class DqiParams:
         return self.omega_inverse
 
 
-ROUND2 = dict(multiplier="kickmix", chien="mu", omega_inverse="copy", bm_bound="full")
+ROUND2 = dict(multiplier="kickmix", chien="mu", omega_inverse="copy", bm_bound="full",
+              inverse_gf64="karatsuba")
 """``DqiParams(**ROUND2)`` reproduces the round-2 circuit (Q 2,730, T 916,412) exactly."""
 
-ROUND3A = dict(bm_bound="full")
+ROUND3A = dict(bm_bound="full", inverse_gf64="karatsuba")
 """``DqiParams(**ROUND3A)`` reproduces round 3a (commit 6ecd505: Q 2,720, T 728,147) exactly."""
 
 
 class _Inverse:
     """Small interface over the two inverse implementations (``init`` / ``delete``)."""
 
-    def __init__(self, builder, field, impl: str):
+    def __init__(self, builder, field, impl: str, gf64: str = "rank15"):
         self.b = builder
         self.field = field
         self.impl = impl
+        self.gf64 = gf64
         if impl == "codex":
             from vqcc.gf4096_inverse import del_gf_inverse, init_gf_inverse
             self._init, self._del = init_gf_inverse, del_gf_inverse
@@ -131,7 +144,8 @@ class _Inverse:
         ``mask`` (codex): ``y = 0`` where the mask qubit is 0."""
 
         if self.impl == "codex":
-            h = self._init(self.b, x, self.field, in_place=in_place, readable=readable, mask=mask)
+            h = self._init(self.b, x, self.field, in_place=in_place, readable=readable, mask=mask,
+                           gf64=self.gf64)
             return h.y, h
         if readable or mask is not None:
             raise ValueError("readable / mask need the codex inverse")
@@ -162,7 +176,7 @@ class _Builder:
         self.field = km.GF2Field(p.degree)
         if self.field.primitive_element != 2:
             raise ValueError("alpha = 2 must be primitive")
-        self.inv = _Inverse(self.b, self.field, p.inverse_impl)
+        self.inv = _Inverse(self.b, self.field, p.inverse_impl, p.inverse_gf64_impl)
         b, d, t = self.b, p.degree, p.t
         self.S = [b.create_quantum_register(d, name=f"S{i}") for i in range(p.n)]
         self.E = [b.create_classical_register(d, name=f"E{j}") for j in range(p.m)]

@@ -1,4 +1,5 @@
-"""A 75-Toffoli inverse for kickmix's polynomial-basis ``GF(2^12)``.
+"""A 66-Toffoli (round 3b; 75 with the old Karatsuba GF(64) product) inverse for kickmix's
+polynomial-basis ``GF(2^12)``.
 
 The arithmetic is performed in the tower
 
@@ -16,8 +17,14 @@ invertible linear combination of the AND targets themselves.  Consequently
 no separate product-output registers are needed.  The final GF(8) inverse is
 the three-AND quadratic map ``x -> x^6``.
 
+The three GF(64) products use, by default (``gf64="rank15"``), a symmetric rank-15 bilinear
+formula (15 ANDs; GF(64) regrouped as GF(4)[r]/(r^3+r+1), five projective GF(4) evaluation
+points x a rank-3 GF(4) product, interpolation and reduction folded into the output masks; see
+``_F64_RANK15``).  ``gf64="karatsuba"`` keeps the previous 18-AND Karatsuba product (75-AND
+inverse, round 2 / round 3a).  Inverse cost: 15 + 6 + 3 + 6 + 6 + 15 + 15 = 66 ANDs.
+
 All nonlinear work is emitted with :meth:`kickmix.CircuitBuilder.init_and`.
-The handle retains its 75 AND targets and (unless ``in_place``) a 12-qubit linear copy of the input;
+The handle retains its 66 (75) AND targets and (unless ``in_place``) a 12-qubit linear copy of the input;
 ``del_gf_inverse`` reverses the Clifford network and clears every AND with
 ``del_and``.  Thus deletion contains only X-basis ``HMR`` measurements and
 their Clifford/classically-controlled phase corrections--never a Z-basis
@@ -34,14 +41,24 @@ from typing import Iterable, Sequence
 import kickmix as km
 
 
-INVERSE_TOFFOLI = 75
-"""Measured Toffoli-like count of ``init_gf_inverse`` plus deletion."""
+INVERSE_TOFFOLI = 66
+"""Measured Toffoli-like count of ``init_gf_inverse`` plus deletion (default ``gf64="rank15"``)."""
 
-PEAK_EXTRA_QUBITS = 87
+PEAK_EXTRA_QUBITS = 78
 """Live qubits added by one inverse, including its 12-qubit result."""
 
-PEAK_EXTRA_QUBITS_IN_PLACE = 75
+PEAK_EXTRA_QUBITS_IN_PLACE = 66
 """Same, for ``in_place=True`` (the input itself is rewritten into tower coordinates)."""
+
+GF64_VARIANTS = {"rank15": 15, "karatsuba": 18}
+"""ANDs (= retained qubits) of one GF(64) product per ``gf64`` variant."""
+
+
+def inverse_cost(gf64: str = "rank15", in_place: bool = True, mask: bool = False) -> tuple[int, int]:
+    """(Toffoli, extra live qubits) of one inverse: 3 GF(64) products + 21 (GF(8) part)."""
+
+    ands = 3 * GF64_VARIANTS[gf64] + 21 + (MASK_EXTRA if mask else 0)
+    return ands, ands + (0 if in_place else 12)
 
 MASK_EXTRA = 3
 """Extra Toffoli and qubits of ``mask=``: the 3-bit GF(8) inverse is ANDed with the mask qubit."""
@@ -68,6 +85,21 @@ _F64_MUL_V_ROWS = (0b001000, 0b010000, 0b100000, 0b001001, 0b010010, 0b100100)
 # Each triple below is a basis, permitting an in-place change of coordinates.
 _F8_PRODUCT_BASIS_1 = (0b001, 0b010, 0b101)  # product indices 0, 1, 4
 _F8_PRODUCT_BASIS_2 = (0b100, 0b011, 0b110)  # product indices 2, 3, 5
+
+# Symmetric rank-15 GF(64) multiplier (Codex design memo, round 3; exhaustively checked in
+# tests/test_gf4096_inverse.py).  Six-bit masks over the wires (p0, p1, p2, q0, q1, q2) of
+# p + q*v: product k is <fx_k, left> AND <fy_k, right>, and it is XORed into the output bits of
+# out_k.  Derivation: p + q*v regrouped as sum_i (p_i + q_i v) r^i, a degree-2 polynomial over
+# GF(4) = {0, 1, v, v+1}; evaluate both operands at 0, 1, v, v+1, inf, multiply each pair with
+# the rank-3 GF(4) product (a0 b0, a1 b1, (a0+a1)(b0+b1)), interpolate the degree-4 product
+# and reduce modulo r^3 + r + 1.  The interpolation and reduction are linear and are folded
+# into the ``out`` masks.
+_F64_RANK15 = (
+    (1, 1, 18), (8, 8, 2), (9, 9, 16), (7, 7, 45), (56, 56, 5),
+    (63, 63, 40), (53, 53, 15), (30, 30, 49), (43, 43, 62),
+    (51, 51, 57), (46, 46, 55), (29, 29, 14), (4, 4, 36),
+    (32, 32, 4), (36, 36, 32),
+)
 
 
 @dataclasses.dataclass
@@ -287,6 +319,43 @@ def _f64_mul(tape: _Tape, left: Sequence[object], right: Sequence[object]) -> li
     return pool[:6]
 
 
+_F64_RANK15_OUTPUT_ROWS = _extend_rows(
+    tuple(
+        sum(1 << k for k, (_, _, out) in enumerate(_F64_RANK15) if (out >> bit) & 1)
+        for bit in range(6)
+    ),
+    15,
+)
+
+
+def _form_to_wire(tape: _Tape, register: Sequence[object], mask: int) -> tuple[int, list]:
+    """Put the parity of ``mask`` on one wire of ``register`` in place; return (wire, undo)."""
+
+    bits = [i for i in range(len(register)) if (mask >> i) & 1]
+    pivot, rest = bits[0], bits[1:]
+    for i in rest:
+        tape.cx(register[i], register[pivot])
+    return pivot, rest
+
+
+def _f64_mul_rank15(tape: _Tape, left: Sequence[object], right: Sequence[object]) -> list[object]:
+    """GF(64) product with 15 retained AND targets (symmetric rank-15 formula)."""
+
+    if len(left) != 6 or len(right) != 6 or set(left) & set(right):
+        raise ValueError("GF(64) multiplication needs disjoint six-qubit operands")
+    products = tape.alloc(15)
+    for k, (fx, fy, _) in enumerate(_F64_RANK15):
+        lw, lrest = _form_to_wire(tape, left, fx)
+        rw, rrest = _form_to_wire(tape, right, fy)
+        tape.init_and(left[lw], right[rw], products[k])
+        for i in reversed(rrest):
+            tape.cx(right[i], right[rw])
+        for i in reversed(lrest):
+            tape.cx(left[i], left[lw])
+    _apply_matrix_in_place(tape, products, _F64_RANK15_OUTPUT_ROWS)
+    return products[:6]
+
+
 def _f8_inverse(tape: _Tape, value: Sequence[object], mask: object = None) -> list[object]:
     """The quadratic map x^6 in GF(8), with 0 mapping to 0 (three ANDs).
 
@@ -340,6 +409,7 @@ def init_gf_inverse(
     *,
     readable: bool = False,
     mask: object = None,
+    gf64: str = "rank15",
 ) -> GFInverseHandle:
     """Allocate and return ``y = x^-1`` (``y = mask ? x^-1 : 0`` with ``mask``).
 
@@ -352,15 +422,17 @@ def init_gf_inverse(
     ``x`` into tower coordinates is undone, so ``x`` holds its original polynomial-basis value
     again and may be READ (used as a control, or transformed temporarily and restored) while the
     handle lives, but must not be changed.  Deletion first re-applies the network (it is
-    recorded on the tape).  Same 75 extra qubits and 75 Toffoli as ``in_place``, plus CNOTs.
+    recorded on the tape).  Same extra qubits and Toffoli as ``in_place``, plus CNOTs.
 
     ``mask`` (a qubit outside ``x``, unchanged until deletion): the three-bit GF(8) inverse at
     the bottom of the tower is ANDed with ``mask`` (3 more Toffoli and qubits).  Every later
     stage is a product with that value, so ``y = x^-1`` where ``mask = 1`` and ``y = 0``
     where ``mask = 0``.
 
-    Zero maps to zero.  The returned handle owns all 87 extra qubits (75 when ``in_place``; plus
-    3 with ``mask``) and must eventually be passed to :func:`del_gf_inverse` with the same builder
+    ``gf64``: "rank15" (default, 66 ANDs) or "karatsuba" (the previous 75-AND inverse).
+
+    Zero maps to zero.  The returned handle owns all 78 extra qubits (66 when ``in_place``; plus
+    3 with ``mask``; 87 / 75 with ``gf64="karatsuba"``) and must eventually be passed to :func:`del_gf_inverse` with the same builder
     and input register.
     """
 
@@ -369,6 +441,9 @@ def init_gf_inverse(
         raise ValueError("readable=True requires in_place=True")
     if mask is not None and mask in set(x):
         raise ValueError("mask must not be a qubit of x")
+    if gf64 not in GF64_VARIANTS:
+        raise ValueError(f"unknown gf64 variant {gf64!r}")
+    f64_mul = _f64_mul_rank15 if gf64 == "rank15" else _f64_mul
     tape = _Tape(builder)
 
     # Polynomial basis -> a + b*w, with a,b in GF(64).
@@ -380,7 +455,7 @@ def init_gf_inverse(
     a, b = tower_x[:6], tower_x[6:]
 
     # n = a^2 + a*b + v*b^2 in GF(64).  The a*b product pool itself stores n.
-    norm = _f64_mul(tape, a, b)
+    norm = f64_mul(tape, a, b)
     _xor_linear_map(tape, a, norm, _F64_SQUARE_ROWS)
     _xor_linear_map(tape, b, norm, _F64_V_SQUARE_ROWS)
 
@@ -403,10 +478,10 @@ def init_gf_inverse(
     # Multiply the top conjugate ((a+b) + b*w) by n^-1.
     for bit in range(6):
         tape.cx(b[bit], a[bit])
-    out_low = _f64_mul(tape, a, inv_norm)
+    out_low = f64_mul(tape, a, inv_norm)
     for bit in reversed(range(6)):
         tape.cx(b[bit], a[bit])
-    out_high = _f64_mul(tape, b, inv_norm)
+    out_high = f64_mul(tape, b, inv_norm)
 
     # Tower basis -> kickmix polynomial basis, in place on twelve AND targets.
     y_qubits = out_low + out_high
@@ -418,9 +493,7 @@ def init_gf_inverse(
         # polynomial basis.  Recorded, so deletion re-applies the forward map first.
         _undo_cx_sequence(tape, tower_x, to_tower)
 
-    expected = PEAK_EXTRA_QUBITS_IN_PLACE if in_place else PEAK_EXTRA_QUBITS
-    if mask is not None:
-        expected += MASK_EXTRA
+    _, expected = inverse_cost(gf64, in_place, mask is not None)
     if len(tape.qubits) != expected:
         raise AssertionError(f"inverse allocation drift: {len(tape.qubits)} != {expected}")
     return GFInverseHandle(

@@ -23,6 +23,7 @@ except ImportError:  # pragma: no cover - kickmix is available on MS-A2
 class GF4096InverseTests(unittest.TestCase):
     IN_PLACE = False
     EXTRA = "PEAK_EXTRA_QUBITS"
+    GF64 = "rank15"
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -36,7 +37,8 @@ class GF4096InverseTests(unittest.TestCase):
         cls.copy = builder.create_quantum_register(12, "inverse_copy")
         baseline = builder.num_allocated_qubits
 
-        cls.handle = gi.init_gf_inverse(builder, cls.x, cls.field, in_place=cls.IN_PLACE)
+        cls.handle = gi.init_gf_inverse(builder, cls.x, cls.field, in_place=cls.IN_PLACE,
+                                        gf64=cls.GF64)
         cls.init_circuit = builder.finish_circuit()
         cls.peak_extra = builder.num_allocated_qubits - baseline
 
@@ -66,10 +68,15 @@ class GF4096InverseTests(unittest.TestCase):
         gi = self.gi
         init_toffoli = self.init_circuit.operation_statistics().num_toffoli_like
         total_toffoli = self.circuit.operation_statistics().num_toffoli_like
-        self.assertEqual(init_toffoli, gi.INVERSE_TOFFOLI)
-        self.assertEqual(total_toffoli, gi.INVERSE_TOFFOLI)
+        tof, extra = gi.inverse_cost(self.GF64, self.IN_PLACE)
+        self.assertEqual(init_toffoli, tof)
+        self.assertEqual(total_toffoli, tof)
         self.assertEqual(total_toffoli - init_toffoli, 0)
-        extra = getattr(gi, self.EXTRA)
+        if self.GF64 == "rank15":
+            self.assertEqual((tof, extra), (gi.INVERSE_TOFFOLI, getattr(gi, self.EXTRA)))
+        else:
+            self.assertEqual(tof, 75)
+            self.assertEqual(extra, 75 if self.IN_PLACE else 87)
         self.assertEqual(self.peak_extra, extra)
         self.assertEqual(self.handle.extra_qubits, extra)
         self.assertEqual(self.allocated_after_del, 24)  # x and inverse_copy only
@@ -78,7 +85,7 @@ class GF4096InverseTests(unittest.TestCase):
         full_lines = str(self.circuit).splitlines()
         self.assertEqual(full_lines[: len(before_lines)], before_lines)
         deletion = "\n".join(full_lines[len(before_lines) :])
-        self.assertEqual(len(re.findall(r"(?m)^HMR ", deletion)), gi.INVERSE_TOFFOLI)
+        self.assertEqual(len(re.findall(r"(?m)^HMR ", deletion)), tof)
         self.assertIsNone(re.search(r"(?m)^M(?: |$)", deletion), deletion)
 
     def test_all_inputs_and_clean_measurement_uncompute(self) -> None:
@@ -120,9 +127,51 @@ class GF4096InverseInPlaceTests(GF4096InverseTests):
 
 
 @unittest.skipIf(km is None, "kickmix is not installed")
+class GF4096InverseKaratsubaTests(GF4096InverseTests):
+    """The previous 75-AND inverse (round 2 / round 3a), out of place."""
+
+    GF64 = "karatsuba"
+
+
+@unittest.skipIf(km is None, "kickmix is not installed")
+class GF4096InverseKaratsubaInPlaceTests(GF4096InverseTests):
+    IN_PLACE = True
+    EXTRA = "PEAK_EXTRA_QUBITS_IN_PLACE"
+    GF64 = "karatsuba"
+
+
+class Rank15Model(unittest.TestCase):
+    """Pure-Python checks of the rank-15 GF(64) formula (no kickmix needed)."""
+
+    def test_formula_all_pairs(self):
+        from vqcc import gf4096_inverse as gi
+
+        self.assertEqual(len(gi._F64_RANK15), 15)
+        for a in range(64):
+            for b in range(64):
+                z = 0
+                for fx, fy, out in gi._F64_RANK15:
+                    if ((fx & a).bit_count() & (fy & b).bit_count()) & 1:
+                        z ^= out
+                self.assertEqual(z, gi._gf64_mul_int(a, b), (a, b))
+
+    def test_costs(self):
+        from vqcc import gf4096_inverse as gi
+
+        self.assertEqual(gi.inverse_cost("rank15", True, False), (66, 66))
+        self.assertEqual(gi.inverse_cost("rank15", False, False), (66, 78))
+        self.assertEqual(gi.inverse_cost("rank15", True, True), (69, 69))
+        self.assertEqual(gi.inverse_cost("karatsuba", True, True), (78, 78))
+        self.assertEqual(gi.inverse_cost("karatsuba", False, False), (75, 87))
+
+
+@unittest.skipIf(km is None, "kickmix is not installed")
 class GF4096InverseReadableAndMaskedTests(unittest.TestCase):
     """``readable=True`` (x back in the polynomial basis while the handle lives) and
-    ``mask=flag`` (y = flag ? 1/x : 0), over all 4096 inputs x flag in {0, 1}."""
+    ``mask=flag`` (y = flag ? 1/x : 0), over all 4096 inputs x flag in {0, 1}, for both GF(64)
+    variants."""
+
+    GF64 = "rank15"
 
     def _run(self, readable: bool, masked: bool):
         from vqcc import gf4096_inverse as gi
@@ -135,17 +184,16 @@ class GF4096InverseReadableAndMaskedTests(unittest.TestCase):
         xcopy = b.create_quantum_register(12, "xcopy")
         base = b.num_allocated_qubits
         h = gi.init_gf_inverse(b, x, field, in_place=True, readable=readable,
-                               mask=flag[0] if masked else None)
+                               mask=flag[0] if masked else None, gf64=self.GF64)
         init_t = b.finish_circuit().operation_statistics().num_toffoli_like
         b.cx(h.y, ycopy)
         b.cx(x, xcopy)  # what x holds while the handle lives
         gi.del_gf_inverse(b, x, h, field)
         circuit = b.finish_circuit()
         self.assertEqual(b.num_allocated_qubits, base)
-        extra = gi.PEAK_EXTRA_QUBITS_IN_PLACE + (gi.MASK_EXTRA if masked else 0)
+        tof, extra = gi.inverse_cost(self.GF64, True, masked)
         self.assertEqual(circuit.num_qubits - base, extra)
         self.assertEqual(h.extra_qubits, extra)
-        tof = gi.INVERSE_TOFFOLI + (gi.MASK_EXTRA if masked else 0)
         self.assertEqual(init_t, tof)
         self.assertEqual(circuit.operation_statistics().num_toffoli_like, tof)
 
@@ -190,6 +238,13 @@ class GF4096InverseReadableAndMaskedTests(unittest.TestCase):
             gi.init_gf_inverse(b, x, field, in_place=False, readable=True)
         with self.assertRaises(ValueError):
             gi.init_gf_inverse(b, x, field, in_place=True, mask=x[3])
+        with self.assertRaises(ValueError):
+            gi.init_gf_inverse(b, x, field, in_place=True, gf64="bogus")
+
+
+@unittest.skipIf(km is None, "kickmix is not installed")
+class GF4096InverseReadableAndMaskedKaratsubaTests(GF4096InverseReadableAndMaskedTests):
+    GF64 = "karatsuba"
 
 
 if __name__ == "__main__":
