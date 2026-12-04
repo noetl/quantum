@@ -218,6 +218,28 @@ def published_pair_problem(out: Path, report_path: Path, key: str = "sha256") ->
     return None
 
 
+def published_dir_pair_problem(out: Path, report_path: Path) -> str | None:
+    """Directory counterpart of :func:`published_pair_problem`: None if the submission
+    directory ``out`` hashes (``submission_sha256``) to the value the report records."""
+
+    from vqcc.dfthcsos_submission import submission_sha256
+
+    if not out.is_dir():
+        return f"{out} is missing"
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return f"{report_path} is missing or unreadable: {exc}"
+    want = report.get("submission_sha256") if isinstance(report, dict) else None
+    try:
+        got = submission_sha256(out)
+    except (OSError, KeyError, ValueError) as exc:
+        return f"{out} is not a readable submission: {exc}"
+    if not want or got != want:
+        return f"{out} submission_sha256 {got} != report {want}"
+    return None
+
+
 def publish_dir_pair(out: Path, staged: Path, report_path: Path, report: dict,
                      _hook: Callable[[str], None] | None = None) -> None:
     """Directory variant (the dfthcsos submission is a directory): copy ``staged`` to
@@ -225,7 +247,10 @@ def publish_dir_pair(out: Path, staged: Path, report_path: Path, report: dict,
     ``<out>.old``, rename the new directory into place, rename the report, then delete the
     old directory.  If the directory rename fails the old directory is moved back.  A crash
     can leave ``<out>.old`` or ``<out>.part`` behind (never a half-copied ``out``); the
-    consumer-side check is the report's ``submission_sha256`` as for single files."""
+    consumer-side check is :func:`published_dir_pair_problem` (the report's
+    ``submission_sha256`` against the directory).  If ``out`` is missing and ``<out>.old``
+    exists (a crash between the two renames) the old directory is restored first, never
+    deleted."""
 
     hook = _hook or (lambda step: None)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -234,9 +259,13 @@ def publish_dir_pair(out: Path, staged: Path, report_path: Path, report: dict,
     tmp_rep = report_path.with_name(report_path.name + ".part")
     moved_aside = False
     try:
-        for stale in (part_dir, old_dir):
-            if stale.exists():
-                shutil.rmtree(stale)
+        if part_dir.exists():
+            shutil.rmtree(part_dir)
+        if old_dir.exists():
+            if out.exists():
+                shutil.rmtree(old_dir)
+            else:
+                os.replace(old_dir, out)  # last good copy of an interrupted swap
         hook("write_circuit")
         shutil.copytree(staged, part_dir)
         for f in part_dir.rglob("*"):

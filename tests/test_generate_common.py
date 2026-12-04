@@ -20,7 +20,8 @@ import hashlib
 import json
 
 from vqcc.generate_common import (REPO_ROOT, _data_dir, _sha256_file, builder_kickmix_reason,
-                                  publish_dir_pair, publish_pair, published_pair_problem)
+                                  publish_dir_pair, publish_pair, published_dir_pair_problem,
+                                  published_pair_problem)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -181,6 +182,47 @@ class PublishPairTests(unittest.TestCase):
             self.assertEqual((out2 / "a.txt").read_text(), "new")
             self.assertEqual(sorted(p.name for p in d.iterdir()),
                              ["r2.json", "staged", "sub", "sub.report.json", "sub2"])
+
+    def _submission(self, d: Path, name: str, payload: bytes) -> Path:
+        import numpy as np
+        from vqcc.dfthcsos_submission import NPZ_KEYS
+        sub = d / name
+        sub.mkdir()
+        (sub / "angle_k_0.kmb").write_bytes(payload)
+        np.savez(sub / "submission.npz", **{k: np.arange(3) for k in NPZ_KEYS})
+        return sub
+
+    def test_directory_pair_problem_detects_new_directory_old_report(self):
+        from vqcc.dfthcsos_submission import submission_sha256
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            old = self._submission(d, "old", b"old")
+            new = self._submission(d, "new", b"new")
+            out, rep = d / "sub", d / "sub.report.json"
+            self.assertIn("missing", published_dir_pair_problem(out, rep))
+            publish_dir_pair(out, old, rep, {"submission_sha256": submission_sha256(old)})
+            self.assertIsNone(published_dir_pair_problem(out, rep))
+            with self.assertRaises(RuntimeError):
+                publish_dir_pair(out, new, rep, {"submission_sha256": submission_sha256(new)},
+                                 _hook=self._failing("replace_report"))
+            self.assertIn("!=", published_dir_pair_problem(out, rep))
+            publish_dir_pair(out, new, rep, {"submission_sha256": submission_sha256(new)})
+            self.assertIsNone(published_dir_pair_problem(out, rep))
+
+    def test_directory_variant_restores_old_when_out_missing(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            staged = d / "staged"
+            staged.mkdir()
+            (staged / "a.txt").write_text("new")
+            out = d / "sub"
+            (d / "sub.old").mkdir()
+            (d / "sub.old" / "a.txt").write_text("last-good")
+            with self.assertRaises(RuntimeError):
+                publish_dir_pair(out, staged, d / "r.json", {"x": 1},
+                                 _hook=self._failing("write_circuit"))
+            self.assertEqual((out / "a.txt").read_text(), "last-good")
+            self.assertFalse((d / "sub.old").exists())
 
 
 if __name__ == "__main__":
