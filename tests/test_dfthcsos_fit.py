@@ -75,6 +75,46 @@ class FitTests(unittest.TestCase):
         u2, w2, e = fit.refit(m, u, w, 30, verbose=False)
         self.assertLess((e / 1e3) ** 2, before)
 
+    def test_packed_loss_and_gradient_equal_full(self):
+        for seed, (r, b, c) in enumerate([(3, 4, 2), (2, 5, 3)]):
+            m, u, w = _setup(r, b, c, seed=seed)
+            model = fit.FitModel(m, r, b, c)
+            x = model.pack(u, w)
+            f1, g1 = model.fg(x)
+            f2, g2 = model.fg_full(x)
+            self.assertAlmostEqual(f1, f2, delta=1e-9 * max(1.0, abs(f2)))
+            np.testing.assert_allclose(g1, g2, rtol=1e-9, atol=1e-9)
+
+    def test_packed_gradient_matches_finite_differences(self):
+        m, u, w = _setup(seed=3)
+        model = fit.FitModel(m, 3, 4, 2)
+        x = model.pack(u, w)
+        _, g = model.fg(x)
+        for idx in np.random.default_rng(4).choice(x.size, 12, replace=False):
+            h = 1e-6
+            xp, xm = x.copy(), x.copy()
+            xp[idx] += h
+            xm[idx] -= h
+            num = (model.fg(xp)[0] - model.fg(xm)[0]) / (2 * h)
+            self.assertAlmostEqual(g[idx], num, delta=1e-5 * max(1.0, abs(num)))
+
+    def test_weight_only_refit_decreases_loss_and_keeps_vectors(self):
+        m, u, w = _setup(seed=5)
+        before = fit.FitModel(m, 3, 4, 2).loss(u, w)
+        w2, e = fit.refit_weights(m, u, w, 40, verbose=False)
+        after = fit.FitModel(m, 3, 4, 2).loss(u, w2)
+        self.assertLess(after, before)
+        self.assertAlmostEqual(after, (e / 1e3) ** 2, places=8)
+        self.assertEqual(w2.shape, w.shape)
+        # deterministic: the same inputs give bitwise equal weights
+        w3, _ = fit.refit_weights(m, u, w, 40, verbose=False)
+        self.assertTrue(np.array_equal(w2, w3))
+
+    def test_c_truncate_table_refuses_bad_c(self):
+        for bad in (0, -1):
+            with self.assertRaises(ValueError):
+                fit.c_truncate_table("/nonexistent", 10, bad)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,6 +17,11 @@ Compression pipeline (:func:`compress`):
    Gram matrix of all ``X_rc``); the cheapest are dropped and the remaining variables are
    refitted (``refit``) after each drop.
 
+The loss is evaluated on packed ``p <= q`` pairs (:meth:`FitModel.fg`): exactly the full
+``N^2 x N^2`` loss for symmetric ``X_rc`` (:meth:`FitModel.fg_full`, kept as the reference) at
+about a third of the cost.  :func:`refit_weights` refits only ``w`` with the vectors fixed and
+:func:`c_truncate_table` is the ``--c-truncate`` pipeline of ``tasks/dfthcsos/generate.py``.
+
 Credits: dropping groups with a refit after each drop is a technique published by Ahmed Berat
 Ozer; this is our own implementation.  The SVD column truncation is the standard rank
 truncation of the per-group weight matrix.  Everything is deterministic (no random numbers).
@@ -63,7 +68,11 @@ def build_target(tei, s) -> np.ndarray:
 
 
 class FitModel:
-    """Loss/gradient of the THC fit for shape ``(R, B, C)``; variables ``x = [U.ravel(), w.ravel()]``."""
+    """Loss/gradient of the THC fit for shape ``(R, B, C)``; variables ``x = [U.ravel(), w.ravel()]``.
+
+    ``fg`` uses the packed ``p <= q`` pair loss (exactly equal to ``fg_full`` because every
+    ``X_rc`` is symmetric; the target is averaged over the index orderings).
+    """
 
     def __init__(self, m, r: int, b: int, c: int):
         self.M, self.R, self.B, self.C = m, int(r), int(b), int(c)
@@ -72,6 +81,21 @@ class FitModel:
             raise ValueError("M must be (N^2, N^2)")
         self.M2 = float(np.sum(m * m))
         self.nu = self.R * self.B * self.N
+        self._iu = np.triu_indices(self.N)
+        self._scale = np.where(self._iu[0] == self._iu[1], 1.0, np.sqrt(2.0))
+        self._half = np.where(self._iu[0] == self._iu[1], 1.0, self._scale / 2.0)
+        self._mp = None
+
+    def _packed_target(self):
+        if self._mp is None:
+            mm = np.asarray(self.M, dtype=np.float64)
+            a = self._iu[0] * self.N + self._iu[1]
+            b = self._iu[1] * self.N + self._iu[0]
+            # average over the 4 index orderings: exact for any M (a no-op for the real,
+            # pair-symmetric M), because every X_rc is symmetric
+            avg = 0.25 * (mm[np.ix_(a, a)] + mm[np.ix_(b, a)] + mm[np.ix_(a, b)] + mm[np.ix_(b, b)])
+            self._mp = np.ascontiguousarray(avg * self._scale[:, None] * self._scale[None, :])
+        return self._mp
 
     def pack(self, u, w) -> np.ndarray:
         return np.concatenate([np.asarray(u, dtype=np.float64).ravel(),
@@ -82,7 +106,30 @@ class FitModel:
                 x[self.nu:].reshape(self.R, self.B, self.C))
 
     def fg(self, x):
-        """``(loss, gradient)``; ``loss = ||sum_rc X_rc (x) X_rc - M||_F^2``."""
+        """Packed ``(loss, gradient)``; ``loss = ||sum_rc X_rc (x) X_rc - M||_F^2``."""
+
+        r, b, c, n = self.R, self.B, self.C, self.N
+        mp = self._packed_target()
+        u, w = self.unpack(x)
+        nrm = np.linalg.norm(u, axis=2, keepdims=True)
+        uh = u / nrm
+        xfull = np.einsum("rbp,rbq,rbc->rcpq", uh, uh, w, optimize=True)
+        xp = (xfull[:, :, self._iu[0], self._iu[1]] * self._scale).reshape(r * c, -1)
+        xm = xp @ mp
+        g = xp @ xp.T
+        f = float(np.sum(g * g) - 2.0 * np.sum(xm * xp) + self.M2)
+        gp = (4.0 * (g @ xp - xm)).reshape(r, c, -1) * self._half
+        d = np.zeros((r, c, n, n))
+        d[:, :, self._iu[0], self._iu[1]] = gp
+        d[:, :, self._iu[1], self._iu[0]] = gp
+        du = np.einsum("rcpq,rbq->rcbp", d, uh, optimize=True)
+        gw = np.einsum("rcbp,rbp->rbc", du, uh, optimize=True)
+        guh = 2.0 * np.einsum("rcbp,rbc->rbp", du, w, optimize=True)
+        gu = (guh - uh * np.sum(uh * guh, axis=2, keepdims=True)) / nrm
+        return f, np.concatenate([gu.ravel(), gw.ravel()])
+
+    def fg_full(self, x):
+        """Reference ``(loss, gradient)`` on the full ``N^2 x N^2`` matrices."""
 
         r, b, c, n = self.R, self.B, self.C, self.N
         u, w = self.unpack(x)
@@ -123,6 +170,73 @@ def refit(m, u, w, iters: int, tag: str = "", verbose: bool = True):
         print(f"  refit{tag} R{r} C{c} {iters}it -> err2 {err:.3f} mHa "
               f"({time.time() - t0:.0f}s)", flush=True)
     return u2.copy(), w2.copy(), err
+
+
+def refit_weights(m, u, w, iters: int, tag: str = "", verbose: bool = True):
+    """L-BFGS on ``w`` only (vectors ``u`` fixed); returns ``(w, err2_mHa)``."""
+
+    from scipy.optimize import minimize
+
+    r, b, c = w.shape
+    model = FitModel(m, r, b, c)
+    ux = np.asarray(u, dtype=np.float64).ravel()
+
+    def fgw(x):
+        f, g = model.fg(np.concatenate([ux, x]))
+        return f, g[model.nu:]
+
+    t0 = time.time()
+    res = minimize(fgw, np.asarray(w, dtype=np.float64).ravel(), jac=True, method="L-BFGS-B",
+                   options={"maxiter": int(iters), "maxcor": 50, "ftol": 1e-16, "gtol": 1e-14})
+    err = 1e3 * float(np.sqrt(max(res.fun, 0.0)))
+    if verbose:
+        print(f"  w-refit{tag} R{r} C{c} {iters}it -> err2 {err:.3f} mHa "
+              f"({time.time() - t0:.0f}s)", flush=True)
+    return res.x.reshape(r, b, c).copy(), err
+
+
+def c_truncate_table(data_dir, brot: int, c: int, refit_iters: int = 600,
+                     profile: str = "thorough", base_profile: str = "balanced",
+                     verbose: bool = True):
+    """``--words codex --c-truncate C``: base table -> decode -> ``truncate_c`` -> w-only refit
+    -> ``build_table(..., profile, factorization=...)``.  Fails closed with ``ValueError``.
+
+    Returns the table of ``build_table`` plus ``c_truncate`` (a JSON-able dict: ``c``, ``c_from``,
+    ``refit_iters``, ``err2_base_mHa``, ``err2_truncated_mHa``, ``err2_refit_mHa`` (continuous,
+    vectors fixed on the quantization grid), ``shape_before``, ``shape_after``).
+    """
+
+    from vqcc import dfthcsos_words as words_mod
+
+    if int(c) < 1 or int(refit_iters) < 0:
+        raise ValueError("--c-truncate must be >= 1 and --c-refit-iters >= 0")
+    base = words_mod.build_table(data_dir, brot, base_profile)
+    w0 = np.asarray(base["W"], dtype=np.float64)
+    r, b, c0 = w0.shape
+    if not 1 <= int(c) < c0:
+        raise ValueError(f"--c-truncate {c} must be in [1, {c0 - 1}] (the base table has C={c0})")
+    n = base["words"].shape[1] + 1
+    vec = words_mod.words_to_vectors(base["words"], base["tree_edges"], brot)
+    u = vec[n:].reshape(r, b, n)  # rows 0..n-1 are the one-body words
+    woff = np.asarray(base["H2_I"], dtype=np.float64) - w0.sum(axis=1)
+    _, _, m = load_target(data_dir)
+    e_base = FitModel(m, r, b, c0).err_mha(u, w0)
+    w1, off1 = truncate_c(w0, woff, int(c))
+    e_trunc = FitModel(m, r, b, int(c)).err_mha(u, w1)
+    w2, e_refit = refit_weights(m, u, w1, int(refit_iters), verbose=verbose)
+    if verbose:
+        print(f"  c-truncate {c0}->{c}: err2 base {e_base:.3f}, truncated {e_trunc:.3f}, "
+              f"refit {e_refit:.3f} mHa", flush=True)
+    if not (np.isfinite(e_refit) and e_refit <= e_trunc + 1e-9):
+        raise ValueError(f"the w-only refit failed (err2 {e_trunc:.3f} -> {e_refit:.3f} mHa)")
+    table = words_mod.build_table(data_dir, brot, profile,
+                                  factorization={"U": u, "w": w2, "Woff": off1})
+    table["c_truncate"] = {
+        "c": int(c), "c_from": int(c0), "refit_iters": int(refit_iters), "base_profile": base_profile,
+        "profile": profile, "err2_base_mHa": e_base, "err2_truncated_mHa": e_trunc,
+        "err2_refit_mHa": e_refit, "shape_before": [r, b, c0],
+        "shape_after": [int(v) for v in table["W"].shape]}
+    return table
 
 
 def truncate_c(w, woff, c2: int):

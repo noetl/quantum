@@ -486,5 +486,42 @@ class GeneratorTests(unittest.TestCase):
             self.assertFalse((tmp / "out").exists())
 
 
+class CTruncateArgumentTests(unittest.TestCase):
+    """Refusals happen before any data is touched (no data dir needed)."""
+
+    def _run(self, argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = _module().main(argv)
+        return code, out.getvalue()
+
+    def test_c_truncate_needs_codex_words(self):
+        for extra in ([], ["--words", "nearest"], ["--words", "codex", "--words-npz", "x.npz"]):
+            code, text = self._run(["--c-truncate", "30", *extra])
+            self.assertEqual(code, 2)
+            self.assertIn("--c-truncate needs --words codex", text)
+
+    def test_c_truncate_values_validated(self):
+        code, text = self._run(["--words", "codex", "--c-truncate", "0"])
+        self.assertEqual(code, 2)
+        self.assertIn("--c-truncate must be >= 1", text)
+        code, text = self._run(["--words", "codex", "--c-truncate", "5", "--c-refit-iters", "-1"])
+        self.assertEqual(code, 2)
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self._run(["--words", "codex", "--c-truncate", "thirty"])
+
+    def test_save_table_must_be_outside_repo_or_under_submissions(self):
+        code, text = self._run(["--words", "codex", "--save-table",
+                                str(ROOT / "tasks" / "table.npz")])
+        self.assertEqual(code, 2)
+        self.assertIn("not under submissions/", text)
+        with tempfile.TemporaryDirectory() as tmp:  # outside the repo: passes this check
+            code, text = self._run(["--data-dir", str(Path(tmp) / "nope"), "--save-table",
+                                    str(Path(tmp) / "t.npz")])
+            self.assertEqual(code, 2)
+            self.assertIn("blocked", text)  # got past --save-table to the data check
+
+
 if __name__ == "__main__":
     unittest.main()

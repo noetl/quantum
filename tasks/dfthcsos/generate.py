@@ -2,6 +2,8 @@
 """Generate the original dfthcsos ANGLE_k family; write it only if the official verifier passes.
 
     python tasks/dfthcsos/generate.py --words codex --brot 10 --batch-size auto --ancillas auto  # recommended
+    python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \\
+        --batch-size auto --ancillas auto                                      # 1.2930x
     python tasks/dfthcsos/generate.py --words baseline12 --brot 12 --batch-size 8
     python tasks/dfthcsos/generate.py --words baseline12 --brot 12 --batch-size 9
     python tasks/dfthcsos/generate.py --words nearest --brot 13 --batch-size 8
@@ -90,9 +92,19 @@ def main(argv: list[str] | None = None) -> int:
                     help="J, words per circuit (K = ceil(75/J) circuits), or 'auto': minimise "
                          "the predicted T_total*Q_total (vqcc/dfthcsos_plan.py)")
     ap.add_argument("--words", choices=("baseline12", "nearest", "codex"), default="baseline12")
-    ap.add_argument("--profile", default="balanced",
+    ap.add_argument("--profile", default=None,
                     help="quantizer profile of vqcc.dfthcsos_words.build_table (--words codex): "
-                         "fast | balanced | thorough (default balanced)")
+                         "fast | balanced | thorough (default balanced; with --c-truncate it is "
+                         "the profile of the final table, default thorough)")
+    ap.add_argument("--c-truncate", type=int, default=None, dest="c_truncate", metavar="C",
+                    help="--words codex only: decode the balanced table, SVD-truncate the weights "
+                         "per group to C columns, refit only w (vectors fixed), re-quantize with "
+                         "build_table(factorization=...) (vqcc.dfthcsos_fit.c_truncate_table)")
+    ap.add_argument("--c-refit-iters", type=int, default=600, dest="c_refit_iters",
+                    help="L-BFGS iterations of the w-only refit (default 600)")
+    ap.add_argument("--save-table", dest="save_table", metavar="PATH",
+                    help="after every salt passes, also save the final table in the --words-npz "
+                         "layout; PATH must be under submissions/ or outside the repository")
     ap.add_argument("--words-npz", dest="words_npz", metavar="PATH",
                     help="prebuilt table npz (words (76+R*B, 75), tree_edges, W (R,B,C), H2_I "
                          "(R,C), brot; any shape) from outside the repo; replaces --words, its "
@@ -120,6 +132,31 @@ def main(argv: list[str] | None = None) -> int:
         print("dfthcsos: refused. --batch-size / --ancillas take an integer or 'auto'. "
               "Nothing was written.")
         return 2
+    if args.profile is None:
+        args.profile = "thorough" if args.c_truncate is not None else "balanced"
+    if args.c_truncate is not None:
+        if args.words != "codex" or args.words_npz is not None:
+            print("dfthcsos: refused. --c-truncate needs --words codex (and no --words-npz). "
+                  "Nothing was written.")
+            return 2
+        if args.c_truncate < 1 or args.c_refit_iters < 0:
+            print("dfthcsos: refused. --c-truncate must be >= 1 and --c-refit-iters >= 0. "
+                  "Nothing was written.")
+            return 2
+    save_table = None
+    if args.save_table is not None:
+        save_table = Path(args.save_table).expanduser().resolve()
+        try:
+            inside = save_table.relative_to(ROOT.resolve())
+        except ValueError:
+            inside = None
+        if inside is not None and inside.parts[:1] != ("submissions",):
+            print(f"dfthcsos: refused. --save-table {save_table} is inside the repository but not "
+                  "under submissions/. Nothing was written.")
+            return 2
+        if save_table.exists() and not args.overwrite:
+            print(f"dfthcsos: refused. {save_table} exists (use --overwrite). Nothing was written.")
+            return 2
     if args.profile not in PROFILES:
         print(f"dfthcsos: refused. unknown --profile {args.profile!r}; choose one of "
               f"{', '.join(PROFILES)}. Nothing was written.")
@@ -211,7 +248,8 @@ def main(argv: list[str] | None = None) -> int:
     from vqcc import dfthcsos_submission as sub  # noqa: E402
 
     try:
-        table = provider.get_table(root, args.brot, args.words, args.profile, args.words_npz)
+        table = provider.get_table(root, args.brot, args.words, args.profile, args.words_npz,
+                                  args.c_truncate, args.c_refit_iters)
     except (ValueError, NotImplementedError, OSError, KeyError) as exc:
         print(f"dfthcsos: refused. {exc}. Nothing was written.")
         return 2
@@ -322,6 +360,9 @@ def main(argv: list[str] | None = None) -> int:
             "words_table": table["info"],
             "shape_RBC": list(shape_rbc),
             "factorization_sha256": table["info"].get("factorization_sha256"),
+            "c_truncate": table["info"].get("c_truncate"),
+            "c_refit_iters": args.c_refit_iters if args.c_truncate is not None else None,
+            "table_metrics": table["info"].get("metrics"),
             "plan": {"heuristic": heur, "J": args.batch_size, "max_anc": max_anc,
                      "auto_j": auto_j, "auto_anc": auto_anc},
             "auto_prediction": predicted[:8] if predicted else None,
@@ -354,6 +395,14 @@ def main(argv: list[str] | None = None) -> int:
         shutil.copytree(staged, part_dir)
         report_part = report_path.with_name(report_path.name + ".part")
         report_part.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        if save_table is not None:
+            save_table.parent.mkdir(parents=True, exist_ok=True)
+            tmp_table = save_table.with_name(save_table.name + ".part.npz")
+            np.savez(tmp_table, words=words, tree_edges=table["tree_edges"],
+                     W=weights["W"], H2_I=weights["H2_I"], brot=np.int64(args.brot))
+            os.replace(tmp_table, save_table)
+            report["saved_table"] = str(save_table)
+            report_part.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         if out.exists():
             shutil.rmtree(out)
         os.replace(part_dir, out)

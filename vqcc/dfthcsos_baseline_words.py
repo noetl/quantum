@@ -236,7 +236,7 @@ def build_submission_weights(table: dict, brot: int, base: dict[str, np.ndarray]
 
 
 def get_table(data_dir, brot: int, method: str = "baseline12", profile: str = "default",
-              words_npz=None) -> dict:
+              words_npz=None, c_truncate=None, c_refit_iters: int = 600) -> dict:
     """``get_words`` plus provenance: ``words``, ``tree_edges``, ``weights``, ``info`` dict."""
 
     data_dir = Path(data_dir)
@@ -244,6 +244,8 @@ def get_table(data_dir, brot: int, method: str = "baseline12", profile: str = "d
         raise ValueError(f"unknown words method {method!r}; choose from {METHODS}")
     if words_npz is not None and method == "codex":
         raise ValueError("--words-npz and --words codex are mutually exclusive")
+    if c_truncate is not None and (method != "codex" or words_npz is not None):
+        raise ValueError("--c-truncate needs --words codex (and no --words-npz)")
     info: dict = {"method": "words-npz" if words_npz is not None else method}
     if words_npz is not None or method == "codex":
         base = load_baseline(data_dir)
@@ -257,7 +259,16 @@ def get_table(data_dir, brot: int, method: str = "baseline12", profile: str = "d
                 raise ValueError(
                     "--words codex needs vqcc/dfthcsos_words.py (the separate quantizer job); "
                     "it is not in this checkout") from exc
-            table = dfthcsos_words.build_table(data_dir, brot, profile)
+            if c_truncate is not None:
+                from vqcc import dfthcsos_fit  # type: ignore
+                table = dfthcsos_fit.c_truncate_table(data_dir, brot, int(c_truncate),
+                                                      int(c_refit_iters), profile)
+                if not table.get("feasible"):
+                    raise ValueError("the C-truncated table is infeasible "
+                                     f"(metrics {_jsonable(table.get('metrics'))})")
+                info["c_truncate"] = _jsonable(table["c_truncate"])
+            else:
+                table = dfthcsos_words.build_table(data_dir, brot, profile)
             info["profile"] = profile
         clean = validate_table(table, brot, base)
         info["metrics"] = _jsonable(table.get("metrics", {}))
