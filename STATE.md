@@ -99,6 +99,14 @@ error-aware quantizer (`vqcc/dfthcsos_words.py`, `--words codex --profile balanc
 --batch-size auto --ancillas auto`): J 10, 11 ancillas, K 8, T 76,741, Q 734, error_2 19.37 mHa
 (limit 20), lambda_eff 49.6689, score 2,797,746,585.77, **1.1994x**, 3 salts PASS.
 
+**dfthcsos round 2 (branch `feat/dfthcsos-round2`, not merged):** `--words codex --brot 10
+--c-truncate 30 --batch-size auto --ancillas auto` decodes that table, SVD-truncates the weights
+per group from C=60 to 30 (column-gauge freedom), refits only `w` (600 L-BFGS its, err2 22.80 ->
+19.54 mHa, packed p<=q loss), re-quantizes with `build_table(..., "thorough", factorization=...)`:
+error_1 5.00, error_2 19.53 mHa, Lambda 298.6164, E_gap 4.0551, lambda_eff 49.0449, T 72,378, Q 731,
+score 2,594,884,811.17, **1.2932x**, 3 salts PASS (details: `tasks/dfthcsos/README.md`). The refit's
+last bits depend on the BLAS thread count, so `generate.py` pins it to 1 for this path (deterministic on the same machine and BLAS build; thread count pinned to 1).
+
 ## Original invsqrt generator (merged to main in PR #38)
 
 `tasks/invsqrt/generate.py` builds our own piecewise-minimax design (see
@@ -124,7 +132,7 @@ Toffoli 2114, `t_base` 1, 34 rotations, `rotation_eps` 3.2301199649000896e-13,
 tolerance 0.9013, **6.938x** better than the reference 2076774.233715282. That was the
 design of PR #38.
 
-**invsqrt2 (branch `feat/invsqrt-cost-round2`, this PR; 6.9384x on main after PR #38).** New row scheme
+**invsqrt2 ([PR #42](https://github.com/noetl/quantum/pull/42), merged; 6.9384x after PR #38).** New row scheme
 (balanced +-1 digits, rounding to nearest, own Gidney adder, no `tmp` register), frozen
 table, `f = (28, 27, 24)`. Official local run via `generate.py` on the AMD box
 (`official_full: true`), PASS on `""`, `noetl-s1`, `noetl-s2` (200,540,928 shots each):

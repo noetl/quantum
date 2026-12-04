@@ -2,6 +2,8 @@
 """Generate the original dfthcsos ANGLE_k family; write it only if the official verifier passes.
 
     python tasks/dfthcsos/generate.py --words codex --brot 10 --batch-size auto --ancillas auto  # recommended
+    python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \\
+        --batch-size auto --ancillas auto                                      # 1.2932x
     python tasks/dfthcsos/generate.py --words baseline12 --brot 12 --batch-size 8
     python tasks/dfthcsos/generate.py --words baseline12 --brot 12 --batch-size 9
     python tasks/dfthcsos/generate.py --words nearest --brot 13 --batch-size 8
@@ -39,6 +41,33 @@ import sys
 import tempfile
 from pathlib import Path
 
+# --c-truncate runs an L-BFGS refit whose result depends (in the last bits, amplified over 600
+# iterations) on the number of BLAS threads.  Pin them to 1 before numpy is imported so the table
+# is deterministic on the same machine and BLAS build whatever the caller's OMP_NUM_THREADS.  The
+# caller's values are restored afterwards, but that only affects child processes (the verifier):
+# numpy has already read the variables, so this process keeps its single-threaded BLAS.  Argparse
+# runs with allow_abbrev=False, so the exact-spelling check of sys.argv cannot be bypassed.
+_BLAS_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+              "VECLIB_MAXIMUM_THREADS", "BLIS_NUM_THREADS")
+_SAVED_BLAS: dict[str, str | None] = {}
+BLAS_PINNED = False
+if any(a == "--c-truncate" or a.startswith("--c-truncate=") for a in sys.argv[1:]) \
+        and "numpy" not in sys.modules:
+    for _v in _BLAS_VARS:
+        _SAVED_BLAS[_v] = os.environ.get(_v)
+        os.environ[_v] = "1"
+    BLAS_PINNED = True
+
+
+def _restore_blas_threads() -> None:
+    for var, old in _SAVED_BLAS.items():
+        if old is None:
+            os.environ.pop(var, None)
+        else:
+            os.environ[var] = old
+    _SAVED_BLAS.clear()
+
+
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -75,8 +104,47 @@ def _slim(payload: dict) -> dict:
     return {k: v for k, v in payload.items() if k not in _SLIM_DROP}
 
 
+def _save_table_clash(save_table: Path, outs: list[Path]) -> Path | None:
+    """The output path ``save_table`` would clobber, or None.
+
+    For each candidate output directory: the directory itself or anything under it, its report
+    (``<out>.report.json``), and the paths ``publish_dir_pair`` uses: ``<out>.part`` and
+    ``<out>.old`` (and anything under them) and ``<out>.report.json.part``. Compared as
+    resolved paths.
+    """
+    st = save_table.resolve()
+    for out in outs:
+        od = out.expanduser().resolve()
+        part = od.with_name(od.name + ".part")
+        old = od.with_name(od.name + ".old")
+        report = od.with_name(od.name + ".report.json")
+        for d in (od, part, old):
+            if st == d or d in st.parents:
+                return d
+        for f in (report, report.with_name(report.name + ".part")):
+            if st == f:
+                return f
+    return None
+
+
+def _save_table_refusal(save_table: Path, outs: list[Path]) -> bool:
+    clash = _save_table_clash(save_table, outs)
+    if clash is None:
+        return False
+    print(f"dfthcsos: refused. --save-table {save_table} collides with the output {clash} "
+          "(the output directory, a file under it, or its report). Nothing was written.")
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
+    try:
+        return _main(argv)
+    finally:
+        _restore_blas_threads()
+
+
+def _main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=str(ROOT / "submissions" / "dfthcsos"),
                     help="output directory (a non-official run gets a .dev suffix)")
@@ -88,15 +156,29 @@ def main(argv: list[str] | None = None) -> int:
                     help="J, words per circuit (K = ceil(75/J) circuits), or 'auto': minimise "
                          "the predicted T_total*Q_total (vqcc/dfthcsos_plan.py)")
     ap.add_argument("--words", choices=("baseline12", "nearest", "codex"), default="baseline12")
-    ap.add_argument("--profile", default="balanced",
+    ap.add_argument("--profile", default=None,
                     help="quantizer profile of vqcc.dfthcsos_words.build_table (--words codex): "
-                         "fast | balanced | thorough (default balanced)")
+                         "fast | balanced | thorough (default balanced; with --c-truncate it is "
+                         "the profile of the final table, default thorough)")
+    ap.add_argument("--c-truncate", type=int, default=None, dest="c_truncate", metavar="C",
+                    help="--words codex only: decode the balanced table, SVD-truncate the weights "
+                         "per group to C columns, refit only w (vectors fixed), re-quantize with "
+                         "build_table(factorization=...) (vqcc.dfthcsos_fit.c_truncate_table)")
+    ap.add_argument("--c-refit-iters", type=int, default=600, dest="c_refit_iters",
+                    help="L-BFGS iterations of the w-only refit (default 600)")
+    ap.add_argument("--save-table", dest="save_table", metavar="PATH",
+                    help="after every salt passes, also save the final table in the --words-npz "
+                         "layout; PATH must be under submissions/ or outside the repository")
     ap.add_argument("--words-npz", dest="words_npz", metavar="PATH",
-                    help="prebuilt table npz (words, tree_edges, W, H2_I, brot) from outside the "
-                         "repo; replaces --words, its brot must equal --brot")
+                    help="prebuilt table npz (words (76+R*B, 75), tree_edges, W (R,B,C), H2_I "
+                         "(R,C), brot; any shape) from outside the repo; replaces --words, its "
+                         "brot must equal --brot")
     ap.add_argument("--ancillas", "--max-anc", default=None, dest="max_anc",
                     help="ancilla budget of every loader (default: what the 128-qubit cap "
                          "allows), or 'auto': the model's best budget for the chosen J")
+    ap.add_argument("--exact-top", type=int, default=4, dest="exact_top",
+                    help="auto plan: re-price the best N calibrated (J, ancilla) candidates with "
+                         "the exact loader counting model on the real table (default 4)")
     ap.add_argument("--shots-per-address", type=int, default=DEFAULT_SHOTS,
                     dest="shots_per_address", help="verifier shots (non-default = dev run)")
     ap.add_argument("--kickmix", choices=("official", "installed"), default="official",
@@ -114,6 +196,37 @@ def main(argv: list[str] | None = None) -> int:
         print("dfthcsos: refused. --batch-size / --ancillas take an integer or 'auto'. "
               "Nothing was written.")
         return 2
+    if args.profile is None:
+        args.profile = "thorough" if args.c_truncate is not None else "balanced"
+    if args.c_truncate is not None:
+        if args.words != "codex" or args.words_npz is not None:
+            print("dfthcsos: refused. --c-truncate needs --words codex (and no --words-npz). "
+                  "Nothing was written.")
+            return 2
+        if args.c_truncate < 1 or args.c_refit_iters < 0:
+            print("dfthcsos: refused. --c-truncate must be >= 1 and --c-refit-iters >= 0. "
+                  "Nothing was written.")
+            return 2
+    save_table = None
+    if args.save_table is not None:
+        save_table = Path(args.save_table).expanduser().resolve()
+        try:
+            inside = save_table.relative_to(ROOT.resolve())
+        except ValueError:
+            inside = None
+        if inside is not None and inside.parts[:1] != ("submissions",):
+            print(f"dfthcsos: refused. --save-table {save_table} is inside the repository but not "
+                  "under submissions/. Nothing was written.")
+            return 2
+        if save_table.exists() and not args.overwrite:
+            print(f"dfthcsos: refused. {save_table} exists (use --overwrite). Nothing was written.")
+            return 2
+        given_out = Path(args.out)
+        candidates = [given_out]
+        if not given_out.name.endswith(".dev"):
+            candidates.append(given_out.with_name(given_out.name + ".dev"))
+        if _save_table_refusal(save_table, candidates):
+            return 2
     if args.profile not in PROFILES:
         print(f"dfthcsos: refused. unknown --profile {args.profile!r}; choose one of "
               f"{', '.join(PROFILES)}. Nothing was written.")
@@ -196,6 +309,8 @@ def main(argv: list[str] | None = None) -> int:
     if out.exists() and not args.overwrite:
         print(f"dfthcsos: refused. {out} exists (use --overwrite). Nothing was written.")
         return 2
+    if save_table is not None and _save_table_refusal(save_table, [out]):
+        return 2
 
     import numpy as np  # noqa: E402
 
@@ -205,24 +320,37 @@ def main(argv: list[str] | None = None) -> int:
     from vqcc import dfthcsos_submission as sub  # noqa: E402
 
     try:
-        table = provider.get_table(root, args.brot, args.words, args.profile, args.words_npz)
+        table = provider.get_table(root, args.brot, args.words, args.profile, args.words_npz,
+                                  args.c_truncate, args.c_refit_iters)
     except (ValueError, NotImplementedError, OSError, KeyError) as exc:
         print(f"dfthcsos: refused. {exc}. Nothing was written.")
         return 2
+    _restore_blas_threads()
     words, tree_edges, weights = table["words"], table["tree_edges"], table["weights"]
     words = np.asarray(words, dtype=np.int64)
     sel_bits = qrom.selection_bits(words.shape[0])
+    shape_rbc = tuple(table["info"]["shape_RBC"])
     predicted = None
+    heur = None
     if auto_j or auto_anc:
         try:
+            try:
+                heur = plan_model.heuristic(root, *shape_rbc, args.brot)
+            except OSError:
+                if not fixture and shape_rbc != (65, 60, 60):  # legacy constants: baseline shape / fixtures
+                    raise ValueError("the official costs_prepare.py is needed under --data-dir "
+                                     f"for shape {shape_rbc}")
+                heur = plan_model.legacy_heuristic(args.brot)
             j_auto, anc_auto, predicted = plan_model.choose(
                 args.brot, words.shape[0], j=None if auto_j else args.batch_size,
-                anc=None if auto_anc else args.max_anc)
+                anc=None if auto_anc else args.max_anc, heur=heur, words=words,
+                exact_top=args.exact_top)
         except ValueError as exc:
             print(f"dfthcsos: refused. {exc}. Nothing was written.")
             return 2
-        print("dfthcsos: auto (J, ancillas) from the measured model; predicted "
-              "(lambda_eff factor omitted):\n" + plan_model.format_table(predicted), flush=True)
+        print(f"dfthcsos: auto (J, ancillas) for shape (R,B,C)={shape_rbc}: official heuristic "
+              f"T={heur['T']:,} Q={heur['persistent']}+J*brot+max({heur['temporary']}, anc), "
+              "loader from the counting model; predicted (lambda_eff factor omitted):\n" + plan_model.format_table(predicted), flush=True)
         if auto_j:
             args.batch_size = j_auto
         if auto_anc:
@@ -303,6 +431,14 @@ def main(argv: list[str] | None = None) -> int:
             "verifier_args": extra,
             "salts": [r["salt"] for r in runs],
             "words_table": table["info"],
+            "shape_RBC": list(shape_rbc),
+            "factorization_sha256": table["info"].get("factorization_sha256"),
+            "c_truncate": table["info"].get("c_truncate"),
+            "c_refit_iters": args.c_refit_iters if args.c_truncate is not None else None,
+            "blas_threads_pinned_for_table": BLAS_PINNED,
+            "table_metrics": table["info"].get("metrics"),
+            "plan": {"heuristic": heur, "J": args.batch_size, "max_anc": max_anc,
+                     "auto_j": auto_j, "auto_anc": auto_anc},
             "auto_prediction": predicted[:8] if predicted else None,
             "params": {"brot": args.brot, "batch_size": args.batch_size,
                        "words": "words-npz" if args.words_npz is not None else args.words,
@@ -327,6 +463,17 @@ def main(argv: list[str] | None = None) -> int:
         # Only now, after every verification passed, touch the filesystem.
         report_path = out.with_name(out.name + ".report.json")
         publish_dir_pair(out, staged, report_path, report)
+        # After the shared publisher, so this stays a one-line conflict if the helper changes.
+        if save_table is not None:
+            save_table.parent.mkdir(parents=True, exist_ok=True)
+            tmp_table = save_table.with_name(save_table.name + ".part.npz")
+            np.savez(tmp_table, words=words, tree_edges=table["tree_edges"],
+                     W=weights["W"], H2_I=weights["H2_I"], brot=np.int64(args.brot))
+            os.replace(tmp_table, save_table)
+            report["saved_table"] = str(save_table)
+            report_tmp = report_path.with_name(report_path.name + ".part")
+            report_tmp.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            os.replace(report_tmp, report_path)
     print(f"dfthcsos: wrote {out} and {report_path} (official_full={official_full}); "
           f"score {worst:.1f}, {report['ratio_vs_reference']:.4f}x vs reference")
     return 0

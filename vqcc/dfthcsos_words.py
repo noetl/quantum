@@ -15,6 +15,12 @@ All candidate sets have a fixed order and ties are broken by the integer word.
 The least-squares refit uses symmetric eigendecompositions rather than a
 thread-count-dependent iterative solver.  BLAS may change results in the last
 few ulps, but acceptance decisions in the sweep use explicit 0.5 mHa margins.
+
+The compressed path independently implements two published strategy
+descriptions, with credit as requested by their authors: progressive word
+freezing with a continuous refit after every stage (Ahmed Berat Ozer), and a
+per-group orthogonal column gauge (manwithacat / James Barlow, crediting Alex
+Chilton and haideptry). No competitor implementation or artifact is used.
 """
 
 from __future__ import annotations
@@ -31,7 +37,7 @@ from typing import Any
 
 import numpy as np
 import numpy.typing as npt
-from scipy.optimize import minimize
+from scipy.optimize import minimize, minimize_scalar
 
 
 FloatArray = npt.NDArray[np.float64]
@@ -39,6 +45,7 @@ IntArray = npt.NDArray[np.int64]
 Objective = Callable[[FloatArray, FloatArray], float]
 
 FACTORIZATION_KEYS = ("U", "W", "H2_I", "H1_I", "Hsym_lower")
+_CORE_FACTORIZATION_KEYS = ("U", "W", "H2_I")
 
 
 def _unit_rows(vectors: npt.ArrayLike) -> FloatArray:
@@ -619,6 +626,244 @@ def refit_weights_global(
 
 
 @dataclass(frozen=True)
+class ProgressiveFit:
+    """Result of :func:`progressive_quantize_factorization`."""
+
+    words: IntArray
+    weights: FloatArray
+    error_2: float
+    stages: int
+    iterations: int
+    evaluations: int
+
+
+def _angle_gradient(
+    theta_over_pi: FloatArray,
+    tree_edges: IntArray,
+    decoded_vectors: FloatArray,
+    vector_gradient: FloatArray,
+) -> FloatArray:
+    """Pull a final-vector gradient back to all Givens angles.
+
+    Reversing the tree rotations reconstructs each prefix state on demand, so
+    this uses ``O(rows * N)`` memory rather than retaining every prefix.
+    """
+    angles = np.asarray(theta_over_pi, dtype=np.float64)
+    state = np.asarray(decoded_vectors, dtype=np.float64).copy()
+    adjoint = np.asarray(vector_gradient, dtype=np.float64).copy()
+    if angles.ndim != 2 or state.shape != (angles.shape[0], angles.shape[1] + 1):
+        raise ValueError("incompatible angles and decoded_vectors")
+    if adjoint.shape != state.shape:
+        raise ValueError("vector_gradient must match decoded_vectors")
+    gradient = np.empty_like(angles)
+    for k in range(angles.shape[1] - 1, -1, -1):
+        parent, child = tree_edges[k]
+        theta = np.pi * angles[:, k]
+        cosine, sine = np.cos(theta), np.sin(theta)
+        out_parent = state[:, parent].copy()
+        out_child = state[:, child].copy()
+        in_parent = cosine * out_parent + sine * out_child
+        in_child = -sine * out_parent + cosine * out_child
+        gradient[:, k] = np.pi * (
+            adjoint[:, parent] * (-sine * in_parent - cosine * in_child)
+            + adjoint[:, child] * (cosine * in_parent - sine * in_child)
+        )
+        adjoint_parent = adjoint[:, parent].copy()
+        adjoint_child = adjoint[:, child].copy()
+        adjoint[:, parent] = cosine * adjoint_parent + sine * adjoint_child
+        adjoint[:, child] = -sine * adjoint_parent + cosine * adjoint_child
+        state[:, parent] = in_parent
+        state[:, child] = in_child
+    return gradient
+
+
+def _angle_amplitudes(
+    theta_over_pi: FloatArray,
+    tree_edges: IntArray,
+    decoded_vectors: FloatArray,
+) -> FloatArray:
+    """Norm of each angle's local vector derivative, before its suffix."""
+    angles = np.asarray(theta_over_pi, dtype=np.float64)
+    state = np.asarray(decoded_vectors, dtype=np.float64).copy()
+    amplitudes = np.empty_like(angles)
+    for k in range(angles.shape[1] - 1, -1, -1):
+        parent, child = tree_edges[k]
+        theta = np.pi * angles[:, k]
+        cosine, sine = np.cos(theta), np.sin(theta)
+        out_parent = state[:, parent].copy()
+        out_child = state[:, child].copy()
+        in_parent = cosine * out_parent + sine * out_child
+        in_child = -sine * out_parent + cosine * out_child
+        amplitudes[:, k] = np.hypot(in_parent, in_child)
+        state[:, parent] = in_parent
+        state[:, child] = in_child
+    return amplitudes
+
+
+def _refit_unfrozen_angles_and_weights(
+    theta_over_pi: FloatArray,
+    frozen: npt.NDArray[np.bool_],
+    weights: FloatArray,
+    tree_edges: IntArray,
+    S: npt.ArrayLike,
+    tei: npt.ArrayLike,
+    *,
+    maxiter: int,
+) -> tuple[FloatArray, FloatArray, float, int, int]:
+    """Jointly refit every unfrozen angle and all lowercase weights."""
+    angles = np.asarray(theta_over_pi, dtype=np.float64)
+    fixed = np.asarray(frozen, dtype=bool)
+    initial_weights = np.asarray(weights, dtype=np.float64)
+    if angles.shape != fixed.shape:
+        raise ValueError("theta_over_pi and frozen must have the same shape")
+    active = np.flatnonzero(~fixed.ravel())
+    weight_start = len(active)
+    initial = np.concatenate((angles.ravel()[active], initial_weights.ravel()))
+    objective_scale = 1.0e6
+
+    def unpack(flat: FloatArray) -> tuple[FloatArray, FloatArray]:
+        current_angles = angles.copy().ravel()
+        current_angles[active] = flat[:weight_start]
+        current_weights = flat[weight_start:].reshape(initial_weights.shape)
+        return current_angles.reshape(angles.shape), current_weights
+
+    def value_and_gradient(flat: FloatArray) -> tuple[float, FloatArray]:
+        current_angles, current_weights = unpack(flat)
+        flat_vectors = angles_to_vectors(current_angles, tree_edges)
+        vectors = flat_vectors.reshape(
+            initial_weights.shape[0], initial_weights.shape[1], flat_vectors.shape[-1]
+        )
+        error, weight_gradient, factor_gradient = _two_body_error_details(
+            vectors, current_weights, S, tei, gradient=True
+        )
+        assert weight_gradient is not None and factor_gradient is not None
+        symmetric_gradient = factor_gradient + np.swapaxes(factor_gradient, -1, -2)
+        vector_gradient = np.einsum(
+            "rbc,rcpq,rbq->rbp",
+            current_weights,
+            symmetric_gradient,
+            vectors,
+            optimize=True,
+        ).reshape(flat_vectors.shape)
+        angle_gradient = _angle_gradient(
+            current_angles, tree_edges, flat_vectors, vector_gradient
+        ).ravel()[active]
+        gradient = np.concatenate((angle_gradient, weight_gradient.ravel()))
+        return objective_scale * error * error, objective_scale * gradient
+
+    initial_value, _ = value_and_gradient(initial)
+    result = minimize(
+        value_and_gradient,
+        initial,
+        method="L-BFGS-B",
+        jac=True,
+        options={
+            "maxiter": max(1, int(maxiter)),
+            "maxcor": 3,
+            "ftol": 1e-13,
+            "gtol": 1e-9,
+            "maxls": 12,
+        },
+    )
+    candidate = np.asarray(result.x, dtype=np.float64)
+    final_value, _ = value_and_gradient(candidate)
+    if not np.isfinite(final_value) or final_value > initial_value + 1e-10:
+        candidate = initial
+        final_value = initial_value
+    fitted_angles, fitted_weights = unpack(candidate)
+    # Keep active representatives close to the principal two-turn interval;
+    # this is exactly periodic and makes subsequent nearest-word deltas stable.
+    fitted_angles = fitted_angles.copy()
+    fitted_angles.ravel()[active] = np.mod(fitted_angles.ravel()[active] + 1.0, 2.0) - 1.0
+    return (
+        fitted_angles,
+        fitted_weights,
+        float(np.sqrt(max(0.0, final_value / objective_scale))),
+        int(getattr(result, "nit", 0)),
+        int(getattr(result, "nfev", 0)) + 2,
+    )
+
+
+def progressive_quantize_factorization(
+    two_body_vectors: npt.ArrayLike,
+    weights: npt.ArrayLike,
+    tree_edges: npt.ArrayLike,
+    brot: int,
+    S: npt.ArrayLike,
+    tei: npt.ArrayLike,
+    *,
+    stages: int = 8,
+    refit_iterations: int = 3,
+) -> ProgressiveFit:
+    """Freeze sensitive angle words in stages with a continuous joint refit.
+
+    Sensitivity combines the pending rounding displacement, the exact local
+    Givens derivative amplitude, and the 2-norm of that projector's weight
+    row. At every stage the selected words are fixed exactly while all other
+    continuous angles *and all weights* are refitted against true
+    ``error_2``. Candidate order and iteration counts are fixed.
+    """
+    ideal = np.asarray(two_body_vectors, dtype=np.float64)
+    current_weights = np.asarray(weights, dtype=np.float64).copy()
+    if ideal.ndim != 3 or current_weights.ndim != 3 or ideal.shape[:2] != current_weights.shape[:2]:
+        raise ValueError("vectors/weights must have shapes (R, B, N)/(R, B, C)")
+    ideal = ideal / np.linalg.norm(ideal, axis=2, keepdims=True)
+    edges = validate_tree(tree_edges, ideal.shape[-1])
+    angles = vectors_to_angles(ideal.reshape(-1, ideal.shape[-1]), edges)
+    frozen = np.zeros_like(angles, dtype=bool)
+    frozen_words = np.zeros_like(angles, dtype=np.int64)
+    num_stages = max(1, min(int(stages), angles.size))
+    batch = (angles.size + num_stages - 1) // num_stages
+    scale = 1 << (int(brot) - 1)
+    total_iterations = 0
+    total_evaluations = 0
+    error = float("inf")
+
+    for _ in range(num_stages):
+        remaining = np.flatnonzero(~frozen.ravel())
+        if not len(remaining):
+            break
+        current_words = angles_to_words(angles, int(brot))
+        decoded = angles_to_vectors(angles, edges)
+        amplitudes = _angle_amplitudes(angles, edges, decoded)
+        displacement = np.mod(current_words / float(scale) - angles + 1.0, 2.0) - 1.0
+        leverage = np.linalg.norm(current_weights, axis=2).reshape(-1, 1)
+        sensitivity = np.abs(displacement) * amplitudes * leverage
+        # lexsort's final key is primary: descending sensitivity, then the
+        # stable flat index makes every tie deterministic.
+        order = np.lexsort((remaining, -sensitivity.ravel()[remaining]))
+        chosen = remaining[order[: min(batch, len(remaining))]]
+        frozen.ravel()[chosen] = True
+        frozen_words.ravel()[chosen] = current_words.ravel()[chosen]
+        angles.ravel()[chosen] = frozen_words.ravel()[chosen] / float(scale)
+        angles, current_weights, error, iterations, evaluations = (
+            _refit_unfrozen_angles_and_weights(
+                angles,
+                frozen,
+                current_weights,
+                edges,
+                S,
+                tei,
+                maxiter=refit_iterations,
+            )
+        )
+        total_iterations += iterations
+        total_evaluations += evaluations
+
+    words = frozen_words.reshape(
+        ideal.shape[0], ideal.shape[1], ideal.shape[2] - 1
+    )
+    return ProgressiveFit(
+        words=words,
+        weights=current_weights,
+        error_2=error,
+        stages=num_stages,
+        iterations=total_iterations,
+        evaluations=total_evaluations,
+    )
+
+
+@dataclass(frozen=True)
 class GlobalWordFit:
     """Result of :func:`refine_words_global_error`."""
 
@@ -778,6 +1023,127 @@ class OffsetFit:
     E_gap: float
     lambda_eff: float
     iterations: int
+
+
+@dataclass(frozen=True)
+class GaugeFit:
+    """Orthogonal column-gauge polish that preserves the represented tensors."""
+
+    weights: FloatArray
+    offsets: FloatArray
+    lambda_h2: float
+    rotations: int
+    sweeps: int
+
+
+def _lambda_h2(weights: npt.ArrayLike, offsets: npt.ArrayLike) -> float:
+    w = np.asarray(weights, dtype=np.float64)
+    native = np.asarray(offsets, dtype=np.float64)
+    if w.ndim != 3 or native.shape != (w.shape[0], w.shape[2]):
+        raise ValueError("weights/offsets must have shapes (R, B, C)/(R, C)")
+    submitted_identity = native + np.sum(w, axis=1)
+    lcu_terms = np.sum(np.abs(w), axis=1) + np.abs(submitted_identity)
+    return 0.25 * float(np.dot(lcu_terms.ravel(), lcu_terms.ravel()))
+
+
+def orthogonal_gauge_polish(
+    weights: npt.ArrayLike,
+    offsets: npt.ArrayLike,
+    *,
+    min_lambda_h2: float = 0.0,
+    max_sweeps: int = 1,
+    grid_points: int = 25,
+) -> GaugeFit:
+    """Lower the two-body LCU norm by deterministic column Jacobi rotations.
+
+    For each ``rho``, the same orthogonal rotation is applied to the ``C``
+    columns of lowercase weights and native offsets. This preserves
+    ``sum_c X_c tensor X_c`` and ``sum_c Woff_c X_c`` exactly in float64, so
+    both reconstruction errors and the one-body spectrum are gauge invariant.
+    ``min_lambda_h2`` reserves the strict official ``Lambda > 49`` margin.
+    """
+    polished_w = np.asarray(weights, dtype=np.float64).copy()
+    polished_offsets = np.asarray(offsets, dtype=np.float64).copy()
+    if polished_w.ndim != 3 or polished_offsets.shape != (
+        polished_w.shape[0], polished_w.shape[2]
+    ):
+        raise ValueError("weights/offsets must have shapes (R, B, C)/(R, C)")
+    points = max(5, int(grid_points) | 1)
+    total = _lambda_h2(polished_w, polished_offsets)
+    minimum = max(0.0, float(min_lambda_h2))
+    rotations = 0
+    completed_sweeps = 0
+
+    for _ in range(max(0, int(max_sweeps))):
+        changed = False
+        for rho in range(polished_w.shape[0]):
+            for left in range(polished_w.shape[2] - 1):
+                for right in range(left + 1, polished_w.shape[2]):
+                    left_w = polished_w[rho, :, left].copy()
+                    right_w = polished_w[rho, :, right].copy()
+                    left_offset = float(polished_offsets[rho, left])
+                    right_offset = float(polished_offsets[rho, right])
+
+                    def pair_value(angle: float) -> float:
+                        cosine, sine = np.cos(angle), np.sin(angle)
+                        trial_left = cosine * left_w + sine * right_w
+                        trial_right = -sine * left_w + cosine * right_w
+                        trial_left_offset = cosine * left_offset + sine * right_offset
+                        trial_right_offset = -sine * left_offset + cosine * right_offset
+                        left_identity = trial_left_offset + float(np.sum(trial_left))
+                        right_identity = trial_right_offset + float(np.sum(trial_right))
+                        left_term = float(np.sum(np.abs(trial_left))) + abs(left_identity)
+                        right_term = float(np.sum(np.abs(trial_right))) + abs(right_identity)
+                        return 0.25 * (left_term * left_term + right_term * right_term)
+
+                    old_pair = pair_value(0.0)
+                    grid = np.linspace(-0.25 * np.pi, 0.25 * np.pi, points)
+                    values = np.asarray([pair_value(float(angle)) for angle in grid])
+                    feasible = total - old_pair + values >= minimum - 1e-12
+                    if not np.any(feasible):
+                        continue
+                    feasible_values = np.where(feasible, values, np.inf)
+                    best_index = int(np.argmin(feasible_values))
+                    best_angle = float(grid[best_index])
+                    best_pair = float(values[best_index])
+
+                    # Refine a grid minimum when the Lambda floor is inactive.
+                    low = float(grid[max(0, best_index - 1)])
+                    high = float(grid[min(points - 1, best_index + 1)])
+                    if low < high and total - old_pair + best_pair > minimum + 1e-7:
+                        scalar = minimize_scalar(
+                            pair_value,
+                            bounds=(low, high),
+                            method="bounded",
+                            options={"xatol": 1e-10, "maxiter": 32},
+                        )
+                        scalar_pair = float(scalar.fun)
+                        if (
+                            scalar_pair < best_pair
+                            and total - old_pair + scalar_pair >= minimum - 1e-12
+                        ):
+                            best_angle, best_pair = float(scalar.x), scalar_pair
+
+                    if best_pair >= old_pair - 1e-13 or abs(best_angle) <= 1e-14:
+                        continue
+                    cosine, sine = np.cos(best_angle), np.sin(best_angle)
+                    polished_w[rho, :, left] = cosine * left_w + sine * right_w
+                    polished_w[rho, :, right] = -sine * left_w + cosine * right_w
+                    polished_offsets[rho, left] = cosine * left_offset + sine * right_offset
+                    polished_offsets[rho, right] = -sine * left_offset + cosine * right_offset
+                    total += best_pair - old_pair
+                    rotations += 1
+                    changed = True
+        completed_sweeps += 1
+        if not changed:
+            break
+    return GaugeFit(
+        weights=polished_w,
+        offsets=polished_offsets,
+        lambda_h2=float(total),
+        rotations=rotations,
+        sweeps=completed_sweeps,
+    )
 
 
 def _offset_metrics_and_gradient(
@@ -1028,11 +1394,95 @@ def magnitude_order(vectors: npt.ArrayLike) -> tuple[int, ...]:
 def load_factorization_arrays(
     factorization: str | Path | Mapping[str, npt.ArrayLike],
 ) -> dict[str, np.ndarray]:
-    """Copy the five submitted factorization arrays without pickle support."""
+    """Load either research or submission factorization coordinates.
+
+    Research checkpoints use ``U, w, Woff``, where ``Woff`` is the native
+    identity offset. Submission archives instead use ``U, W, H2_I``, where
+    uppercase ``W`` is lowercase :math:`w` and
+    ``H2_I = Woff + sum_b(w)``. The returned dictionary always uses the
+    submission names. ``H1_I`` and ``Hsym_lower`` are copied when present;
+    callers that only evaluate angle words may fill them with placeholders,
+    because the official verifier replaces both with its fixed shifts.
+
+    Arrays are copied and pickle loading is never enabled. This routine is
+    deliberately shape-generic in ``(R, B, C)``.
+    """
     if isinstance(factorization, Mapping):
-        return {key: np.array(factorization[key]) for key in FACTORIZATION_KEYS}
-    with np.load(Path(factorization), allow_pickle=False) as archive:
-        return {key: np.array(archive[key]) for key in FACTORIZATION_KEYS}
+        raw = {str(key): np.array(value) for key, value in factorization.items()}
+        source = "factorization"
+    else:
+        path = Path(factorization)
+        with np.load(path, allow_pickle=False) as archive:
+            raw = {key: np.array(archive[key]) for key in archive.files}
+        source = str(path)
+
+    if "U" not in raw:
+        raise KeyError(f"{source} has no 'U' entry")
+    research_coordinates = "w" in raw or "Woff" in raw
+    if research_coordinates:
+        missing = [key for key in ("w", "Woff") if key not in raw]
+        if missing:
+            raise KeyError(f"{source} has incomplete research coordinates; missing {missing}")
+        weights = np.asarray(raw["w"])
+        offsets = np.asarray(raw["Woff"])
+        if weights.ndim != 3:
+            raise ValueError(f"{source}: w must have shape (R, B, C)")
+        if offsets.shape != (weights.shape[0], weights.shape[2]):
+            raise ValueError(
+                f"{source}: Woff shape {offsets.shape} != {(weights.shape[0], weights.shape[2])}"
+            )
+        # Sum the rounded lowercase weights, exactly as native_inputs will
+        # when it recovers the native identity offset from submitted arrays.
+        stored_weights = np.asarray(weights, dtype=np.float32)
+        stored_sum = np.sum(np.asarray(stored_weights, dtype=np.float64), axis=1)
+        params = {
+            "U": np.array(raw["U"]),
+            "W": stored_weights,
+            "H2_I": np.asarray(
+                np.asarray(offsets, dtype=np.float64) + stored_sum, dtype=np.float32
+            ),
+            # Retain the continuous research coordinates for build_table's
+            # optimizer. _complete_submission_arrays deliberately drops them
+            # before anything is passed to the official verifier.
+            "w": np.asarray(weights, dtype=np.float64),
+            "Woff": np.asarray(offsets, dtype=np.float64),
+        }
+    else:
+        missing = [key for key in _CORE_FACTORIZATION_KEYS if key not in raw]
+        if missing:
+            raise KeyError(f"{source} has no {missing} entries")
+        params = {key: np.array(raw[key]) for key in _CORE_FACTORIZATION_KEYS}
+
+    u = np.asarray(params["U"])
+    weights = np.asarray(params["W"])
+    h2_i = np.asarray(params["H2_I"])
+    if u.ndim != 3 or weights.ndim != 3 or u.shape[:2] != weights.shape[:2]:
+        raise ValueError(f"{source}: U/W must have shapes (R, B, N)/(R, B, C)")
+    expected_h2 = (weights.shape[0], weights.shape[2])
+    if h2_i.shape != expected_h2:
+        raise ValueError(f"{source}: H2_I shape {h2_i.shape} != {expected_h2}")
+    if min(*u.shape, weights.shape[2]) < 1:
+        raise ValueError(f"{source}: factorization dimensions must be positive")
+    if not all(np.all(np.isfinite(array)) for array in (u, weights, h2_i)):
+        raise ValueError(f"{source}: factorization arrays must be finite")
+    if np.any(np.linalg.norm(np.asarray(u, dtype=np.float64), axis=2) == 0.0):
+        raise ValueError(f"{source}: U must not contain zero vectors")
+    for key in ("H1_I", "Hsym_lower"):
+        if key in raw:
+            params[key] = np.array(raw[key])
+    return params
+
+
+def _complete_submission_arrays(params: Mapping[str, npt.ArrayLike]) -> dict[str, np.ndarray]:
+    """Add verifier-ignored shift placeholders to core factorization arrays."""
+    completed = {key: np.array(value) for key, value in params.items()}
+    num_orbitals = int(np.shape(completed["U"])[-1])
+    completed.setdefault("H1_I", np.asarray(0.0, dtype=np.float32))
+    completed.setdefault(
+        "Hsym_lower",
+        np.zeros(num_orbitals * (num_orbitals + 1) // 2, dtype=np.float32),
+    )
+    return {key: completed[key] for key in FACTORIZATION_KEYS}
 
 
 def round_submitted_weights(
@@ -1085,7 +1535,8 @@ def evaluate(
     ``identity_offsets`` is the verifier-native ``W_rho_c``; the submitted
     ``H2_I`` is therefore ``identity_offsets + sum_b(weights)``.
     """
-    params = load_factorization_arrays(factorization)
+    loaded_params = load_factorization_arrays(factorization)
+    params = _complete_submission_arrays(loaded_params)
     if weights is not None:
         params["W"] = np.asarray(weights, dtype=np.float32)
     native_w = None if identity_offsets is None else np.asarray(identity_offsets, dtype=np.float64)
@@ -1120,7 +1571,7 @@ def save_candidate(
     """Save a verifier-ready research NPZ plus its angle words and bit width."""
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    params = load_factorization_arrays(factorization)
+    params = _complete_submission_arrays(load_factorization_arrays(factorization))
     if weights is not None:
         params["W"] = np.asarray(weights, dtype=np.float32)
     if identity_offsets is not None:
@@ -1230,7 +1681,404 @@ def _one_body_words(
     )
 
 
-def build_table(data_dir: str | Path, brot: int, profile: str = "balanced") -> dict[str, Any]:
+def _compressed_profile_settings(profile: str, brot: int) -> dict[str, Any]:
+    if int(brot) not in range(8, 13):
+        raise ValueError("build_table supports brot 8 through 12")
+    settings = {
+        "fast": {
+            "stages": 4,
+            "stage_iters": 1,
+            "projector_radii": (1,),
+            "global_iters": 10,
+            "global_word_rounds": 0,
+            "max_word_changes": 0,
+            "gauge_sweeps": 1,
+        },
+        "balanced": {
+            "stages": 8,
+            "stage_iters": 2,
+            "projector_radii": (1, 2),
+            "global_iters": 24,
+            "global_word_rounds": 1,
+            "max_word_changes": 192,
+            "gauge_sweeps": 1,
+        },
+        "thorough": {
+            "stages": 12,
+            "stage_iters": 4,
+            "projector_radii": (1, 2, 2),
+            "global_iters": 48,
+            "global_word_rounds": 2,
+            "max_word_changes": 384,
+            "gauge_sweeps": 2,
+        },
+    }
+    if profile not in settings:
+        raise ValueError(f"unknown profile {profile!r}; choose fast, balanced, or thorough")
+    return settings[profile]
+
+
+def _build_factorization_table(
+    data_dir: str | Path,
+    brot: int,
+    profile: str,
+    factorization: str | Path | Mapping[str, npt.ArrayLike],
+) -> dict[str, Any]:
+    """Compressed-factorization implementation behind :func:`build_table`."""
+    started = time.perf_counter()
+    brot = int(brot)
+    settings = _compressed_profile_settings(profile, brot)
+    baseline, _, _, _, tree = _build_inputs(data_dir)
+    verifier_root = Path(data_dir).expanduser().resolve() / "verifiers"
+    loaded_params = load_factorization_arrays(factorization)
+    params = _complete_submission_arrays(loaded_params)
+
+    # load_inputs supplies the fixed official shifts/reference while keeping
+    # the submitted (R,B,C) lowercase weights and native identity offsets.
+    verifier = importlib.import_module("dfthcsos.verify")
+    inputs = verifier.load_inputs(params)
+    ideal = np.asarray(params["U"], dtype=np.float64)
+    ideal /= np.linalg.norm(ideal, axis=2, keepdims=True)
+    if ideal.shape[-1] != len(tree) + 1:
+        raise ValueError(
+            f"factorization has N={ideal.shape[-1]}, but the official tree has N={len(tree) + 1}"
+        )
+    target_weights = np.asarray(loaded_params.get("w", inputs.w), dtype=np.float64)
+    target_offsets = np.asarray(loaded_params.get("Woff", inputs.W), dtype=np.float64)
+
+    progressive = progressive_quantize_factorization(
+        ideal,
+        target_weights,
+        tree,
+        brot,
+        inputs.S,
+        inputs.ref["tei"],
+        stages=int(settings["stages"]),
+        refit_iterations=int(settings["stage_iters"]),
+    )
+
+    def decode(two_words: IntArray) -> FloatArray:
+        return words_to_vectors(
+            two_words.reshape(-1, two_words.shape[-1]), tree, brot
+        ).reshape(ideal.shape)
+
+    def exact_error(vectors: FloatArray, weights: npt.ArrayLike) -> float:
+        error, _ = two_body_error_and_gradient(
+            vectors, weights, inputs.S, inputs.ref["tei"], gradient=False
+        )
+        return float(error)
+
+    def globally_fit(
+        two_words: IntArray,
+        first_weights: npt.ArrayLike,
+        iterations: int,
+    ) -> tuple[FloatArray, FloatArray, float]:
+        vectors = decode(two_words)
+        initial = np.asarray(first_weights, dtype=np.float64)
+        gram = refit_weights(ideal, vectors, target_weights, rcond=1e-9)
+        if exact_error(vectors, gram) < exact_error(vectors, initial):
+            initial = gram
+        if iterations:
+            initial = refit_weights_global(
+                vectors,
+                initial,
+                inputs.S,
+                inputs.ref["tei"],
+                maxiter=int(iterations),
+                ridge=1e-11,
+                anchor=initial,
+            ).weights
+        stored = np.asarray(initial, dtype=np.float32)
+        return vectors, stored.astype(np.float64), exact_error(vectors, stored)
+
+    # The original projector objective remains a useful discrete local pass.
+    # It is evaluated as a challenger, so it can never discard a better
+    # progressive solution under the exact global error.
+    projected_words = np.asarray(progressive.words, dtype=np.int64).copy()
+    for radius in settings["projector_radii"]:
+        for rho in range(ideal.shape[0]):
+            projected_words[rho] = refine_projector_group(
+                projected_words[rho],
+                ideal[rho],
+                target_weights[rho],
+                tree,
+                brot,
+                radius=int(radius),
+                passes=1,
+            )
+
+    global_iters = int(settings["global_iters"])
+    two_vectors, fitted, fitted_error = globally_fit(
+        progressive.words, progressive.weights, global_iters
+    )
+    projected_vectors, projected_weights, projected_error = globally_fit(
+        projected_words, target_weights, max(6, global_iters // 2)
+    )
+    if projected_error < fitted_error - 1e-12:
+        two_words = projected_words
+        two_vectors, fitted, fitted_error = (
+            projected_vectors,
+            projected_weights,
+            projected_error,
+        )
+    else:
+        two_words = np.asarray(progressive.words, dtype=np.int64)
+
+    word_rounds = int(settings["global_word_rounds"])
+    word_changes = 0
+    if word_rounds:
+        word_fit = refine_words_global_error(
+            two_words,
+            ideal,
+            fitted,
+            tree,
+            brot,
+            inputs.S,
+            inputs.ref["tei"],
+            radius=1,
+            max_rounds=word_rounds,
+            max_changes=int(settings["max_word_changes"]),
+        )
+        if word_fit.changes:
+            trial_vectors, trial_weights, trial_error = globally_fit(
+                word_fit.words, fitted, max(6, global_iters // 2)
+            )
+            if trial_error < fitted_error - 1e-12:
+                two_words = word_fit.words
+                two_vectors, fitted, fitted_error = (
+                    trial_vectors,
+                    trial_weights,
+                    trial_error,
+                )
+                word_changes = word_fit.changes
+
+    # A deterministic line polish spends error_2 margin moving back toward
+    # the compressed continuous weights. The offset optimizer below evaluates
+    # lambda_eff for the best LCU candidates rather than trusting the proxy.
+    error_cap = 0.01935
+    weight_candidates: list[FloatArray] = [np.asarray(fitted, dtype=np.float64)]
+    line_candidates: list[tuple[float, float, FloatArray]] = []
+    for blend in np.linspace(0.0, 1.0, 25):
+        trial = np.asarray(
+            (1.0 - blend) * fitted + blend * target_weights, dtype=np.float32
+        ).astype(np.float64)
+        error = exact_error(two_vectors, trial)
+        if error <= error_cap:
+            line_candidates.append((_lambda_h2(trial, target_offsets), error, trial))
+    line_candidates.sort(key=lambda item: (item[0], item[1]))
+    seen = {np.asarray(weight_candidates[0], dtype=np.float32).tobytes()}
+    for _, _, candidate in line_candidates:
+        key = np.asarray(candidate, dtype=np.float32).tobytes()
+        if key not in seen:
+            weight_candidates.append(candidate)
+            seen.add(key)
+        if len(weight_candidates) >= 3:
+            break
+
+    offset_candidates: list[
+        tuple[float, FloatArray, FloatArray, npt.NDArray[np.float32], OffsetFit]
+    ] = []
+    for candidate in weight_candidates:
+        stored_w, _, actual_offsets = round_submitted_weights(candidate, target_offsets)
+        candidate_error = exact_error(two_vectors, stored_w)
+        if candidate_error > max(error_cap, fitted_error + 1e-8):
+            continue
+        factors = reconstruct_x(two_vectors, stored_w)
+        offset_fit = refit_identity_offsets(
+            factors,
+            stored_w,
+            actual_offsets,
+            inputs.ref["h1_thc"],
+            inputs.S,
+            inputs.beta_1,
+            inputs.ref["electrons"],
+            inputs.ref["ecore"],
+            inputs.energy_upper,
+            target_gap=3.922,
+            maxiter=30,
+            polish_steps=48,
+        )
+        if offset_fit.E_gap >= 3.920 and offset_fit.Lambda > 49.01:
+            offset_candidates.append(
+                (
+                    offset_fit.lambda_eff,
+                    np.asarray(stored_w, dtype=np.float64),
+                    np.asarray(offset_fit.offsets, dtype=np.float64),
+                    stored_w,
+                    offset_fit,
+                )
+            )
+    if not offset_candidates:
+        # Preserve diagnostics for an infeasible continuous input instead of
+        # failing the sweep before the official evaluator reports its metrics.
+        stored_w, _, actual_offsets = round_submitted_weights(fitted, target_offsets)
+        factors = reconstruct_x(two_vectors, stored_w)
+        offset_fit = refit_identity_offsets(
+            factors,
+            stored_w,
+            actual_offsets,
+            inputs.ref["h1_thc"],
+            inputs.S,
+            inputs.beta_1,
+            inputs.ref["electrons"],
+            inputs.ref["ecore"],
+            inputs.energy_upper,
+            target_gap=3.922,
+            maxiter=30,
+            polish_steps=48,
+        )
+        offset_candidates.append(
+            (
+                offset_fit.lambda_eff,
+                np.asarray(stored_w, dtype=np.float64),
+                np.asarray(offset_fit.offsets, dtype=np.float64),
+                stored_w,
+                offset_fit,
+            )
+        )
+    offset_candidates.sort(key=lambda item: item[0])
+    _, pre_gauge_w, pre_gauge_offsets, _, best_offset_fit = offset_candidates[0]
+
+    lambda_h1 = best_offset_fit.Lambda - _lambda_h2(pre_gauge_w, pre_gauge_offsets)
+    gauge = orthogonal_gauge_polish(
+        pre_gauge_w,
+        pre_gauge_offsets,
+        min_lambda_h2=max(0.0, 49.02 - lambda_h1),
+        max_sweeps=int(settings["gauge_sweeps"]),
+    )
+    stored_weights, stored_h2_i, actual_offsets = round_submitted_weights(
+        gauge.weights, gauge.offsets
+    )
+    gauge_error = exact_error(two_vectors, stored_weights)
+    if gauge_error > max(0.01945, fitted_error + 2e-6):
+        stored_weights, stored_h2_i, actual_offsets = round_submitted_weights(
+            pre_gauge_w, pre_gauge_offsets
+        )
+        gauge = GaugeFit(
+            weights=pre_gauge_w,
+            offsets=pre_gauge_offsets,
+            lambda_h2=_lambda_h2(pre_gauge_w, pre_gauge_offsets),
+            rotations=0,
+            sweeps=0,
+        )
+
+    # Diagnostic no-refit point: direct error-aware rounding of the supplied
+    # continuous factorization, with its submitted scalar coordinates.
+    no_refit_two_words = quantize_vectors(
+        ideal.reshape(-1, ideal.shape[-1]), tree, brot, radius=2
+    ).reshape(*ideal.shape[:2], ideal.shape[-1] - 1)
+    no_refit_vectors = decode(no_refit_two_words)
+    no_refit_one = _one_body_words(
+        inputs,
+        no_refit_vectors,
+        inputs.w,
+        inputs.W,
+        tree,
+        brot,
+        1,
+    )
+    no_refit_words = np.vstack(
+        (no_refit_one, no_refit_two_words.reshape(-1, no_refit_two_words.shape[-1]))
+    )
+    metrics_without_refit = evaluate(
+        params,
+        no_refit_words,
+        tree,
+        brot,
+        verifier_root=verifier_root,
+    )
+
+    one_words = _one_body_words(
+        inputs,
+        two_vectors,
+        stored_weights,
+        actual_offsets,
+        tree,
+        brot,
+        2 if profile != "fast" else 1,
+    )
+    words = np.vstack((one_words, two_words.reshape(-1, two_words.shape[-1]))).astype(
+        np.int64, copy=False
+    )
+    metrics = evaluate(
+        params,
+        words,
+        tree,
+        brot,
+        weights=stored_weights,
+        identity_offsets=actual_offsets,
+        verifier_root=verifier_root,
+    )
+    if gauge.rotations and (
+        metrics["Lambda"] <= 49.0
+        or metrics["E_gap"] < 3.9200
+        or metrics["lambda_eff"] > best_offset_fit.lambda_eff + 1e-4
+    ):
+        stored_weights, stored_h2_i, actual_offsets = round_submitted_weights(
+            pre_gauge_w, pre_gauge_offsets
+        )
+        one_words = _one_body_words(
+            inputs,
+            two_vectors,
+            stored_weights,
+            actual_offsets,
+            tree,
+            brot,
+            2 if profile != "fast" else 1,
+        )
+        words = np.vstack(
+            (one_words, two_words.reshape(-1, two_words.shape[-1]))
+        ).astype(np.int64, copy=False)
+        metrics = evaluate(
+            params,
+            words,
+            tree,
+            brot,
+            weights=stored_weights,
+            identity_offsets=actual_offsets,
+            verifier_root=verifier_root,
+        )
+        gauge = GaugeFit(
+            weights=pre_gauge_w,
+            offsets=pre_gauge_offsets,
+            lambda_h2=_lambda_h2(pre_gauge_w, pre_gauge_offsets),
+            rotations=0,
+            sweeps=0,
+        )
+    feasible = bool(
+        metrics["error_1"] <= 0.0195
+        and metrics["error_2"] <= 0.0195
+        and metrics["E_gap"] >= 3.9200
+        and metrics["Lambda"] > 49.0
+    )
+    return {
+        "words": words,
+        "tree_edges": np.asarray(tree, dtype=np.int64),
+        "W": np.asarray(stored_weights, dtype=np.float32),
+        "H2_I": np.asarray(stored_h2_i, dtype=np.float32),
+        "metrics": metrics,
+        "metrics_without_refit": metrics_without_refit,
+        "feasible": feasible,
+        "brot": brot,
+        "profile": profile,
+        "shape": tuple(int(value) for value in target_weights.shape),
+        "runtime_s": float(time.perf_counter() - started),
+        "diagnostics": {
+            "progressive_stages": progressive.stages,
+            "progressive_iterations": progressive.iterations,
+            "progressive_evaluations": progressive.evaluations,
+            "progressive_error_2": progressive.error_2,
+            "post_global_error_2": fitted_error,
+            "global_word_changes": word_changes,
+            "gauge_rotations": gauge.rotations,
+            "gauge_sweeps": gauge.sweeps,
+        },
+    }
+
+
+def _build_baseline_table(
+    data_dir: str | Path, brot: int, profile: str = "balanced"
+) -> dict[str, Any]:
     """Build one deterministic best-known DFTHC-SOS word/weight table.
 
     Parameters
@@ -1378,10 +2226,31 @@ def build_table(data_dir: str | Path, brot: int, profile: str = "balanced") -> d
     }
 
 
+def build_table(
+    data_dir: str | Path,
+    brot: int,
+    profile: str = "balanced",
+    factorization: str | Path | Mapping[str, npt.ArrayLike] | None = None,
+) -> dict[str, Any]:
+    """Build a deterministic angle-word table for any ``(R, B, C)`` shape.
+
+    ``factorization=None`` retains the legacy baseline code path byte for
+    byte. A supplied factorization may use either research coordinates
+    ``U, w, Woff`` or submission coordinates ``U, W, H2_I``. The generic
+    compressed-factorization optimizer is implemented separately so changes
+    to it cannot perturb the published baseline table fingerprints.
+    """
+    if factorization is None:
+        return _build_baseline_table(data_dir, brot, profile)
+    return _build_factorization_table(data_dir, brot, profile, factorization)
+
+
 __all__ = [
+    "GaugeFit",
     "GlobalWeightFit",
     "GlobalWordFit",
     "OffsetFit",
+    "ProgressiveFit",
     "angles_to_vectors",
     "angles_to_words",
     "build_table",
@@ -1390,7 +2259,9 @@ __all__ = [
     "load_factorization_arrays",
     "log_depth_tree",
     "magnitude_order",
+    "orthogonal_gauge_polish",
     "path_tree",
+    "progressive_quantize_factorization",
     "projector_loss",
     "projector_reconstruction_loss",
     "quantize_vectors",

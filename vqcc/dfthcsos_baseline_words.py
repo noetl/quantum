@@ -34,6 +34,8 @@ from pathlib import Path
 
 import numpy as np
 
+from vqcc.formulas import E_GAP_FLOOR_HA, FROBENIUS_TOLERANCE_HA, LAMBDA_FLOOR_HA
+
 METHODS = ("baseline12", "nearest", "codex")
 WEIGHT_KEYS = ("U", "W", "H2_I", "H1_I", "Hsym_lower")
 
@@ -139,7 +141,10 @@ def table_fingerprint(words, tree_edges, w, h2_i) -> dict[str, str]:
 
 
 def validate_table(table: dict, brot: int, base: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-    """Fail closed (ValueError) unless ``table`` has the shapes/ranges of the baseline's shape.
+    """Fail closed (ValueError) unless ``table`` is a consistent factorization of any shape.
+
+    ``W`` is ``(R, B, C)``, ``H2_I`` ``(R, C)``, ``words`` ``(76 + R*B, 75)``; the shape is read
+    from ``W`` (the baseline only fixes the tree size and orbital count).
 
     Returns the normalised arrays ``words`` (int64), ``tree_edges`` (int64), ``W``/``H2_I``
     (float32).
@@ -172,9 +177,10 @@ def validate_table(table: dict, brot: int, base: dict[str, np.ndarray]) -> dict[
         visited.add(child)
     if tree.shape != base["tree_edges"].shape:
         raise ValueError("tree_edges shape differs from the baseline")
-    if w.shape != base["W"].shape or h2.shape != base["H2_I"].shape:
-        raise ValueError(f"W/H2_I shapes {w.shape}/{h2.shape} differ from the baseline's "
-                         f"{base['W'].shape}/{base['H2_I'].shape}")
+    if w.ndim != 3 or min(w.shape) < 1:
+        raise ValueError(f"W must be a non-empty (R, B, C) array, got shape {w.shape}")
+    if h2.shape != (w.shape[0], w.shape[2]):
+        raise ValueError(f"H2_I shape {h2.shape} != (R, C) = {(w.shape[0], w.shape[2])}")
     rank, bases = w.shape[0], w.shape[1]
     expected_rows = NUM_ANGLES + 1 + rank * bases
     if words.shape != (expected_rows, NUM_ANGLES):
@@ -183,6 +189,16 @@ def validate_table(table: dict, brot: int, base: dict[str, np.ndarray]) -> dict[
         raise ValueError(f"words must lie in [0, 2**{brot})")
     return {"words": words.astype(np.int64), "tree_edges": tree.astype(np.int64),
             "W": w.astype(np.float32), "H2_I": h2.astype(np.float32)}
+
+
+def factorization_info(w, h2_i) -> dict:
+    """Shape ``(R, B, C)`` and the sha256 of the (float32) factorization weights."""
+
+    shape = [int(v) for v in np.shape(w)]
+    d = hashlib.sha256()
+    for a in (w, h2_i):
+        d.update(np.ascontiguousarray(a, dtype=np.float32).tobytes())
+    return {"shape_RBC": shape, "factorization_sha256": d.hexdigest()}
 
 
 def load_words_npz(path, brot: int) -> dict:
@@ -222,7 +238,7 @@ def build_submission_weights(table: dict, brot: int, base: dict[str, np.ndarray]
 
 
 def get_table(data_dir, brot: int, method: str = "baseline12", profile: str = "default",
-              words_npz=None) -> dict:
+              words_npz=None, c_truncate=None, c_refit_iters: int = 600) -> dict:
     """``get_words`` plus provenance: ``words``, ``tree_edges``, ``weights``, ``info`` dict."""
 
     data_dir = Path(data_dir)
@@ -230,6 +246,8 @@ def get_table(data_dir, brot: int, method: str = "baseline12", profile: str = "d
         raise ValueError(f"unknown words method {method!r}; choose from {METHODS}")
     if words_npz is not None and method == "codex":
         raise ValueError("--words-npz and --words codex are mutually exclusive")
+    if c_truncate is not None and (method != "codex" or words_npz is not None):
+        raise ValueError("--c-truncate needs --words codex (and no --words-npz)")
     info: dict = {"method": "words-npz" if words_npz is not None else method}
     if words_npz is not None or method == "codex":
         base = load_baseline(data_dir)
@@ -243,17 +261,33 @@ def get_table(data_dir, brot: int, method: str = "baseline12", profile: str = "d
                 raise ValueError(
                     "--words codex needs vqcc/dfthcsos_words.py (the separate quantizer job); "
                     "it is not in this checkout") from exc
-            table = dfthcsos_words.build_table(data_dir, brot, profile)
+            if c_truncate is not None:
+                from vqcc import dfthcsos_fit  # type: ignore
+                table = dfthcsos_fit.c_truncate_table(data_dir, brot, int(c_truncate),
+                                                      int(c_refit_iters), profile)
+                met = table.get("metrics", {})
+                # the competition limits (the table's own `feasible` flag keeps a 0.5 mHa margin)
+                if not (met.get("error_1", 1.0) <= FROBENIUS_TOLERANCE_HA
+                        and met.get("error_2", 1.0) <= FROBENIUS_TOLERANCE_HA
+                        and met.get("E_gap", 0.0) > E_GAP_FLOOR_HA
+                        and met.get("Lambda", 0.0) > LAMBDA_FLOOR_HA):
+                    raise ValueError("the C-truncated table violates a competition limit "
+                                     f"(metrics {_jsonable(met)})")
+                info["c_truncate"] = _jsonable(table["c_truncate"])
+            else:
+                table = dfthcsos_words.build_table(data_dir, brot, profile)
             info["profile"] = profile
         clean = validate_table(table, brot, base)
         info["metrics"] = _jsonable(table.get("metrics", {}))
         info.update(table_fingerprint(clean["words"], clean["tree_edges"], clean["W"],
                                       clean["H2_I"]))
+        info.update(factorization_info(clean["W"], clean["H2_I"]))
         weights = build_submission_weights(clean, brot, base)
         return {"words": clean["words"], "tree_edges": clean["tree_edges"],
                 "weights": weights, "info": info}
     words, tree, weights = get_words(data_dir, brot, method)
     info.update(table_fingerprint(words, tree, weights["W"], weights["H2_I"]))
+    info.update(factorization_info(weights["W"], weights["H2_I"]))
     return {"words": words, "tree_edges": tree, "weights": weights, "info": info}
 
 

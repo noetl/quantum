@@ -7,6 +7,7 @@ import importlib.util
 import io
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import types
@@ -378,6 +379,8 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(report["words_table"]["method"], "words-npz")
             self.assertEqual(report["words_table"]["words_npz"], str(path))
             self.assertEqual(report["params"]["brot"], 11)
+            self.assertEqual(report["shape_RBC"], [2, 3, 4])
+            self.assertEqual(len(report["factorization_sha256"]), 64)
             with np.load(tmp / "o" / "d.dev" / "submission.npz") as z:
                 np.testing.assert_array_equal(z["W"], table["W"])
                 self.assertEqual(z["U"].shape, (2, 3, 76))
@@ -482,6 +485,144 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn("refused", text)
             self.assertFalse((tmp / "out").exists())
+
+
+class CTruncateArgumentTests(unittest.TestCase):
+    """Refusals happen before any data is touched (no data dir needed)."""
+
+    def _run(self, argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = _module().main(argv)
+        return code, out.getvalue()
+
+    def test_c_truncate_needs_codex_words(self):
+        for extra in ([], ["--words", "nearest"], ["--words", "codex", "--words-npz", "x.npz"]):
+            code, text = self._run(["--c-truncate", "30", *extra])
+            self.assertEqual(code, 2)
+            self.assertIn("--c-truncate needs --words codex", text)
+
+    def test_c_truncate_values_validated(self):
+        code, text = self._run(["--words", "codex", "--c-truncate", "0"])
+        self.assertEqual(code, 2)
+        self.assertIn("--c-truncate must be >= 1", text)
+        code, text = self._run(["--words", "codex", "--c-truncate", "5", "--c-refit-iters", "-1"])
+        self.assertEqual(code, 2)
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self._run(["--words", "codex", "--c-truncate", "thirty"])
+
+    def test_save_table_must_be_outside_repo_or_under_submissions(self):
+        code, text = self._run(["--words", "codex", "--save-table",
+                                str(ROOT / "tasks" / "table.npz")])
+        self.assertEqual(code, 2)
+        self.assertIn("not under submissions/", text)
+        with tempfile.TemporaryDirectory() as tmp:  # outside the repo: passes this check
+            code, text = self._run(["--data-dir", str(Path(tmp) / "nope"), "--save-table",
+                                    str(Path(tmp) / "t.npz")])
+            self.assertEqual(code, 2)
+            self.assertIn("blocked", text)  # got past --save-table to the data check
+
+    def test_save_table_refuses_output_collisions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "subs" / "dfthcsos"  # does not exist yet (fresh run)
+            dev = out.with_name(out.name + ".dev")
+            clashes = [out, out / "submission.npz", out / "ANGLE_0.npy",
+                       out.with_name(out.name + ".report.json"),
+                       dev, dev / "submission.npz", dev / "ANGLE_0.npy",
+                       dev.with_name(dev.name + ".report.json"),
+                       out.with_name(out.name + ".part") / "submission.npz",
+                       out.with_name(out.name + ".old"),
+                       out.with_name(out.name + ".old") / "submission.npz",
+                       out.with_name(out.name + ".report.json.part"),
+                       Path(tmp) / "subs" / "x" / ".." / "dfthcsos" / "submission.npz"]
+            for st in clashes:
+                with self.subTest(save_table=str(st)):
+                    code, text = self._run(["--data-dir", str(Path(tmp) / "nope"), "--out",
+                                            str(out), "--save-table", str(st)])
+                    self.assertEqual(code, 2)
+                    self.assertIn("collides with the output", text)
+                    self.assertIn("Nothing was written.", text)
+                    self.assertNotIn("blocked", text)
+            self.assertFalse((Path(tmp) / "subs").exists())
+            # --out already ending in .dev: no .dev.dev candidate, but itself is guarded.
+            code, text = self._run(["--data-dir", str(Path(tmp) / "nope"), "--out", str(dev),
+                                    "--save-table", str(dev / "submission.npz")])
+            self.assertEqual(code, 2)
+            self.assertIn("collides with the output", text)
+            # Safe siblings (outside the repo, and under submissions/) get past this check.
+            safe = [Path(tmp) / "subs" / "table.npz", Path(tmp) / "subs" / "dfthcsos-table.npz",
+                    ROOT / "submissions" / "dfthcsos-collision-test-table.npz"]
+            for st in safe:
+                with self.subTest(safe=str(st)):
+                    code, text = self._run(["--data-dir", str(Path(tmp) / "nope"), "--out",
+                                            str(out), "--save-table", str(st)])
+                    self.assertEqual(code, 2)
+                    self.assertIn("blocked", text)  # reached the data check
+                    self.assertFalse(st.exists())
+
+    def test_save_table_rechecked_after_final_out_name(self):
+        src = GENERATE.read_text(encoding="utf-8")
+        recheck = src.index("_save_table_refusal(save_table, [out])")
+        self.assertLess(src.index('out = out.with_name(out.name + ".dev")'), recheck)
+        self.assertLess(recheck, src.index("publish_dir_pair(out, staged, report_path, report)"))
+        self.assertLess(src.index("publish_dir_pair(out, staged, report_path, report)"),
+                        src.index("os.replace(tmp_table, save_table)"))
+        self.assertIn('od.with_name(od.name + ".old")', src)
+
+
+class CTruncateGateAndBlasTests(unittest.TestCase):
+    def _get_table(self, metrics):
+        from unittest import mock
+        from vqcc import dfthcsos_baseline_words as bw, dfthcsos_fit
+        with mock.patch.object(bw, "load_baseline", return_value={}), \
+                mock.patch.object(dfthcsos_fit, "c_truncate_table",
+                                  return_value={"metrics": metrics, "c_truncate": {}}):
+            return bw.get_table("unused", 10, "codex", "thorough", None, 30, 1)
+
+    def test_gate_refuses_over_limit_and_missing_metrics(self):
+        ok = {"error_1": 0.005, "error_2": 0.0201, "E_gap": 4.0, "Lambda": 298.0}
+        for bad in (ok,
+                    {**ok, "error_2": 0.0201},
+                    {k: v for k, v in ok.items() if k != "error_2"},
+                    {**ok, "error_2": 0.0195, "Lambda": 49.0},
+                    {**ok, "error_2": 0.0195, "E_gap": 3.914898},
+                    {}):
+            with self.assertRaisesRegex(ValueError, "violates a competition limit"):
+                self._get_table(bad)
+
+    def test_blas_env_pinned_and_restored(self):
+        import subprocess
+        code = (
+            "import importlib.util, os, sys\n"
+            f"sys.argv = ['g', '--c-truncate', '3']\n"
+            f"spec = importlib.util.spec_from_file_location('g', {str(GENERATE)!r})\n"
+            "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+            "names = m._BLAS_VARS\n"
+            "assert {'VECLIB_MAXIMUM_THREADS', 'BLIS_NUM_THREADS'} <= set(names)\n"
+            "assert m.BLAS_PINNED and all(os.environ[n] == '1' for n in names), 'not pinned'\n"
+            "assert m.main(['--c-truncate', '3']) == 2\n"  # early refusal path
+            "assert os.environ['OMP_NUM_THREADS'] == '7', os.environ['OMP_NUM_THREADS']\n"
+            "assert all(n not in os.environ for n in names if n != 'OMP_NUM_THREADS')\n"
+            "print('OK')\n")
+        env = {**os.environ, "OMP_NUM_THREADS": "7", "PYTHONPATH": str(ROOT)}
+        for n in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
+                  "BLIS_NUM_THREADS"):
+            env.pop(n, None)
+        res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True,
+                             text=True, cwd=str(ROOT))
+        self.assertIn("OK", res.stdout, res.stderr)
+
+    def test_abbreviated_flag_is_rejected(self):
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()):
+                _module().main(["--words", "codex", "--c-trunc", "30"])
+
+    def test_save_table_writes_via_part_rename(self):
+        # the write block uses <name>.part.npz then os.replace
+        src = GENERATE.read_text(encoding="utf-8")
+        self.assertIn('save_table.name + ".part.npz"', src)
+        self.assertIn("os.replace(tmp_table, save_table)", src)
 
 
 if __name__ == "__main__":
