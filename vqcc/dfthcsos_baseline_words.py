@@ -263,9 +263,12 @@ def get_table(data_dir, brot: int, method: str = "baseline12", profile: str = "d
                 from vqcc import dfthcsos_fit  # type: ignore
                 table = dfthcsos_fit.c_truncate_table(data_dir, brot, int(c_truncate),
                                                       int(c_refit_iters), profile)
-                if not table.get("feasible"):
-                    raise ValueError("the C-truncated table is infeasible "
-                                     f"(metrics {_jsonable(table.get('metrics'))})")
+                met = table.get("metrics", {})
+                # the competition limits (the table's own `feasible` flag keeps a 0.5 mHa margin)
+                if not (met.get("error_1", 1.0) <= 0.020 and met.get("error_2", 1.0) <= 0.020
+                        and met.get("E_gap", 0.0) > 3.914898 and met.get("Lambda", 0.0) > 49.0):
+                    raise ValueError("the C-truncated table violates a competition limit "
+                                     f"(metrics {_jsonable(met)})")
                 info["c_truncate"] = _jsonable(table["c_truncate"])
             else:
                 table = dfthcsos_words.build_table(data_dir, brot, profile)
