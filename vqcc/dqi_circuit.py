@@ -8,13 +8,19 @@ A. forward unnormalised Berlekamp-Massey over S_0..S_{n-1}; every step keeps its
 B. Omega = Lam * S mod x^t, stored IN PLACE in S_0..S_{t-1} (no fresh register; S is restored
    by an exact reverse in D);
 C. Chien search over all m positions, constant in-place multipliers, a zero test, one
-   field inverse, and ``gf2_phase_by_product(w, 1/u, mask=E_j)`` (0 Toffoli);
+   field inverse, and ``gf2_phase_by_product(w, 1/u, mask=E_j)``
+   (0 Toffoli);
 D. undo the in-place Omega (S restored);
 E. the exact reverse of A.
 
+Every GF product is the own 42-AND multiplier ``vqcc.gf4096_mul.ixor_mul42`` (``multiplier=
+"mul42"``, the default for degree 12) instead of kickmix's 63-Toffoli ``ixor_gf2_mul``.
+``DqiParams(**ROUND2)`` rebuilds the previous (round 2) circuit exactly.
+
 Physical validity: no syndrome-dependent qubit is ever measured in the Z basis.  The only
 measurements are X-basis ``HMR`` / ``del_and`` / ``del_gf2_*`` measurement-based
-uncomputations whose outcomes feed Clifford/phase fix-ups.  Classical control uses only
+uncomputations (including the ``del_and`` inside the 42-AND multiplier and the HMR deletion
+of the BM ``c`` register) whose outcomes feed Clifford/phase fix-ups.  Classical control uses only
 the E_j input bits (``mask=``) and those uncomputation outcomes.
 """
 
@@ -32,6 +38,12 @@ class DqiParams:
     n: int = 70
     degree: int = 12
     inverse: str = "auto"  # "auto" | "codex" (degree 12 only, 75 Toffoli) | "kickmix" (315)
+    # "auto" (= mul42 for degree 12, else kickmix) | "mul42" (own 42-AND multiplier; other degrees
+    # use the same engine with a schoolbook table, test-only) | "kickmix" (63 Toffoli)
+    multiplier: str = "auto"
+    # "auto" (= readable with the codex inverse) | "readable": 1/Lam_0 in place on Lam_0, which is
+    # moved back to the polynomial basis while g lives (75 qubits) | "copy": out of place (87)
+    omega_inverse: str = "auto"
 
     @property
     def t(self) -> int:
@@ -51,6 +63,28 @@ class DqiParams:
             return "codex" if self.degree == 12 else "kickmix"
         return self.inverse
 
+    @property
+    def mul_impl(self) -> str:
+        if self.multiplier == "auto":
+            return "mul42" if self.degree == 12 else "kickmix"
+        if self.multiplier not in ("mul42", "kickmix"):
+            raise ValueError(f"unknown multiplier {self.multiplier!r}")
+        return self.multiplier
+
+    @property
+    def omega_inverse_impl(self) -> str:
+        if self.omega_inverse == "auto":
+            return "readable" if self.inverse_impl == "codex" else "copy"
+        if self.omega_inverse not in ("readable", "copy"):
+            raise ValueError(f"unknown omega_inverse {self.omega_inverse!r}")
+        if self.omega_inverse == "readable" and self.inverse_impl != "codex":
+            raise ValueError("omega_inverse='readable' needs the codex inverse")
+        return self.omega_inverse
+
+
+ROUND2 = dict(multiplier="kickmix", omega_inverse="copy")
+"""``DqiParams(**ROUND2)`` reproduces the round-2 circuit (Q 2,730, T 916,412) exactly."""
+
 
 class _Inverse:
     """Small interface over the two inverse implementations (``init`` / ``delete``)."""
@@ -63,13 +97,16 @@ class _Inverse:
             from vqcc.gf4096_inverse import del_gf_inverse, init_gf_inverse
             self._init, self._del = init_gf_inverse, del_gf_inverse
 
-    def init(self, x, in_place: bool = True):
+    def init(self, x, in_place: bool = True, readable: bool = False):
         """``y = 1/x``.  ``in_place`` (default) rewrites ``x`` (idle while the inverse lives);
-        ``in_place=False`` leaves ``x`` readable (12 more qubits)."""
+        ``in_place=False`` leaves ``x`` readable (12 more qubits); ``readable=True`` (codex) is
+        in place but moves ``x`` back to the polynomial basis while the inverse lives (read-only)."""
 
         if self.impl == "codex":
-            h = self._init(self.b, x, self.field, in_place=in_place)
+            h = self._init(self.b, x, self.field, in_place=in_place, readable=readable)
             return h.y, h
+        if readable:
+            raise ValueError("readable needs the codex inverse")
         y, scaffold = self.b.init_gf2_inverse_with_scaffold(x, field=self.field)
         return y, (y, scaffold)
 
@@ -117,9 +154,19 @@ class _Builder:
             self.hook(name, self)
         return self.stop_after == name
 
+    def mul(self, x, y, target):
+        """``target ^= x * y`` with the configured multiplier."""
+
+        if self.p.mul_impl == "mul42":
+            from vqcc.gf4096_mul import ixor_mul42
+
+            ixor_mul42(self.b, x, y, target, field=self.field)
+        else:
+            self.b.ixor_gf2_mul(x, y, target=target, field=self.field)
+
     def mul_acc(self, pairs, target):
         for x, y in pairs:
-            self.b.ixor_gf2_mul(x, y, target=target, field=self.field)
+            self.mul(x, y, target)
 
     def mbu_sum(self, target, pairs):
         """Uncompute ``target = sum x*y`` for free: HMR + one phase fix-up per product."""
@@ -191,10 +238,16 @@ class _Builder:
         def update():
             binv, tok = self.inv.init(bq)
             c = self.alloc(p.degree)
-            b.init_gf2_mul(slot, binv, target=c, field=self.field)
-            for i in range(top + 1):
-                b.ixor_gf2_mul(c, bt[i], target=lam[i], field=self.field)
-            b.del_gf2_mul(slot, binv, target=c, field=self.field)
+            if p.mul_impl == "mul42":
+                self.mul(slot, binv, c)  # c was reset to |0> by alloc
+                for i in range(top + 1):
+                    self.mul(c, bt[i], lam[i])
+                self.mbu_sum(c, [(slot, binv)])  # HMR + phase fix-up, 0 Toffoli
+            else:
+                b.init_gf2_mul(slot, binv, target=c, field=self.field)
+                for i in range(top + 1):
+                    b.ixor_gf2_mul(c, bt[i], target=lam[i], field=self.field)
+                b.del_gf2_mul(slot, binv, target=c, field=self.field)
             b.free(c)
             self.inv.delete(bq, tok)
 
@@ -282,8 +335,12 @@ class _Builder:
         caller-owned 12-qubit register that is |0> before and after; 2 x 63 Toffoli."""
 
         b = self.b
-        b.init_gf2_mul(c, sk, target=tmp, field=self.field)
-        b.ixor_gf2_mul(cinv, tmp, target=sk, field=self.field)
+        if self.p.mul_impl == "mul42":
+            self.mul(c, sk, tmp)  # tmp is |0>
+            self.mul(cinv, tmp, sk)
+        else:
+            b.init_gf2_mul(c, sk, target=tmp, field=self.field)
+            b.ixor_gf2_mul(cinv, tmp, target=sk, field=self.field)
         for q in range(self.p.degree):
             b.swap(sk[q], tmp[q])  # tmp is exactly |0> again; reused for the next k (no R)
 
@@ -308,7 +365,10 @@ class _Builder:
         could occur, leaving ``tmp`` dirty: outside the official distribution."""
 
         t, S = self.p.t, self.S
-        g, tok = self.inv.init(lam[0], in_place=False)
+        if self.p.omega_inverse_impl == "readable":
+            g, tok = self.inv.init(lam[0], in_place=True, readable=True)
+        else:
+            g, tok = self.inv.init(lam[0], in_place=False)
         tmp = self.alloc(self.p.degree)
         if forward:
             for k in reversed(range(t)):

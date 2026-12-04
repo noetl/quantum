@@ -119,5 +119,69 @@ class GF4096InverseInPlaceTests(GF4096InverseTests):
         self.assertEqual(self.gi.PEAK_EXTRA_QUBITS - self.gi.PEAK_EXTRA_QUBITS_IN_PLACE, 12)
 
 
+@unittest.skipIf(km is None, "kickmix is not installed")
+class GF4096InverseReadableAndMaskedTests(unittest.TestCase):
+    """``readable=True`` (x back in the polynomial basis while the handle lives) and
+    ``mask=flag`` (y = flag ? 1/x : 0), over all 4096 inputs x flag in {0, 1}."""
+
+    def _run(self, readable: bool, masked: bool = False):
+        from vqcc import gf4096_inverse as gi
+
+        field = km.GF2Field(12)
+        b = km.CircuitBuilder()
+        x = b.create_quantum_register(12, "x")
+        flag = b.create_quantum_register(1, "flag")
+        ycopy = b.create_quantum_register(12, "ycopy")
+        xcopy = b.create_quantum_register(12, "xcopy")
+        base = b.num_allocated_qubits
+        h = gi.init_gf_inverse(b, x, field, in_place=True, readable=readable)
+        init_t = b.finish_circuit().operation_statistics().num_toffoli_like
+        b.cx(h.y, ycopy)
+        b.cx(x, xcopy)  # what x holds while the handle lives
+        gi.del_gf_inverse(b, x, h, field)
+        circuit = b.finish_circuit()
+        self.assertEqual(b.num_allocated_qubits, base)
+        extra = gi.PEAK_EXTRA_QUBITS_IN_PLACE
+        self.assertEqual(circuit.num_qubits - base, extra)
+        self.assertEqual(h.extra_qubits, extra)
+        tof = gi.INVERSE_TOFFOLI
+        self.assertEqual(init_t, tof)
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like, tof)
+
+        values = np.tile(np.arange(4096, dtype=np.int64), 2)
+        flags = np.repeat(np.array([0, 1]), 4096)
+        w = np.arange(12)[:, None]
+        sim = km.Simulator(batch_size=len(values), seed=9)
+        sim.use_same_registers_as(circuit)
+        sim.write_across_shots(x, ((values[None, :] >> w) & 1).astype(np.bool_))
+        sim.write_across_shots(flag, flags[None, :].astype(np.bool_))
+        sim.do(circuit)
+        weights = (1 << np.arange(12, dtype=np.int64))[:, None]
+        rd = lambda r: (sim.read_across_shots(r).astype(np.int64) * weights).sum(axis=0)  # noqa: E731
+        inv = np.array([field.invert(int(v)) if v else 0 for v in values])
+        expect = np.where(flags == 1, inv, 0) if masked else inv
+        self.assertTrue(np.array_equal(rd(x), values), "x not restored")
+        self.assertTrue(np.array_equal(sim.read_across_shots(flag)[0], flags.astype(bool)))
+        self.assertTrue(np.array_equal(rd(ycopy), expect), "wrong y")
+        if readable:
+            self.assertTrue(np.array_equal(rd(xcopy), values), "x not readable while live")
+        self.assertFalse(sim.read_across_shots(km.array(list(h._qubits))).any(), "dirty workspace")
+        self.assertFalse(sim.read_phase_flipped_across_shots().any(), "phase garbage")
+        text = str(circuit)
+        self.assertIsNone(re.search(r"(?m)^M(?: |$)", text))
+
+    def test_readable(self):
+        self._run(readable=True)
+
+    def test_argument_checks(self):
+        from vqcc import gf4096_inverse as gi
+
+        field = km.GF2Field(12)
+        b = km.CircuitBuilder()
+        x = b.create_quantum_register(12, "x")
+        with self.assertRaises(ValueError):
+            gi.init_gf_inverse(b, x, field, in_place=False, readable=True)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -16,7 +16,7 @@ except ImportError:  # pragma: no cover
 from vqcc.dqi_decoder_model import Field, Params, random_error, syndromes
 
 if km is not None:
-    from vqcc.dqi_circuit import DqiParams, _Builder, build_dqi_circuit
+    from vqcc.dqi_circuit import ROUND2, DqiParams, _Builder, build_dqi_circuit
 
 
 def simulate(circuit, p: Params, f: Field, errors, mbuc, batch=None):
@@ -50,10 +50,10 @@ def simulate(circuit, p: Params, f: Field, errors, mbuc, batch=None):
 
 @unittest.skipIf(km is None, "kickmix not installed")
 class SmallInstances(unittest.TestCase):
-    def check(self, m, n, degree, shots, inverse="kickmix", seed=0):
+    def check(self, m, n, degree, shots, inverse="kickmix", seed=0, **kw):
         p = Params(m=m, n=n, degree=degree)
         f = Field(p)
-        circuit = build_dqi_circuit(DqiParams(m=m, n=n, degree=degree, inverse=inverse))
+        circuit = build_dqi_circuit(DqiParams(m=m, n=n, degree=degree, inverse=inverse, **kw))
         rng = np.random.default_rng(seed)
         errors = [random_error(f, rng, int(rng.integers(0, p.t + 1))) for _ in range(shots)]
         errors += [random_error(f, rng, w) for w in range(p.t + 1)]
@@ -71,11 +71,40 @@ class SmallInstances(unittest.TestCase):
     def test_gf16_n4(self):
         self.check(15, 4, 4, 100, seed=2)
 
+    def test_gf16_own_multiplier(self):
+        """Same engine as mul42 (schoolbook table for GF(16)): d-sums, the BM update with the
+        HMR-deleted c, and the in-place Omega rescale all go through ixor_mul42."""
+        _, tof = self.check(15, 6, 4, 150, seed=4, multiplier="mul42")
+        _, tof_k = self.check(15, 6, 4, 20, seed=4)
+        self.assertNotEqual(tof, tof_k)
+
+    def test_gf32_own_multiplier(self):
+        self.check(31, 8, 5, 60, seed=5, multiplier="mul42")
+
     def test_codex_inverse_degree12_small_n(self):
         """Integrated circuit through the Codex/tower inverse path (degree 12 forces m = 4095;
         n = 4, t = 2 keeps the simulation small)."""
-        circuit, tof = self.check(4095, 4, 12, 12, inverse="codex", seed=3)
+        circuit, tof = self.check(4095, 4, 12, 12, inverse="codex", seed=3, **ROUND2)
         self.assertGreater(tof, 0)
+
+    def test_degree12_round3_small_n(self):
+        """Round 3 at degree 12 (n = 4 and n = 6): mul42 everywhere, readable in-place
+        1/Lam_0 for the Omega pass."""
+        dp = DqiParams(m=4095, n=4, degree=12)
+        self.assertEqual((dp.mul_impl, dp.omega_inverse_impl), ("mul42", "readable"))
+        new, _ = self.check(4095, 4, 12, 40, inverse="codex", seed=6)
+        self.check(4095, 6, 12, 30, inverse="codex", seed=7)
+        old = build_dqi_circuit(DqiParams(m=4095, n=4, degree=12, inverse="codex", **ROUND2))
+        t_new = new.operation_statistics().num_toffoli_like
+        t_old = old.operation_statistics().num_toffoli_like
+        self.assertEqual((t_old - t_new) % 21, 0)  # 63 -> 42 per product
+        self.assertGreater(t_old, t_new)
+
+    def test_option_validation(self):
+        with self.assertRaises(ValueError):
+            build_dqi_circuit(DqiParams(m=15, n=4, degree=4, omega_inverse="readable"))
+        with self.assertRaises(ValueError):
+            build_dqi_circuit(DqiParams(m=15, n=4, degree=4, multiplier="bogus"))
 
     def test_rejects_m_not_field_order(self):
         for m in (14, 16, 30, 4095):
@@ -91,9 +120,14 @@ class SmallInstances(unittest.TestCase):
 @unittest.skipIf(km is None, "kickmix not installed")
 class RescaleScratch(unittest.TestCase):
     def test_tmp_exactly_zero_before_free(self):
+        for mult in ("kickmix", "mul42"):
+            with self.subTest(multiplier=mult):
+                self._check(mult)
+
+    def _check(self, mult):
         """``rescale`` on its own: S0 := c*S0 for every nonzero c and every S0 value, and the
         scratch register ``tmp`` is exactly 0 afterwards (read before anything frees it)."""
-        dp = DqiParams(m=15, n=4, degree=4, inverse="kickmix")
+        dp = DqiParams(m=15, n=4, degree=4, inverse="kickmix", multiplier=mult)
         f = Field(Params(m=15, n=4, degree=4))
         bd = _Builder(dp)
         tmp = bd.alloc(4)
@@ -134,10 +168,20 @@ class OpStreamProvenance(unittest.TestCase):
                "BIT_STORE1", "BIT_INVERT", "PUSH_CONDITION", "POP_CONDITION", "NEG", "INFO_TAG"}
 
     def test_scan(self):
+        self._scan(6, 15, 4, "kickmix")
+
+    def test_scan_own_multiplier(self):
+        self._scan(6, 15, 4, "mul42")
+
+    def test_scan_degree12_round3(self):
+        """n = 4, m = 4095, degree 12: mul42, readable Omega inverse."""
+        self._scan(4, 4095, 12, "auto", inverse="codex")
+
+    def _scan(self, n, m, degree, multiplier, inverse="kickmix"):
         from vqcc.kickmix_file import _parse_kmb, iter_kmb_ops, open_kmb
 
-        n, m = 6, 15
-        circuit = build_dqi_circuit(DqiParams(m=m, n=n, degree=4, inverse="kickmix"))
+        circuit = build_dqi_circuit(DqiParams(m=m, n=n, degree=degree, inverse=inverse,
+                                              multiplier=multiplier))
         regs = circuit.register_data
         syn = {q.id for i in range(n) for q in regs[f"S{i}"]}
         written = {b.id for j in range(m) for b in regs[f"E{j}"]}
@@ -195,15 +239,25 @@ class FullInstanceSchema(unittest.TestCase):
         for name, reg in regs.items():
             self.assertEqual(len(reg), 12)
             self.assertTrue(all(isinstance(x, km.q if name[0] == "S" else km.b) for x in reg))
-        self.assertEqual(circuit.operation_statistics().num_toffoli_like, 275116)
+        # d-sums 1890 + updates 1925 + c 70 products x 42, 70 inverses x 75, 69 flags
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like, 193531)
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like,
+                         275116 - (1890 + 1925 + 70) * 21)
+        self.assertEqual(circuit.num_qubits, 2631 + 75 + 12 + 1)  # inverse, c, AND ancilla
         self.assertNotIn("Z_POW", str(circuit.operation_statistics()))
 
+    def test_round2_forward_cost_reproduced(self):
+        circuit = build_dqi_circuit(DqiParams(**ROUND2), stop_after="bm_forward")
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like, 275116)
+        self.assertEqual(circuit.num_qubits, 2718)
+
     def test_inplace_omega_cost(self):
-        """Stage B: 595 products + 35 rescales (2 x 63) + one non-in-place inverse (75), no fresh Omega."""
+        """Stage B: 595 products + 35 rescales (2 products) x 42 + one readable in-place inverse."""
         circuit = build_dqi_circuit(DqiParams(), stop_after="omega")
-        self.assertEqual(circuit.operation_statistics().num_toffoli_like - 275116,
-                         595 * 63 + 35 * 126 + 75)
-        self.assertEqual(circuit.num_qubits, 2630 + 1 + 99)  # alloc 2631 (no f_69) + inverse 87 + tmp 12
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like - 193531,
+                         (595 + 70) * 42 + 75)
+        # alloc 2631 + in-place inverse 75 + tmp 12 + AND ancilla 1 (round 2: 2730)
+        self.assertEqual(circuit.num_qubits, 2631 + 75 + 12 + 1)
 
 
 if __name__ == "__main__":

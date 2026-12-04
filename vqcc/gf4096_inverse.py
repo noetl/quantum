@@ -322,7 +322,12 @@ def _validate(field: km.GF2Field, x: Sequence[object]) -> None:
 
 
 def init_gf_inverse(
-    builder: km.CircuitBuilder, x: km.array, field: km.GF2Field, in_place: bool = False
+    builder: km.CircuitBuilder,
+    x: km.array,
+    field: km.GF2Field,
+    in_place: bool = False,
+    *,
+    readable: bool = False,
 ) -> GFInverseHandle:
     """Allocate and return ``y = x^-1``.
 
@@ -331,18 +336,25 @@ def init_gf_inverse(
     by :func:`del_gf_inverse`.  The caller must not read or write ``x`` in between.  This
     saves 12 qubits and no Toffoli.  Otherwise ``x`` is left unchanged throughout.
 
-    Zero maps to zero.  The returned handle owns all 87 extra qubits (75 when ``in_place``) and must
-    eventually be passed to :func:`del_gf_inverse` with the same builder and
-    input register.
+    ``readable=True`` (requires ``in_place``): after the computation the CNOT network that moved
+    ``x`` into tower coordinates is undone, so ``x`` holds its original polynomial-basis value
+    again and may be READ (used as a control, or transformed temporarily and restored) while the
+    handle lives, but must not be changed.  Deletion first re-applies the network (it is
+    recorded on the tape).  Same 75 extra qubits and 75 Toffoli as ``in_place``, plus CNOTs.
+
+    Zero maps to zero.  The returned handle owns all 87 extra qubits (75 when ``in_place``) and
+    must eventually be passed to :func:`del_gf_inverse` with the same builder and input register.
     """
 
     _validate(field, x)
+    if readable and not in_place:
+        raise ValueError("readable=True requires in_place=True")
     tape = _Tape(builder)
 
     # Polynomial basis -> a + b*w, with a,b in GF(64).
     if in_place:
         tower_x = list(x)
-        _apply_matrix_in_place(tape, tower_x, _TOWER_FROM_POLY_ROWS)
+        to_tower = _apply_matrix_in_place(tape, tower_x, _TOWER_FROM_POLY_ROWS)
     else:
         tower_x = _linear_copy(tape, list(x), _TOWER_FROM_POLY_ROWS)
     a, b = tower_x[:6], tower_x[6:]
@@ -380,6 +392,11 @@ def init_gf_inverse(
     y_qubits = out_low + out_high
     _apply_matrix_in_place(tape, y_qubits, _POLY_FROM_TOWER_ROWS)
     y = km.array(y_qubits)
+
+    if readable:
+        # Every AND is done and the tower coordinates of x are intact; move x back to the
+        # polynomial basis.  Recorded, so deletion re-applies the forward map first.
+        _undo_cx_sequence(tape, tower_x, to_tower)
 
     expected = PEAK_EXTRA_QUBITS_IN_PLACE if in_place else PEAK_EXTRA_QUBITS
     if len(tape.qubits) != expected:
