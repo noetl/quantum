@@ -13,7 +13,7 @@ from vqcc import dfthcsos_plan as plan
 
 class AutoSelectionTests(unittest.TestCase):
     def test_expected_choices_per_brot(self):
-        expected = {12: (9, 8), 11: (9, 11), 10: (10, 11), 9: (11, 11)}
+        expected = {12: (9, 8), 11: (10, 6), 10: (11, 6), 9: (11, 10)}
         for brot, (j, anc) in expected.items():
             got_j, got_anc, rows = plan.choose(brot)
             self.assertEqual((got_j, got_anc), (j, anc), f"brot {brot}")
@@ -21,11 +21,11 @@ class AutoSelectionTests(unittest.TestCase):
 
     def test_baseline_point_matches_measured_table(self):
         row = plan.predict(9, 8, 12)
-        self.assertAlmostEqual(row["T"], 2 * 9 * 4083.5 + 13757.0)  # 87,260 as measured
+        self.assertAlmostEqual(row["T"], 2 * 9 * plan.TOFFOLI_BY_ANCILLA[8] + 13757.0)
         self.assertEqual(row["Q"], 742)
         self.assertEqual(row["qubits"], 128)
         row = plan.predict(8, 11, 12)
-        self.assertEqual((row["T"], row["Q"]), (93237.0, 730))  # the reference shape
+        self.assertEqual((row["T"], row["Q"]), (93017.0, 730))  # the reference shape
 
     def test_cap_and_floor(self):
         self.assertIsNone(plan.predict(10, 8, 12))  # 12 + 120 > 128
@@ -35,7 +35,7 @@ class AutoSelectionTests(unittest.TestCase):
                 self.assertLessEqual(r["qubits"], plan.QUBIT_CAP)
 
     def test_fixed_j_picks_best_ancilla_and_fixed_anc_picks_best_j(self):
-        self.assertEqual(plan.choose(12, j=8)[:2], (8, 11))
+        self.assertEqual(plan.choose(12, j=8)[:2], (8, 10))  # 10 and 11 cost the same
         self.assertEqual(plan.choose(12, j=9)[:2], (9, 8))
         j, anc, _ = plan.choose(12, anc=11)
         self.assertEqual((j, anc), (8, 11))
@@ -48,7 +48,7 @@ class AutoSelectionTests(unittest.TestCase):
         heur = {"T": 20000.0, "persistent": 70, "temporary": 300}
         row = plan.predict(9, 8, 12, heur=heur)
         self.assertEqual(row["Q"], 70 + 9 * 12 + 300)
-        self.assertAlmostEqual(row["T"], 2 * 9 * 4083.5 + 20000.0)
+        self.assertAlmostEqual(row["T"], 2 * 9 * plan.TOFFOLI_BY_ANCILLA[8] + 20000.0)
         j, anc, rows = plan.choose(12, heur=heur)
         self.assertEqual(rows[0]["product"], min(r["product"] for r in rows))
 

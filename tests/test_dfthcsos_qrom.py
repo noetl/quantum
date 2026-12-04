@@ -129,10 +129,14 @@ class LoaderTests(unittest.TestCase):
         rng = np.random.default_rng(6)
         table = random_table(rng, 57, 2, 3)
         for max_anc in (None, 5, 4, 3):
-            greedy = q.plan_loader(table, 3, 6, max_anc)
+            greedy = q.plan_loader(table, 3, 6, max_anc, search_diff=False)
             best = q.plan_loader(table, 3, 6, max_anc, exhaustive=True)
             self.assertLessEqual(best.toffoli, greedy.toffoli + 1e-9)
             self.assertLessEqual(greedy.toffoli, best.toffoli * 1.15 + 2)
+            tuned = q.plan_loader(table, 3, 6, max_anc)  # plus the XOR-difference levels
+            self.assertLessEqual(tuned.toffoli, greedy.toffoli + 1e-9)
+            if max_anc is not None:
+                self.assertLessEqual(tuned.ancilla, max_anc)
 
     def test_family_xor_chain(self):
         rng = np.random.default_rng(7)

@@ -445,7 +445,9 @@ def _main(argv: list[str] | None = None) -> int:
                        "max_anc": max_anc, "selection_bits": sel_bits,
                        "circuits": len(circuits)},
             "loaders": [{"kept_levels": list(p.kept), "model_toffoli": p.toffoli,
-                         "ancilla": p.ancilla} for p in plans],
+                         "ancilla": p.ancilla,
+                         "diff_levels": None if p.diff is None else list(p.diff)}
+                        for p in plans],
             "submission_sha256": local_sha,
             "file_sha256": hashes,
             "scores": scores,

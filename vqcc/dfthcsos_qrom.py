@@ -714,7 +714,7 @@ def count_loader(vals, num_addresses: int, n: int, kept, budget: int | None = No
 
 
 def plan_loader(table, brot: int, sel_bits: int, max_anc: int | None = None,
-                exhaustive: bool = False) -> LoaderPlan:
+                exhaustive: bool = False, search_diff: bool = True) -> LoaderPlan:
     """Pick the ``kept`` levels with the fewest expected Toffolis within ``max_anc`` ancillas.
 
     Candidate levels are ``2 .. sel_bits - 1`` (level 1 is a bare literal and the leaf level is
@@ -722,7 +722,8 @@ def plan_loader(table, brot: int, sel_bits: int, max_anc: int | None = None,
     Toffolis).  Otherwise a local search (add, drop or swap one level while the peak fits) runs
     from a few seeds: a cheapest-drop descent to ``max_anc`` levels and the deepest ``r``
     levels with or without one shallow level; ``exhaustive=True`` tries every subset (slow, for
-    tests/offline use).
+    tests/offline use).  With ``search_diff`` the XOR-difference split levels are then improved
+    from the better of ``default_diff`` and "every level" by toggling one level at a time.
     """
 
     vals = pack_rows(table, brot)
@@ -788,8 +789,29 @@ def plan_loader(table, brot: int, sel_bits: int, max_anc: int | None = None,
     if best is None:
         raise ValueError(f"no loader fits in {max_anc} ancillas")
     kept = best
-    t, a = cost(kept)
-    return LoaderPlan(tuple(sorted(kept)), t, a, max_anc)
+    if not search_diff:
+        t, a = cost(kept)
+        return LoaderPlan(tuple(sorted(kept)), t, a, max_anc)
+    # then the XOR-difference split levels: toggle one level while it fits and helps
+    dmemo: dict[frozenset, tuple[float, int]] = {}
+
+    def dcost(diff: frozenset):
+        if diff not in dmemo:
+            dmemo[diff] = count_loader(vals, num_addresses, n, kept, max_anc, diff)
+        return dmemo[diff]
+
+    starts = [default_diff(n, kept), frozenset(range(1, n))]
+    diff = min((d for d in starts if max_anc is None or dcost(d)[1] <= max_anc),
+               key=lambda d: dcost(d)[0], default=starts[0])
+    for _ in range(4):
+        moves = [diff ^ {lv} for lv in range(1, n)]
+        nxt = min((m for m in moves if max_anc is None or dcost(m)[1] <= max_anc),
+                  key=lambda m: dcost(m)[0], default=None)
+        if nxt is None or dcost(nxt)[0] >= dcost(diff)[0] - 1e-9:
+            break
+        diff = nxt
+    t, a = dcost(diff)
+    return LoaderPlan(tuple(sorted(kept)), t, a, max_anc, tuple(sorted(diff)))
 
 
 # --------------------------------------------------------------------------------------------
