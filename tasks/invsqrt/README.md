@@ -256,6 +256,11 @@ failures at every step (`PublishPairTests`).
 Current: Q 103, C 1820.6 (Toffoli 1578 + T/4 242.5), Q x C = 187.5k. A 1% cut of Q or of C
 is worth about 1.9k of score.
 
+- **QROM restricted to reachable addresses: checked, no gain.** With the exhaustive model,
+  the normalised `X` of `x` in `1..MAX_X` reaches all 384 addresses `A` in `[128, 512)`
+  (`np.unique(X >> 13)` has 384 entries, min 128, max 511; the large `A` come from `x` in
+  `[2**18, 2**20)` shifted by one bit-pair), so there is nothing to drop and the circuit is
+  unchanged.
 - **Rotation cost**: the 34 rotations are 970 T = 242.5 Toffoli-eq. (13% of C). Each 2x of
   margin is only 0.56 T x 34; a lower-rotation-count phase (fewer than F = 37 bits) needs a
   different accuracy budget: unexplored.
