@@ -30,8 +30,8 @@ submitted. Detail: [`STATE.md`](https://github.com/noetl/quantum/blob/main/STATE
 | :-- | :-- | :-- |
 | invsqrt | **11.075x** (score 187,519.10; 6.9384x after [PR #38](https://github.com/noetl/quantum/pull/38)) | [PR #42](https://github.com/noetl/quantum/pull/42), merged |
 | dfthcsos | **1.2932x** (score 2,594,884,811.17, `--c-truncate 30`; 1.1994x after [PR #40](https://github.com/noetl/quantum/pull/40)) | [PR #43](https://github.com/noetl/quantum/pull/43), merged |
-| dqi | **4.4959x** (Q 2,676, T 637,226, score 5,435,912,212,891.75; 3.0038x after [PR #41](https://github.com/noetl/quantum/pull/41)) | branch `feat/dqi-chien-round3` (this PR) |
-| **Geometric mean** | **4.0081x** (local calculation = cbrt(11.075 x 4.4959 x 1.2932); 3.5040x with dqi at main's 3.0038x) | |
+| dqi | **4.4959x** (Q 2,676, T 637,226, score 5,435,912,212,891.75; 3.0038x after [PR #41](https://github.com/noetl/quantum/pull/41)) | [PR #45](https://github.com/noetl/quantum/pull/45), merged |
+| **Geometric mean** | **4.0081x** (local calculation = cbrt(11.075 x 4.4959 x 1.2932)) | |
 
 The leaderboard score is the geometric mean of the three per-task ratios (per this page), so this
 is the number comparable to the Track A and B rows above, not a Kaggle measurement.
