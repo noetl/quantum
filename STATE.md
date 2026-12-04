@@ -99,6 +99,14 @@ error-aware quantizer (`vqcc/dfthcsos_words.py`, `--words codex --profile balanc
 --batch-size auto --ancillas auto`): J 10, 11 ancillas, K 8, T 76,741, Q 734, error_2 19.37 mHa
 (limit 20), lambda_eff 49.6689, score 2,797,746,585.77, **1.1994x**, 3 salts PASS.
 
+**dfthcsos round 2 (branch `feat/dfthcsos-round2`, not merged):** `--words codex --brot 10
+--c-truncate 30 --batch-size auto --ancillas auto` decodes that table, SVD-truncates the weights
+per group from C=60 to 30 (column-gauge freedom), refits only `w` (600 L-BFGS its, err2 22.80 ->
+19.54 mHa, packed p<=q loss), re-quantizes with `build_table(..., "thorough", factorization=...)`:
+error_1 5.00, error_2 19.53 mHa, Lambda 298.6164, E_gap 4.0551, lambda_eff 49.0449, T 72,378, Q 731,
+score 2,594,884,811.17, **1.2932x**, 3 salts PASS (details: `tasks/dfthcsos/README.md`). The refit's
+last bits depend on the BLAS thread count, so `generate.py` pins it to 1 for this path.
+
 ## Original invsqrt generator (merged to main in PR #38)
 
 `tasks/invsqrt/generate.py` builds our own piecewise-minimax design (see

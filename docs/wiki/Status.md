@@ -29,9 +29,9 @@ submitted. Detail: [`STATE.md`](https://github.com/noetl/quantum/blob/main/STATE
 | Task | Local ratio vs reference | Where |
 | :-- | :-- | :-- |
 | invsqrt | **6.9384x** (score 299,314.74) | [PR #38](https://github.com/noetl/quantum/pull/38), merged |
-| dfthcsos | **1.1994x** (score 2,797,746,585.77) | [PR #40](https://github.com/noetl/quantum/pull/40), merged |
+| dfthcsos | **1.2932x** (score 2,594,884,811.17, `--c-truncate 30`) | branch `feat/dfthcsos-round2`; 1.1994x on main after [PR #40](https://github.com/noetl/quantum/pull/40) |
 | dqi | **3.0038x** (Q 2,730, T 916,412) | branch `feat/dqi-euclid-decoder` (this PR); 2.368x on main after [PR #39](https://github.com/noetl/quantum/pull/39) |
-| **Geometric mean** | **2.9239x** (local calculation; 2.7011x with dqi at main's 2.368x) | |
+| **Geometric mean** | **2.9982x** (local calculation, 6.9384 x 3.0038 x 1.2932; 2.9239x with dfthcsos at main's 1.1994x) | |
 
 The leaderboard score is the geometric mean of the three per-task ratios (per this page), so this
 is the number comparable to the Track A and B rows above, not a Kaggle measurement.

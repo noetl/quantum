@@ -16,7 +16,7 @@ heuristic(R, B, C, brot)` and `Q_total = 90 + J * brot + max(544, angles_temp)` 
 shape (`R, B, C = 65, 60, 60`). Constraints: every ANGLE_k has at most 128 qubits, `error_1,
 error_2 <= 20 mHa`, `Lambda > 49.0`, `E_gap > 3.914898`.
 
-## Headline result: 1.2930x the reference
+## Headline result: 1.2932x the reference
 
 ```
 python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \
@@ -35,13 +35,26 @@ table in the `--words-npz` layout after all salts pass. The report records `c_tr
 (C, refit iterations, continuous err2 before/after, shapes), the shape and the table metrics.
 
 Official verifier on MS-A2 (`official_full: true`, 3 salts PASS): shape (R,B,C) 65 x 60 x 30, J 10,
-ancilla 11, K 8; error_1 4.95 mHa, error_2 19.53 mHa; Lambda 298.690, E_gap 4.0554, lambda_eff
-49.0528; T 72,378, Q 731; **score 2,595,300,068.36 = 1.2930x** the reference (was 1.1994x).
+ancilla 11, K 8; error_1 5.00 mHa, error_2 19.53 mHa (continuous refit 19.536); Lambda 298.6164,
+E_gap 4.0551, lambda_eff 49.0449; T 72,378, Q 731; **score 2,594,884,811.17 = 1.2932x** the
+reference (was 1.1994x). `submission_sha256`
+57f743d2cd3287c70178c8f7b39f436351a26039c3e26ea27961f546453c55cf, `words_sha256`
+096779276c70c40b889bac7864804cc6171f11d28a5e56ec2e1e43bf9d405982, `weights_sha256`
+d9c7d33583a9d8af93c634fc9d1516d9ccd31c37331dc8401840ddbb7316c3d7.
+
+Determinism: the w-only refit is bitwise reproducible at a fixed BLAS thread count but its last
+bits (and so the words) change with the count: 12 threads gave 2,595,300,068.36 (1.2930x, Lambda
+298.690 in the reviewer's run), 1 thread the 1.2932x above. `generate.py` therefore pins
+`OMP/OPENBLAS/MKL_NUM_THREADS=1` while the table is built (restoring the caller's values before
+the circuits and the verifier), so the result does not depend on the caller's environment;
+the table is built in about 20 minutes. Two full runs (a standalone pipeline run with
+`OMP_NUM_THREADS=1` and `generate.py` launched with `OMP_NUM_THREADS=12`) gave identical words,
+weights and err2 (19.53601509 mHa).
 
 Why C helps: for each group `r` the `[w_r ; w_B,r]` columns have an orthogonal `C x C` gauge
 freedom that leaves error_1, error_2 and E_gap unchanged; an SVD puts the energy in the leading
-directions so the weakest 30 can be cut. The official heuristic T falls 13,157 -> 8,794 for the
-loader-independent part and Q 734 -> 731.
+directions so the weakest 30 can be cut. The official heuristic T falls 13,157 -> 8,794 and
+Q 734 -> 731.
 
 ### Previous headline: 1.1994x (PR #40)
 
@@ -199,7 +212,7 @@ Word tables and auto parameters:
 # --profile is fast | balanced | thorough (default balanced, anything else is refused)
 python tasks/dfthcsos/generate.py --words codex --profile balanced --brot 10 \
     --batch-size auto --ancillas auto
-# 1.2930x: C-truncated factorization (see the headline); --save-table keeps the final table
+# 1.2932x: C-truncated factorization (see the headline); --save-table keeps the final table
 python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \
     --batch-size auto --ancillas auto
 # a prebuilt table npz kept outside the repo (keys words, tree_edges, W, H2_I, brot; brot must match;
