@@ -143,7 +143,9 @@ class DfthcsosWordsTest(unittest.TestCase):
         # H2_I itself is float32, so recovered native offsets agree to its ulp.
         np.testing.assert_allclose(recovered, offsets, atol=2e-6, rtol=0.0)
 
-        submission = load_factorization_arrays(research)
+        submission = load_factorization_arrays(
+            {key: research[key] for key in ("U", "W", "H2_I")}
+        )
         np.testing.assert_array_equal(submission["W"], research["W"])
         np.testing.assert_array_equal(submission["H2_I"], research["H2_I"])
 
