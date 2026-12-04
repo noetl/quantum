@@ -53,6 +53,10 @@ class DqiParams:
     # GF(64) product inside the codex inverse: "auto" (= "rank15") | "rank15": 15 ANDs, 66-AND
     # inverse | "karatsuba": 18 ANDs, 75-AND inverse (round 2 / round 3a)
     inverse_gf64: str = "auto"
+    # "auto" (= "on" with the rank15 codex inverse) | "on": streamed inverse (30 semantic qubits +
+    # one rolling AND ancilla; Omega: 1/Lam_0 copied out and recomputed once to erase the copy) |
+    # "off": every AND target retained until deletion (round 3b B2)
+    inverse_streamed: str = "auto"
 
     @property
     def t(self) -> int:
@@ -106,14 +110,28 @@ class DqiParams:
             raise ValueError(f"unknown inverse_gf64 {self.inverse_gf64!r}")
         return self.inverse_gf64
 
+    @property
+    def inverse_streamed_impl(self) -> bool:
+        ok = self.inverse_impl == "codex" and self.inverse_gf64_impl == "rank15"
+        if self.inverse_streamed == "auto":
+            return ok
+        if self.inverse_streamed not in ("on", "off"):
+            raise ValueError(f"unknown inverse_streamed {self.inverse_streamed!r}")
+        if self.inverse_streamed == "on" and not ok:
+            raise ValueError("inverse_streamed='on' needs the codex inverse with inverse_gf64='rank15'")
+        return self.inverse_streamed == "on"
+
     def variant(self) -> dict:
         """Every option as actually used (resolved "auto" values), for reports."""
 
         codex = self.inverse_impl == "codex"
         return {"m": self.m, "n": self.n, "degree": self.degree, "inverse": self.inverse_impl,
                 "inverse_gf64": self.inverse_gf64_impl if codex else None,
+                "inverse_streamed": self.inverse_streamed_impl if codex else None,
                 "multiplier": self.mul_impl, "chien": self.chien_impl,
-                "omega_inverse": self.omega_inverse_impl, "bm_bound": self.bm_bound_impl}
+                "omega_inverse": ("copy_recompute" if codex and self.inverse_streamed_impl
+                                  else self.omega_inverse_impl),
+                "bm_bound": self.bm_bound_impl}
 
     @property
     def omega_inverse_impl(self) -> str:
@@ -131,17 +149,22 @@ ROUND2 = dict(multiplier="kickmix", chien="mu", omega_inverse="copy", bm_bound="
 """``DqiParams(**ROUND2)`` reproduces the round-2 circuit (Q 2,730, T 916,412) exactly."""
 
 ROUND3A = dict(bm_bound="full", inverse_gf64="karatsuba")
+"""(``inverse_streamed`` resolves to off with the Karatsuba inverse.)"""
+
+ROUND3B_B2 = dict(inverse_streamed="off")
+"""``DqiParams(**ROUND3B_B2)``: round 3b after B1+B2 (commit 8a8bd05: Q 2,711, T 637,094)."""
 """``DqiParams(**ROUND3A)`` reproduces round 3a (commit 6ecd505: Q 2,720, T 728,147) exactly."""
 
 
 class _Inverse:
     """Small interface over the two inverse implementations (``init`` / ``delete``)."""
 
-    def __init__(self, builder, field, impl: str, gf64: str = "rank15"):
+    def __init__(self, builder, field, impl: str, gf64: str = "rank15", streamed: bool = False):
         self.b = builder
         self.field = field
         self.impl = impl
         self.gf64 = gf64
+        self.streamed = streamed
         if impl == "codex":
             from vqcc.gf4096_inverse import del_gf_inverse, init_gf_inverse
             self._init, self._del = init_gf_inverse, del_gf_inverse
@@ -154,7 +177,7 @@ class _Inverse:
 
         if self.impl == "codex":
             h = self._init(self.b, x, self.field, in_place=in_place, readable=readable, mask=mask,
-                           gf64=self.gf64)
+                           gf64=self.gf64, streamed=self.streamed)
             return h.y, h
         if readable or mask is not None:
             raise ValueError("readable / mask need the codex inverse")
@@ -185,7 +208,8 @@ class _Builder:
         self.field = km.GF2Field(p.degree)
         if self.field.primitive_element != 2:
             raise ValueError("alpha = 2 must be primitive")
-        self.inv = _Inverse(self.b, self.field, p.inverse_impl, p.inverse_gf64_impl)
+        self.inv = _Inverse(self.b, self.field, p.inverse_impl, p.inverse_gf64_impl,
+                            p.inverse_streamed_impl)
         b, d, t = self.b, p.degree, p.t
         self.S = [b.create_quantum_register(d, name=f"S{i}") for i in range(p.n)]
         self.E = [b.create_classical_register(d, name=f"E{j}") for j in range(p.m)]
@@ -419,7 +443,15 @@ class _Builder:
         could occur, leaving ``tmp`` dirty: outside the official distribution."""
 
         t, S = self.p.t, self.S
-        if self.p.omega_inverse_impl == "readable":
+        copy = self.p.inverse_streamed_impl
+        if copy:
+            # B4: g = a 12-qubit copy of 1/Lam_0; the (streamed, in-place) inverse is deleted at
+            # once, so it does not overlap tmp.  Recomputed once at the end to erase the copy.
+            g = self.alloc(self.p.degree)
+            y, tok = self.inv.init(lam[0], in_place=True)
+            self.b.cx(y, g)
+            self.inv.delete(lam[0], tok)
+        elif self.p.omega_inverse_impl == "readable":
             g, tok = self.inv.init(lam[0], in_place=True, readable=True)
         else:
             g, tok = self.inv.init(lam[0], in_place=False)
@@ -433,7 +465,18 @@ class _Builder:
                 self.mul_acc([(lam[i], S[k - i]) for i in range(1, k + 1)], S[k])
                 self.rescale(S[k], g, lam[0], tmp)
         self.b.free(tmp)
-        self.inv.delete(lam[0], tok)
+        if copy:
+            y, tok = self.inv.init(lam[0], in_place=True)
+            self.b.cx(y, g)  # g is exactly |0> again
+            self.inv.delete(lam[0], tok)
+            # X-basis HMR of a qubit that is exactly |0>: outcome-independent, no phase fix-up
+            # needed (a nonzero g would show up as phase errors in the simulations).
+            bits = self.b.alloc_bits(self.p.degree)
+            self.b.hmr(g, bits)
+            self.b.free(bits)
+            self.b.free(g)
+        else:
+            self.inv.delete(lam[0], tok)
 
     # -- Chien position --------------------------------------------------------------------
     def chien_position(self, j: int, lam, om):

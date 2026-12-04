@@ -16,7 +16,8 @@ except ImportError:  # pragma: no cover
 from vqcc.dqi_decoder_model import Field, Params, random_error, syndromes
 
 if km is not None:
-    from vqcc.dqi_circuit import ROUND2, ROUND3A, DqiParams, _Builder, build_dqi_circuit
+    from vqcc.dqi_circuit import (ROUND2, ROUND3A, ROUND3B_B2, DqiParams, _Builder,
+                                   build_dqi_circuit)
 
 
 def simulate(circuit, p: Params, f: Field, errors, mbuc, batch=None):
@@ -112,12 +113,23 @@ class SmallInstances(unittest.TestCase):
         """B2: the 66-AND inverse (rank-15 GF(64) products) in every inverse site (BM 2n, Omega 2,
         Chien 4095) saves exactly 9 Toffoli per inverse and simulates correctly."""
         self.assertEqual(DqiParams().inverse_gf64_impl, "rank15")
-        c66, _ = self.check(4095, 4, 12, 40, inverse="codex", seed=10)
+        c66, _ = self.check(4095, 4, 12, 40, inverse="codex", seed=10, **ROUND3B_B2)
         c75, _ = self.check(4095, 4, 12, 10, inverse="codex", seed=10, inverse_gf64="karatsuba")
         t66 = c66.operation_statistics().num_toffoli_like
         t75 = c75.operation_statistics().num_toffoli_like
         n = 4
         self.assertEqual(t75 - t66, 9 * (2 * n + 2 + 4095))
+
+    def test_degree12_streamed_inverse_small_n(self):
+        """B4: streamed inverse everywhere (n = 4 and n = 6); same Toffoli as B2 plus one extra
+        inverse in each Omega pass (+132), fewer qubits."""
+        self.assertTrue(DqiParams().inverse_streamed_impl)
+        cs, _ = self.check(4095, 4, 12, 40, inverse="codex", seed=11)
+        self.check(4095, 6, 12, 30, inverse="codex", seed=12)
+        cb = build_dqi_circuit(DqiParams(m=4095, n=4, degree=12, inverse="codex", **ROUND3B_B2))
+        self.assertEqual(cs.operation_statistics().num_toffoli_like
+                         - cb.operation_statistics().num_toffoli_like, 2 * 66)
+        self.assertLess(cs.num_qubits, cb.num_qubits)
 
     def test_variant_report(self):
         """B3: the report records every option as used (round 3b defaults, ROUND2, ROUND3A)."""
@@ -125,12 +137,19 @@ class SmallInstances(unittest.TestCase):
         self.assertEqual({k: v[k] for k in ("inverse", "inverse_gf64", "multiplier", "chien",
                                             "omega_inverse", "bm_bound")},
                          {"inverse": "codex", "inverse_gf64": "rank15", "multiplier": "mul42",
-                          "chien": "masked", "omega_inverse": "readable", "bm_bound": "half"})
+                          "chien": "masked", "omega_inverse": "copy_recompute",
+                          "bm_bound": "half"})
+        self.assertEqual(DqiParams(**ROUND3B_B2).variant()["omega_inverse"], "readable")
         v2 = DqiParams(**ROUND2).variant()
         self.assertEqual((v2["multiplier"], v2["chien"], v2["omega_inverse"], v2["bm_bound"],
                           v2["inverse_gf64"]), ("kickmix", "mu", "copy", "full", "karatsuba"))
         v3 = DqiParams(**ROUND3A).variant()
-        self.assertEqual((v3["bm_bound"], v3["inverse_gf64"]), ("full", "karatsuba"))
+        self.assertEqual((v3["bm_bound"], v3["inverse_gf64"], v3["inverse_streamed"]),
+                         ("full", "karatsuba", False))
+        self.assertTrue(DqiParams().variant()["inverse_streamed"])
+        self.assertFalse(DqiParams(**ROUND3B_B2).variant()["inverse_streamed"])
+        with self.assertRaises(ValueError):
+            DqiParams(inverse_gf64="karatsuba", inverse_streamed="on").inverse_streamed_impl
         self.assertIsNone(DqiParams(m=15, n=4, degree=4).variant()["inverse_gf64"])
 
     def test_option_validation(self):
@@ -212,6 +231,9 @@ class OpStreamProvenance(unittest.TestCase):
     def test_scan_own_multiplier(self):
         self._scan(6, 15, 4, "mul42")
 
+    def test_scan_degree12_round3b_b2(self):
+        self._scan(4, 4095, 12, "auto", inverse="codex", **ROUND3B_B2)
+
     def test_scan_degree12_round3a(self):
         self._scan(4, 4095, 12, "auto", inverse="codex", inverse_gf64="karatsuba")
 
@@ -286,8 +308,14 @@ class FullInstanceSchema(unittest.TestCase):
         self.assertEqual(circuit.operation_statistics().num_toffoli_like, 166441)
         self.assertEqual(circuit.operation_statistics().num_toffoli_like,
                          193531 - 630 * 42 - 70 * 9)
-        self.assertEqual(circuit.num_qubits, 2631 + 66 + 12 + 1)  # inverse, c, AND ancilla
+        # streamed inverse 30 (+1 rolling AND ancilla, not live together with c), c 12, AND anc
+        self.assertEqual(circuit.num_qubits, 2631 + 30 + 12 + 1)
         self.assertNotIn("Z_POW", str(circuit.operation_statistics()))
+
+    def test_b2_forward_cost_reproduced(self):
+        circuit = build_dqi_circuit(DqiParams(**ROUND3B_B2), stop_after="bm_forward")
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like, 166441)
+        self.assertEqual(circuit.num_qubits, 2631 + 66 + 12 + 1)
 
     def test_b1_only_forward_cost_reproduced(self):
         circuit = build_dqi_circuit(DqiParams(inverse_gf64="karatsuba"), stop_after="bm_forward")
@@ -307,20 +335,22 @@ class FullInstanceSchema(unittest.TestCase):
         """Stage B: 595 products + 35 rescales (2 products) x 42 + one readable in-place inverse."""
         circuit = build_dqi_circuit(DqiParams(), stop_after="omega")
         self.assertEqual(circuit.operation_statistics().num_toffoli_like - 166441,
-                         (595 + 70) * 42 + 66)
-        # alloc 2631 + in-place inverse 66 + tmp 12 + AND ancilla 1 (round 2: 2730)
-        self.assertEqual(circuit.num_qubits, 2631 + 66 + 12 + 1)
+                         (595 + 70) * 42 + 2 * 66)  # B4: 1/Lam_0 computed, copied, recomputed
+        # alloc 2631 + copy of 1/Lam_0 12 + streamed inverse 30 + rolling ancilla 1 (the 12-qubit
+        # tmp + 1 multiplier ancilla only after the inverse is deleted)
+        self.assertEqual(circuit.num_qubits, 2631 + 12 + 30 + 1)
 
     def test_masked_chien_and_total_cost(self):
-        """Stage C: 4095 x (zero test 11 + masked in-place inverse 69); Q peak 2,631 + 11 + 69."""
+        """Stage C: 4095 x (zero test 11 + masked in-place inverse 69); Q peak 2,631 + 11 + 33 + 1
+        (streamed masked inverse + rolling AND ancilla)."""
         chien = build_dqi_circuit(DqiParams(), stop_after="chien")
-        omega = 166441 + (595 + 70) * 42 + 66
+        omega = 166441 + (595 + 70) * 42 + 2 * 66
         self.assertEqual(chien.operation_statistics().num_toffoli_like - omega, 4095 * 80)
-        self.assertEqual(chien.num_qubits, 2631 + 11 + 69)
+        self.assertEqual(chien.num_qubits, 2631 + 11 + 33 + 1)
         full = build_dqi_circuit(DqiParams())
         self.assertEqual(full.operation_statistics().num_toffoli_like,
-                         728147 - 1260 * 42 - 4237 * 9)
-        self.assertEqual(full.num_qubits, 2711)
+                         728147 - 1260 * 42 - 4237 * 9 + 2 * 66)
+        self.assertEqual(full.num_qubits, 2676)
 
 
 if __name__ == "__main__":

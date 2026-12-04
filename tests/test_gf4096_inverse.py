@@ -24,6 +24,7 @@ class GF4096InverseTests(unittest.TestCase):
     IN_PLACE = False
     EXTRA = "PEAK_EXTRA_QUBITS"
     GF64 = "rank15"
+    STREAMED = False
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -38,7 +39,7 @@ class GF4096InverseTests(unittest.TestCase):
         baseline = builder.num_allocated_qubits
 
         cls.handle = gi.init_gf_inverse(builder, cls.x, cls.field, in_place=cls.IN_PLACE,
-                                        gf64=cls.GF64)
+                                        gf64=cls.GF64, streamed=cls.STREAMED)
         cls.init_circuit = builder.finish_circuit()
         cls.peak_extra = builder.num_allocated_qubits - baseline
 
@@ -68,11 +69,16 @@ class GF4096InverseTests(unittest.TestCase):
         gi = self.gi
         init_toffoli = self.init_circuit.operation_statistics().num_toffoli_like
         total_toffoli = self.circuit.operation_statistics().num_toffoli_like
-        tof, extra = gi.inverse_cost(self.GF64, self.IN_PLACE)
+        tof, extra = gi.inverse_cost(self.GF64, self.IN_PLACE, streamed=self.STREAMED)
         self.assertEqual(init_toffoli, tof)
         self.assertEqual(total_toffoli, tof)
         self.assertEqual(total_toffoli - init_toffoli, 0)
-        if self.GF64 == "rank15":
+        if self.STREAMED:
+            self.assertEqual(tof, 66)
+            self.assertEqual(extra, 30 if self.IN_PLACE else 42)
+            # the rolling AND ancilla is the only transient qubit
+            self.assertEqual(self.circuit.num_qubits - 24, extra + 1)
+        elif self.GF64 == "rank15":
             self.assertEqual((tof, extra), (gi.INVERSE_TOFFOLI, getattr(gi, self.EXTRA)))
         else:
             self.assertEqual(tof, 75)
@@ -85,7 +91,8 @@ class GF4096InverseTests(unittest.TestCase):
         full_lines = str(self.circuit).splitlines()
         self.assertEqual(full_lines[: len(before_lines)], before_lines)
         deletion = "\n".join(full_lines[len(before_lines) :])
-        self.assertEqual(len(re.findall(r"(?m)^HMR ", deletion)), tof)
+        # streamed: the ANDs are measurement-uncomputed during init; deletion HMRs the nodes
+        self.assertEqual(len(re.findall(r"(?m)^HMR ", deletion)), 30 if self.STREAMED else tof)
         self.assertIsNone(re.search(r"(?m)^M(?: |$)", deletion), deletion)
 
     def test_all_inputs_and_clean_measurement_uncompute(self) -> None:
@@ -140,6 +147,20 @@ class GF4096InverseKaratsubaInPlaceTests(GF4096InverseTests):
     GF64 = "karatsuba"
 
 
+@unittest.skipIf(km is None, "kickmix is not installed")
+class GF4096InverseStreamedTests(GF4096InverseTests):
+    """B4: streamed semantic nodes, out of place (42 held qubits)."""
+
+    STREAMED = True
+
+
+@unittest.skipIf(km is None, "kickmix is not installed")
+class GF4096InverseStreamedInPlaceTests(GF4096InverseTests):
+    IN_PLACE = True
+    EXTRA = "PEAK_EXTRA_QUBITS_IN_PLACE"
+    STREAMED = True
+
+
 class Rank15Model(unittest.TestCase):
     """Pure-Python checks of the rank-15 GF(64) formula (no kickmix needed)."""
 
@@ -155,6 +176,23 @@ class Rank15Model(unittest.TestCase):
                         z ^= out
                 self.assertEqual(z, gi._gf64_mul_int(a, b), (a, b))
 
+    def test_gf8_triples_all_pairs(self):
+        """The six-AND GF(8) product as (form, form, out) triples (streamed nodes)."""
+        from vqcc import gf4096_inverse as gi
+
+        for a in range(8):
+            for b in range(8):
+                z = 0
+                for fx, fy, out in gi._F8_TRIPLES:
+                    if ((fx & a).bit_count() & (fy & b).bit_count()) & 1:
+                        z ^= out
+                self.assertEqual(z, gi._gf8_mul_int(a, b), (a, b))
+            z = gi._apply_rows_int(a, gi._F8_INV_LINEAR_ROWS)
+            for l, r, out in gi._F8_INV_TERMS:
+                if (a & l) and (a & r):
+                    z ^= out
+            self.assertEqual(z, next((y for y in range(1, 8) if gi._gf8_mul_int(a, y) == 1), 0), a)
+
     def test_costs(self):
         from vqcc import gf4096_inverse as gi
 
@@ -163,6 +201,10 @@ class Rank15Model(unittest.TestCase):
         self.assertEqual(gi.inverse_cost("rank15", True, True), (69, 69))
         self.assertEqual(gi.inverse_cost("karatsuba", True, True), (78, 78))
         self.assertEqual(gi.inverse_cost("karatsuba", False, False), (75, 87))
+        self.assertEqual(gi.inverse_cost("rank15", True, True, streamed=True), (69, 33))
+        self.assertEqual(gi.inverse_cost("rank15", False, False, streamed=True), (66, 42))
+        with self.assertRaises(ValueError):
+            gi.inverse_cost("karatsuba", True, False, streamed=True)
 
 
 @unittest.skipIf(km is None, "kickmix is not installed")
@@ -172,6 +214,7 @@ class GF4096InverseReadableAndMaskedTests(unittest.TestCase):
     variants."""
 
     GF64 = "rank15"
+    STREAMED = False
 
     def _run(self, readable: bool, masked: bool):
         from vqcc import gf4096_inverse as gi
@@ -184,15 +227,16 @@ class GF4096InverseReadableAndMaskedTests(unittest.TestCase):
         xcopy = b.create_quantum_register(12, "xcopy")
         base = b.num_allocated_qubits
         h = gi.init_gf_inverse(b, x, field, in_place=True, readable=readable,
-                               mask=flag[0] if masked else None, gf64=self.GF64)
+                               mask=flag[0] if masked else None, gf64=self.GF64,
+                               streamed=self.STREAMED)
         init_t = b.finish_circuit().operation_statistics().num_toffoli_like
         b.cx(h.y, ycopy)
         b.cx(x, xcopy)  # what x holds while the handle lives
         gi.del_gf_inverse(b, x, h, field)
         circuit = b.finish_circuit()
         self.assertEqual(b.num_allocated_qubits, base)
-        tof, extra = gi.inverse_cost(self.GF64, True, masked)
-        self.assertEqual(circuit.num_qubits - base, extra)
+        tof, extra = gi.inverse_cost(self.GF64, True, masked, self.STREAMED)
+        self.assertEqual(circuit.num_qubits - base, extra + (1 if self.STREAMED else 0))
         self.assertEqual(h.extra_qubits, extra)
         self.assertEqual(init_t, tof)
         self.assertEqual(circuit.operation_statistics().num_toffoli_like, tof)
@@ -245,6 +289,11 @@ class GF4096InverseReadableAndMaskedTests(unittest.TestCase):
 @unittest.skipIf(km is None, "kickmix is not installed")
 class GF4096InverseReadableAndMaskedKaratsubaTests(GF4096InverseReadableAndMaskedTests):
     GF64 = "karatsuba"
+
+
+@unittest.skipIf(km is None, "kickmix is not installed")
+class GF4096InverseReadableAndMaskedStreamedTests(GF4096InverseReadableAndMaskedTests):
+    STREAMED = True
 
 
 if __name__ == "__main__":
