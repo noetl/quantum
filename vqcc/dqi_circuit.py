@@ -47,6 +47,9 @@ class DqiParams:
     # "auto" (= readable with the codex inverse) | "readable": 1/Lam_0 in place on Lam_0, which is
     # moved back to the polynomial basis while g lives (75 qubits) | "copy": out of place (87)
     omega_inverse: str = "auto"
+    # "auto" (= "half") | "half": BM update over i = 0..ceil(r/2) (promise-specific bound, proved
+    # in vqcc.dqi_decoder_model.update_top and asserted there per step) | "full": 0..min(r+1, t)
+    bm_bound: str = "auto"
 
     @property
     def t(self) -> int:
@@ -85,6 +88,14 @@ class DqiParams:
         return self.chien
 
     @property
+    def bm_bound_impl(self) -> str:
+        if self.bm_bound == "auto":
+            return "half"
+        if self.bm_bound not in ("half", "full"):
+            raise ValueError(f"unknown bm_bound {self.bm_bound!r}")
+        return self.bm_bound
+
+    @property
     def omega_inverse_impl(self) -> str:
         if self.omega_inverse == "auto":
             return "readable" if self.inverse_impl == "codex" else "copy"
@@ -95,8 +106,11 @@ class DqiParams:
         return self.omega_inverse
 
 
-ROUND2 = dict(multiplier="kickmix", chien="mu", omega_inverse="copy")
+ROUND2 = dict(multiplier="kickmix", chien="mu", omega_inverse="copy", bm_bound="full")
 """``DqiParams(**ROUND2)`` reproduces the round-2 circuit (Q 2,730, T 916,412) exactly."""
+
+ROUND3A = dict(bm_bound="full")
+"""``DqiParams(**ROUND3A)`` reproduces round 3a (commit 6ecd505: Q 2,720, T 728,147) exactly."""
 
 
 class _Inverse:
@@ -238,9 +252,12 @@ class _Builder:
         Forward order: swap, update, L; reverse order: L, update, swap.
         """
 
+        from vqcc.dqi_decoder_model import update_top
+
         p, b = self.p, self.b
         t = p.t
-        top = min(r + 1, t)
+        top = min(r + 1, t)  # swap range (support of the cyclic window); not shrunk
+        up_top = update_top(r, t, p.bm_bound_impl)  # update range: ceil(r/2) with "half"
 
         def swap():
             if f is None:
@@ -254,12 +271,12 @@ class _Builder:
             c = self.alloc(p.degree)
             if p.mul_impl == "mul42":
                 self.mul(slot, binv, c)  # c was reset to |0> by alloc
-                for i in range(top + 1):
+                for i in range(up_top + 1):
                     self.mul(c, bt[i], lam[i])
                 self.mbu_sum(c, [(slot, binv)])  # HMR + phase fix-up, 0 Toffoli
             else:
                 b.init_gf2_mul(slot, binv, target=c, field=self.field)
-                for i in range(top + 1):
+                for i in range(up_top + 1):
                     b.ixor_gf2_mul(c, bt[i], target=lam[i], field=self.field)
                 b.del_gf2_mul(slot, binv, target=c, field=self.field)
             b.free(c)

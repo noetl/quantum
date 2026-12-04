@@ -16,7 +16,7 @@ except ImportError:  # pragma: no cover
 from vqcc.dqi_decoder_model import Field, Params, random_error, syndromes
 
 if km is not None:
-    from vqcc.dqi_circuit import ROUND2, DqiParams, _Builder, build_dqi_circuit
+    from vqcc.dqi_circuit import ROUND2, ROUND3A, DqiParams, _Builder, build_dqi_circuit
 
 
 def simulate(circuit, p: Params, f: Field, errors, mbuc, batch=None):
@@ -80,6 +80,13 @@ class SmallInstances(unittest.TestCase):
 
     def test_gf32_own_multiplier(self):
         self.check(31, 8, 5, 60, seed=5, multiplier="mul42")
+
+    def test_bm_bound_full_and_half(self):
+        """B1: both update ranges simulate correctly; "half" has fewer Toffoli."""
+        _, t_full = self.check(15, 6, 4, 80, seed=8, bm_bound="full")
+        _, t_half = self.check(15, 6, 4, 80, seed=8, bm_bound="half")
+        self.assertLess(t_half, t_full)
+        self.check(31, 8, 5, 60, seed=9, multiplier="mul42", bm_bound="half")
 
     def test_codex_inverse_degree12_small_n(self):
         """Integrated circuit through the Codex/tower inverse path (degree 12 forces m = 4095;
@@ -242,12 +249,18 @@ class FullInstanceSchema(unittest.TestCase):
         for name, reg in regs.items():
             self.assertEqual(len(reg), 12)
             self.assertTrue(all(isinstance(x, km.q if name[0] == "S" else km.b) for x in reg))
-        # d-sums 1890 + updates 1925 + c 70 products x 42, 70 inverses x 75, 69 flags
-        self.assertEqual(circuit.operation_statistics().num_toffoli_like, 193531)
+        # d-sums 1890 + updates 1295 (B1: i <= ceil(r/2)) + c 70 products x 42, 70 inverses x 75,
+        # 69 flags
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like, 167071)
         self.assertEqual(circuit.operation_statistics().num_toffoli_like,
-                         275116 - (1890 + 1925 + 70) * 21)
+                         193531 - 630 * 42)
         self.assertEqual(circuit.num_qubits, 2631 + 75 + 12 + 1)  # inverse, c, AND ancilla
         self.assertNotIn("Z_POW", str(circuit.operation_statistics()))
+
+    def test_round3a_forward_cost_reproduced(self):
+        circuit = build_dqi_circuit(DqiParams(**ROUND3A), stop_after="bm_forward")
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like, 193531)
+        self.assertEqual(circuit.num_qubits, 2631 + 75 + 12 + 1)
 
     def test_round2_forward_cost_reproduced(self):
         circuit = build_dqi_circuit(DqiParams(**ROUND2), stop_after="bm_forward")
@@ -257,7 +270,7 @@ class FullInstanceSchema(unittest.TestCase):
     def test_inplace_omega_cost(self):
         """Stage B: 595 products + 35 rescales (2 products) x 42 + one readable in-place inverse."""
         circuit = build_dqi_circuit(DqiParams(), stop_after="omega")
-        self.assertEqual(circuit.operation_statistics().num_toffoli_like - 193531,
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like - 167071,
                          (595 + 70) * 42 + 75)
         # alloc 2631 + in-place inverse 75 + tmp 12 + AND ancilla 1 (round 2: 2730)
         self.assertEqual(circuit.num_qubits, 2631 + 75 + 12 + 1)
@@ -265,11 +278,11 @@ class FullInstanceSchema(unittest.TestCase):
     def test_masked_chien_and_total_cost(self):
         """Stage C: 4095 x (zero test 11 + masked in-place inverse 78); Q peak 2,631 + 11 + 78."""
         chien = build_dqi_circuit(DqiParams(), stop_after="chien")
-        omega = 193531 + (595 + 70) * 42 + 75
+        omega = 167071 + (595 + 70) * 42 + 75
         self.assertEqual(chien.operation_statistics().num_toffoli_like - omega, 4095 * 89)
         self.assertEqual(chien.num_qubits, 2631 + 11 + 78)
         full = build_dqi_circuit(DqiParams())
-        self.assertEqual(full.operation_statistics().num_toffoli_like, 728147)
+        self.assertEqual(full.operation_statistics().num_toffoli_like, 728147 - 1260 * 42)
         self.assertEqual(full.num_qubits, 2720)
 
 

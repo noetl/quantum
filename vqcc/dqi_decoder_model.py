@@ -14,6 +14,9 @@ A. Unnormalised Berlekamp-Massey over S_0..S_{n-1} (S_i = sum_j e_j alpha^{(i+1)
      if f: swap(Lam, Bt); swap(b, d)
      c := d / b; Lam_i += c Bt_i; if f: L := r + 1 - L; Bt := x * Bt   (cyclic, mod x^(t+1) - 1)
    Lam is a nonzero scalar multiple of the textbook locator.
+   The update runs over i = 0..update_top(r) = ceil(r/2) (``bm_bound="half"``, round 3b) instead
+   of 0..min(r+1, t) (``"full"``); see :func:`update_top` for the promise-specific proof.  The
+   model ASSERTS on every step that every omitted product c*Bt_i is 0.
 B. Omega_k := sum_{i<=k} Lam_i S_{k-i}, k = 0..t-1, stored IN PLACE in the S registers
    (:func:`omega_inplace_forward`): g = 1/Lam_0 (Lam_0 is a nonzero scalar, not 1); for
    k = t-1..0 (descending, so S_{k-i}, i >= 1, are still the original syndromes):
@@ -88,8 +91,35 @@ def syndromes(f: Field, error: dict[int, int]) -> list[int]:
     return out
 
 
-def bm_forward(f: Field, S: list[int], trace=None):
-    """Steps A.  Returns (Lam, Bt, b, L, slots, flags); asserts the static bounds."""
+def update_top(r: int, t: int, bm_bound: str = "half") -> int:
+    """Last index of the BM update ``Lam_i += c Bt_i`` at step r (0-based).
+
+    ``"full"``: min(r+1, t), the support bound of the cyclic window.  ``"half"``: ceil(r/2) (<= the
+    full bound for every r <= 2t-1).  Proof that the omitted products c*Bt_i (i > ceil(r/2)) are 0
+    for every promised input (syndromes of <= t errors), with L the length BEFORE step r:
+      * c = 0: every omitted product is 0, even where the cyclic Bt has wrapped.
+      * c != 0, no swap: then d != 0, so no swap means 2L > r, i.e. L >= floor(r/2) + 1.  The Bt
+        used is x^(r - r') B (r' the step of the last length change, B the locator before it, deg B
+        <= L_B, L = r' + 1 - L_B), so deg Bt <= r - r' + L_B = r + 1 - L <= ceil(r/2).
+      * swap: the Bt used is the old Lam, deg <= L <= floor(r/2) (swap needs 2L <= r).
+    The degree bounds are those of the textbook (unbounded) BM; the cyclic window equals it
+    whenever c != 0 (no wrap is read; ``test_bound_windows``).  It is promise-specific: it is
+    asserted here, per step, by :func:`bm_forward`.
+    """
+
+    if bm_bound == "full":
+        return min(r + 1, t)
+    if bm_bound == "half":
+        return min((r + 1) // 2, t)
+    raise ValueError(f"unknown bm_bound {bm_bound!r}")
+
+
+def bm_forward(f: Field, S: list[int], trace=None, bm_bound: str = "half"):
+    """Steps A.  Returns (Lam, Bt, b, L, slots, flags); asserts the static bounds.
+
+    With ``bm_bound="half"`` the update is restricted to i <= ceil(r/2) and every omitted
+    product c*Bt_i is asserted to be 0 (so Lam is identical to the ``"full"`` result).
+    """
 
     p = f.p
     t = p.t
@@ -119,8 +149,11 @@ def bm_forward(f: Field, S: list[int], trace=None):
                 Lam[i], Bt[i] = Bt[i], Lam[i]
             b, d = d, b
         c = f.mul(d, f.inv(b))
-        for i in range(sw_top + 1):
+        up_top = update_top(r, t, bm_bound)
+        for i in range(up_top + 1):
             Lam[i] ^= f.mul(c, Bt[i])
+        for i in range(up_top + 1, sw_top + 1):
+            assert f.mul(c, Bt[i]) == 0, f"step {r}: omitted update product c*Bt_{i} != 0"
         if fl:
             L = r + 1 - L
         Bt = [Bt[(k - 1) % W] for k in range(W)]  # Bt := x * Bt (cyclic)
