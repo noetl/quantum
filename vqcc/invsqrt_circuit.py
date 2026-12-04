@@ -521,29 +521,53 @@ def build_invsqrt_circuit(params: InvSqrtParams | None = None, _stop: str | None
     return b.finish_circuit()
 
 
-_BIT_TOKEN = re.compile(r"(?<![A-Za-z0-9_])b(\d+)(?![A-Za-z0-9_])")
+_BIT_NAME = re.compile(r"b(\d+)\Z")
+_TOKEN = re.compile(r"\S+")
 
-
-_BIT_WRITERS = ("HMR", "BIT_STORE0", "BIT_STORE1")
+#: Classical-bit writers and the operand signature (after the opcode, before ``if``):
+#: ``HMR q b``: qubit, written bit.  ``BIT_STORE0/1 b``: written bit.  ``BIT_INVERT b``: toggles
+#: the bit in place (read-modify-write).  Any of them may carry a trailing ``if bM`` (M is read).
+_WRITER_SIGNATURES = {
+    "HMR": ("q", "w"),
+    "BIT_STORE0": ("w",),
+    "BIT_STORE1": ("w",),
+    "BIT_INVERT": ("m",),
+}
 
 
 def canonical_kmx_text(kmx: str) -> str:
     """``kmx`` rewritten SSA-style: every instruction that WRITES a classical bit gets a fresh
     canonical id ``b0, b1, ...`` (in program order); every read uses the id most recently
-    assigned to that physical bit.  Nothing else changes.
+    assigned to that physical bit.  Operands are parsed structurally, by opcode signature
+    (never "the last token"):
 
-    Writers: ``HMR q b`` (its output bit), ``BIT_STORE0 b`` / ``BIT_STORE1 b``.
-    Readers: ``... if b`` and ``PUSH_CONDITION if b``.  ``BIT_INVERT b`` reads and writes the
-    same bit in place (a toggle of the existing value), so it keeps the bit's current
-    canonical id.  A bit read before any write gets a fresh id at its first appearance.
+    * ``HMR q b``: ``b`` is written (fresh id); ``BIT_STORE0 b`` / ``BIT_STORE1 b``: ``b`` is
+      written (fresh id); ``BIT_INVERT b`` toggles ``b`` in place and keeps its current id (the
+      instruction itself stays in the text, so the toggle is still part of the fingerprint).
+    * ``<anything> if bM``: ``bM`` is READ (never the written bit), also for the writers above.
+    * ``PUSH_CONDITION if bM`` opens a scope that reads ``bM``; ``POP_CONDITION`` closes it.
+
+    CONDITIONAL definitions, i.e. an ``HMR`` / ``BIT_STORE0`` / ``BIT_STORE1`` with its own
+    ``if bM`` or inside one or more PUSH_CONDITION scopes, only change the bit when the
+    condition holds, so the new value depends on the previous one and on every condition: the
+    written bit gets a fresh id and the line is suffixed with
+    `` ; keep <old id> cond <condition ids, outermost first, own ``if`` last>`` (a phi node).
+    Two circuits that differ only in such a condition therefore fingerprint differently.
+    ``BIT_INVERT`` stays an in-place toggle that keeps the bit's id even when conditional (the
+    current circuit has ~10k of them inside PUSH_CONDITION scopes and its pinned fingerprint
+    must not change): the bit's id, the enclosing ``PUSH_CONDITION if bM`` line and any own
+    ``if bM`` are all visible in the canonical text, so a different condition still gives a
+    different text.  Unconditional lines keep the exact earlier text, so circuits without
+    conditional HMR/BIT_STORE fingerprint exactly as before.  A bit read before any write gets a fresh id at its first
+    appearance.
 
     The kickmix builder reuses freed classical bits in a platform-dependent order, so physical
     bit numbers differ between builds while the data flow is identical; SSA ids erase that.
 
-    Fails closed: raises ValueError for a conditional writer (``HMR ... bN if bM``) or a bit
-    writer inside a condition scope (PUSH_CONDITION ... POP_CONDITION); neither is parsed
-    with correct semantics, and the current invsqrt circuit emits neither."""
-    depth = 0
+    Fails closed (ValueError) on anything not understood: unbalanced scopes, a writer with the
+    wrong operand shape, or a bare classical-bit operand (not after ``if``) on an unknown
+    opcode, which might be a writer."""
+    scopes: list[str] = []  # canonical ids of the open PUSH_CONDITION conditions
     cur: dict[str, str] = {}
     counter = 0
 
@@ -556,35 +580,77 @@ def canonical_kmx_text(kmx: str) -> str:
     def read(phys: str) -> str:
         return cur[phys] if phys in cur else fresh(phys)
 
+    def bad(line: str, why: str) -> ValueError:
+        return ValueError(f"canonical_kmx_text: {why}: {line.strip()}")
+
     out = []
     for line in kmx.splitlines(keepends=True):
-        op = line.split(None, 1)[0] if line.strip() else ""
-        toks = list(_BIT_TOKEN.finditer(line))
-        if op == "PUSH_CONDITION":
-            depth += 1
-        elif op == "POP_CONDITION":
-            depth -= 1
-        if op in _BIT_WRITERS and (depth > 0 or re.search(r"\bif\b", line)):
-            raise ValueError("canonical_kmx_text: conditional bit writer unsupported: "
-                             + line.strip())
+        toks = list(_TOKEN.finditer(line))
         if not toks:
             out.append(line)
             continue
-        if op in _BIT_WRITERS:
-            # exactly one bit operand, the written one (HMR: the output; BIT_STORE*: its bit)
-            m = toks[-1]
-            repl = {m.start(): (m.end(), fresh("b" + m.group(1)))}
-            for t in toks[:-1]:
-                repl[t.start()] = (t.end(), read("b" + t.group(1)))
+        words = [t.group() for t in toks]
+        op = words[0]
+        cond_idx = words.index("if") if "if" in words else None
+        if cond_idx is not None:
+            if cond_idx + 2 != len(words) or not _BIT_NAME.match(words[cond_idx + 1]):
+                raise bad(line, "malformed 'if' clause")
+            operands = list(range(1, cond_idx))
+            cond_phys = words[cond_idx + 1]
         else:
-            repl = {t.start(): (t.end(), read("b" + t.group(1))) for t in toks}
+            operands = list(range(1, len(words)))
+            cond_phys = None
+        repl: dict[int, str] = {}  # token index -> replacement text
+        suffix = ""
+        if op == "POP_CONDITION":
+            if not scopes or len(words) != 1:
+                raise bad(line, "unbalanced or malformed POP_CONDITION")
+            scopes.pop()
+        elif op == "PUSH_CONDITION":
+            if cond_idx != 1 or operands:
+                raise bad(line, "malformed PUSH_CONDITION")
+            repl[cond_idx + 1] = read(cond_phys)
+            scopes.append(repl[cond_idx + 1])
+        elif op in _WRITER_SIGNATURES:
+            sig = _WRITER_SIGNATURES[op]
+            if len(operands) != len(sig):
+                raise bad(line, f"{op} expects {len(sig)} operand(s)")
+            conds = list(scopes)
+            if cond_phys is not None:
+                repl[cond_idx + 1] = read(cond_phys)  # the condition is read BEFORE the write
+                conds.append(repl[cond_idx + 1])
+            for i, kind in zip(operands, sig):
+                if kind == "q":
+                    continue
+                if not _BIT_NAME.match(words[i]):
+                    raise bad(line, "classical bit operand expected")
+                phys = words[i]
+                if kind == "m":
+                    repl[i] = read(phys)  # in-place toggle keeps its id, conditional or not
+                elif conds:
+                    old = read(phys)
+                    repl[i] = fresh(phys)
+                    suffix = " ; keep %s cond %s" % (old, " ".join(conds))
+                else:
+                    repl[i] = fresh(phys)
+        else:
+            for i in operands:
+                if _BIT_NAME.match(words[i]):
+                    raise bad(line, "classical bit operand on an opcode with no known signature")
+            if cond_phys is not None:
+                repl[cond_idx + 1] = read(cond_phys)
         pieces, pos = [], 0
-        for st in sorted(repl):
-            en, name = repl[st]
-            pieces += [line[pos:st], name]
+        for i in sorted(repl):
+            st, en = toks[i].span()
+            pieces += [line[pos:st], repl[i]]
             pos = en
         pieces.append(line[pos:])
-        out.append("".join(pieces))
+        text = "".join(pieces)
+        if suffix:
+            text = text.rstrip("\r\n") + suffix + line[len(line.rstrip("\r\n")):]
+        out.append(text)
+    if scopes:
+        raise ValueError("canonical_kmx_text: PUSH_CONDITION never closed")
     return "".join(out)
 
 
