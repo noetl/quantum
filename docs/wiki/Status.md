@@ -1,6 +1,6 @@
 # Status
 
-**Last refreshed:** 2026-12-03 (UTC).
+**Last refreshed:** 2026-12-04 (UTC).
 **Canonical source:** [`STATE.md`](https://github.com/noetl/quantum/blob/main/STATE.md) in the repo. This page is a copy of its headline numbers. If they disagree, `STATE.md` wins.
 **Refresh cadence:** every Kaggle run, every merged pipeline PR, every submission and every retraction.
 
@@ -29,9 +29,9 @@ submitted. Detail: [`STATE.md`](https://github.com/noetl/quantum/blob/main/STATE
 | Task | Local ratio vs reference | Where |
 | :-- | :-- | :-- |
 | invsqrt | **11.075x** (score 187,519.10; 6.9384x after [PR #38](https://github.com/noetl/quantum/pull/38)) | [PR #42](https://github.com/noetl/quantum/pull/42), merged |
-| dfthcsos | **1.4131x** (score 2,374,605,821.22, `--c-truncate 30`, J 11 / 6 ancillas / K 7) | this PR (`feat/dfthcsos-round3`); 1.2932x after [PR #43](https://github.com/noetl/quantum/pull/43), 1.1994x after [PR #40](https://github.com/noetl/quantum/pull/40) |
-| dqi | **3.0038x** (Q 2,730, T 916,412) | [PR #41](https://github.com/noetl/quantum/pull/41), merged (2.368x after [PR #39](https://github.com/noetl/quantum/pull/39)) |
-| **Geometric mean** | **3.6091x** (local calculation = cbrt(11.075 x 3.0038 x 1.4131); 3.5040x with dfthcsos at 1.2932x) | |
+| dfthcsos | **1.4131x** (score 2,374,605,821.22, `--c-truncate 30`, J 11 / 6 ancillas / K 7; 1.2932x after [PR #43](https://github.com/noetl/quantum/pull/43), 1.1994x after [PR #40](https://github.com/noetl/quantum/pull/40)) | [PR #46](https://github.com/noetl/quantum/pull/46), merged |
+| dqi | **4.4959x** (Q 2,676, T 637,226, score 5,435,912,212,891.75; 3.0038x after [PR #41](https://github.com/noetl/quantum/pull/41)) | [PR #45](https://github.com/noetl/quantum/pull/45), merged |
+| **Geometric mean** | **4.1284x** (local calculation = cbrt(11.075 x 4.4959 x 1.4131)) | |
 
 The leaderboard score is the geometric mean of the three per-task ratios (per this page), so this
 is the number comparable to the Track A and B rows above, not a Kaggle measurement.

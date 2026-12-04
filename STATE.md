@@ -86,6 +86,21 @@ improvement (PR #41, merged into main) measures, local official runs on the AMD 
 score 8,136,222,006,454.628, **3.0038x** the reference (24,439,466,758,900.453). Circuit sha256
 `c8d75a8da7e5e7d3f13ef44a3ae94c35dace4b3aeceda3a5fcc88d2eb5227ce0` (Omega in place in S, last swap flag f_69 dropped).
 
+Round 3 ([PR #45](https://github.com/noetl/quantum/pull/45), merged): own 42-AND GF(2^12) multiplier
+(`vqcc/gf4096_mul.py`) for every product and the Chien tower inverse in place on u, masked by
+the zero flag.  Local official run on MS-A2 (`official_full: true`, 3 salts, 102,400 shots each,
+0 value / 0 phase errors): Q 2,720, T 728,147, eps+ 8.66e-4, R 1.19126, score
+6,417,466,368,792.71, **3.8083x** the reference. Circuit sha256
+`ab675bb715c0780312735c9e60fa008feff6180e36f6363fe4e23a5727fa5cc4`. Nothing submitted.
+
+Round 3b (same PR #45, merged): BM update range `i <= ceil(r/2)` (promise-specific,
+asserted per step in the classical model), a 66-AND inverse (rank-15 GF(64) products) and a
+streamed inverse (30 semantic qubits + one rolling AND ancilla).  Local official run on MS-A2
+(`official_full: true`, 3 salts, 102,400 shots each, 0 value / 0 phase errors): Q 2,676,
+T 637,226, eps+ 8.66e-4, R 1.19126, score 5,435,912,212,891.75, **4.4959x** the reference.
+Circuit sha256 `7a359348a6963839fade2fe70ca380bab8b675b183205876a96970cda2fbca0a`. Nothing
+submitted.
+
 ## Original dfthcsos generator (merged to main in PR #40)
 
 `tasks/dfthcsos/generate.py` builds our own `ANGLE_k` loaders (`vqcc/dfthcsos_qrom.py`: unary
@@ -99,7 +114,7 @@ error-aware quantizer (`vqcc/dfthcsos_words.py`, `--words codex --profile balanc
 --batch-size auto --ancillas auto`): J 10, 11 ancillas, K 8, T 76,741, Q 734, error_2 19.37 mHa
 (limit 20), lambda_eff 49.6689, score 2,797,746,585.77, **1.1994x**, 3 salts PASS.
 
-**dfthcsos round 2 (PR #43):** `--words codex --brot 10
+**dfthcsos round 2 ([PR #43](https://github.com/noetl/quantum/pull/43), merged):** `--words codex --brot 10
 --c-truncate 30 --batch-size auto --ancillas auto` decodes that table, SVD-truncates the weights
 per group from C=60 to 30 (column-gauge freedom), refits only `w` (600 L-BFGS its, err2 22.80 ->
 19.54 mHa, packed p<=q loss), re-quantizes with `build_table(..., "thorough", factorization=...)`:
@@ -107,14 +122,14 @@ error_1 5.00, error_2 19.53 mHa, Lambda 298.6164, E_gap 4.0551, lambda_eff 49.04
 score 2,594,884,811.17, **1.2932x**, 3 salts PASS (details: `tasks/dfthcsos/README.md`). The refit's
 last bits depend on the BLAS thread count, so `generate.py` pins it to 1 for this path (deterministic on the same machine and BLAS build; thread count pinned to 1).
 
-**dfthcsos round 3 (branch `feat/dfthcsos-round3`, this PR):** same command and words as round 2;
+**dfthcsos round 3 ([PR #46](https://github.com/noetl/quantum/pull/46), merged):** same command and words as round 2;
 a cheaper low-ancilla ANGLE loader (`vqcc/dfthcsos_qrom.py`: holder-free leaf level, Gray-code
 holder transitions, XOR-difference splits, planner search over the difference levels; measured
 Toffolis per file at 6 ancillas 4,704 -> 4,039, at 11 ancillas 3,974 -> 3,963) makes the auto
 planner pick J 11 / 6 ancillas / K 7 (128 angle qubits) instead of J 10 / 11 / K 8. Official
 verifier on MS-A2, 3 salts PASS: error_1 5.00, error_2 19.53 mHa, lambda_eff 49.0449 (unchanged),
 T 65,340.009 (worst salt), Q 741, score 2,374,605,821.22, **1.4131x** (local). Geometric mean
-with invsqrt 11.075x and dqi 3.0038x: **3.6091x** (local calculation; 3.5040x at 1.2932x).
+with invsqrt 11.075x and dqi 4.4959x (PR #45): **4.1284x** (local calculation).
 
 ## Original invsqrt generator (merged to main in PR #38)
 

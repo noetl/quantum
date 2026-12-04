@@ -16,7 +16,7 @@ import numpy as np
 
 from vqcc.dqi_decoder_model import (Field, Params, bm_forward, chien, chien_fast, decode,
                                     decode_phase, omega, omega_inplace_forward,
-                                    omega_inplace_reverse, random_error, syndromes)
+                                    omega_inplace_reverse, random_error, syndromes, update_top)
 
 SHOTS = int(os.environ.get("VQCC_DQI_MODEL_SHOTS", "300"))
 FULL = Params()
@@ -194,6 +194,36 @@ class FullInstance(unittest.TestCase):
                 e = random_error(f, rng, w)
                 self.assertEqual(decode(f, syndromes(f, e)), e)
 
+    def test_update_bound_half(self):
+        """B1: the BM update runs over i <= ceil(r/2).  bm_forward(bm_bound="half") asserts on every
+        step that each omitted c*Bt_i is 0; here it runs over every weight 0..t (random and
+        targeted: consecutive / wrap-around / spread positions, equal values), on the full and
+        small instances, and Lam / flags / slots equal the "full" run exactly."""
+        rng = np.random.default_rng(31)
+        for p in (FULL, Params(m=15, n=6, degree=4), Params(m=31, n=8, degree=5),
+                  Params(m=15, n=4, degree=4)):
+            f = Field(p)
+            cases = []
+            for w in range(p.t + 1):
+                cases += [random_error(f, rng, w) for _ in range(max(2, SHOTS // 36))]
+                cases.append({k: 1 + k % (p.order) for k in range(w)})
+                cases.append({p.m - 1 - k: 1 for k in range(w)})
+                cases.append({(k * (p.m // max(w, 1))) % p.m: (5 * k + 3) % p.order + 1
+                              for k in range(w)})
+                if w:
+                    cases.append({k: 1 for k in range(w)})
+            for e in cases:
+                S = syndromes(f, e)
+                half = bm_forward(f, S, bm_bound="half")
+                full = bm_forward(f, S, bm_bound="full")
+                self.assertEqual(half[0], full[0])
+                self.assertEqual(half[4:], full[4:])
+                self.assertEqual(decode(f, S), e)
+        self.assertEqual(sum(update_top(r, 35, "full") + 1 for r in range(70)), 1925)
+        self.assertEqual(sum(update_top(r, 35, "half") + 1 for r in range(70)), 1295)
+        self.assertTrue(all(update_top(r, 35, "half") <= update_top(r, 35, "full")
+                            for r in range(70)))
+
     def test_verifier_distribution(self):
         v = _verifier()
         if v is None:
@@ -206,6 +236,7 @@ class FullInstance(unittest.TestCase):
         f = Field(FULL)
         bad = 0
         for s in range(SHOTS):
+            bm_forward(f, S[s].tolist(), bm_bound="half")  # asserts the B1 bound on each step
             e, phase = decode_phase(f, S[s].tolist(), M[s].tolist())
             if phase != int(ph[s]):
                 bad += 1
