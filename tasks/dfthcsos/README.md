@@ -16,7 +16,34 @@ heuristic(R, B, C, brot)` and `Q_total = 90 + J * brot + max(544, angles_temp)` 
 shape (`R, B, C = 65, 60, 60`). Constraints: every ANGLE_k has at most 128 qubits, `error_1,
 error_2 <= 20 mHa`, `Lambda > 49.0`, `E_gap > 3.914898`.
 
-## Headline result: 1.1994x the reference
+## Headline result: 1.2930x the reference
+
+```
+python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \
+    --batch-size auto --ancillas auto
+```
+
+Pipeline (`--c-truncate C`, `vqcc/dfthcsos_fit.py:c_truncate_table`): the #40 table
+(`build_table(data_dir, 10, "balanced")`, 1.1994x below) is decoded to its two-body vectors (fixed,
+already on the 10-bit grid); the per-group weights `w[r]` (`B x C`) are SVD-truncated from C=60 to
+C=30 (`truncate_c`, offsets rotated with the same orthogonal matrix); only the weights are refitted
+with the vectors fixed (L-BFGS, `--c-refit-iters 600`, continuous err2 22.80 -> 19.54 mHa); the
+result goes through `build_table(data_dir, 10, "thorough", factorization={U, w, Woff})`; the
+circuits are then built as before. Fails closed (bad C, a refit that does not decrease the loss, an
+infeasible table). `--save-table PATH` (under `submissions/` or outside the repo) saves the final
+table in the `--words-npz` layout after all salts pass. The report records `c_truncate`
+(C, refit iterations, continuous err2 before/after, shapes), the shape and the table metrics.
+
+Official verifier on MS-A2 (`official_full: true`, 3 salts PASS): shape (R,B,C) 65 x 60 x 30, J 10,
+ancilla 11, K 8; error_1 4.95 mHa, error_2 19.53 mHa; Lambda 298.690, E_gap 4.0554, lambda_eff
+49.0528; T 72,378, Q 731; **score 2,595,300,068.36 = 1.2930x** the reference (was 1.1994x).
+
+Why C helps: for each group `r` the `[w_r ; w_B,r]` columns have an orthogonal `C x C` gauge
+freedom that leaves error_1, error_2 and E_gap unchanged; an SVD puts the energy in the leading
+directions so the weakest 30 can be cut. The official heuristic T falls 13,157 -> 8,794 for the
+loader-independent part and Q 734 -> 731.
+
+### Previous headline: 1.1994x (PR #40)
 
 ```
 python tasks/dfthcsos/generate.py --words codex --profile balanced --brot 10 \
@@ -125,6 +152,13 @@ this scheme.
 `vqcc/dfthcsos_submission.py` writes the directory and computes the verifier's
 `submission_sha256` (cross-checked against the verifier's JSON before anything is written).
 
+## Credits (C reduction)
+
+The per-group orthogonal column gauge of `[w_r ; w_B,r]` was published by manwithacat / James
+Barlow, who credits Alex Chilton and haideptry; group dropping with a refit after each drop is
+Ahmed Berat Ozer's technique; the arbitrary-shape quantizer (`build_table(factorization=...)`) is
+Codex's. The SVD truncation, the w-only refit, the packed loss and the pipeline are our own code.
+
 ## Originality and data provenance
 
 The loader, planner, deferred-phase scheme and generator are our own code. The reference
@@ -165,6 +199,9 @@ Word tables and auto parameters:
 # --profile is fast | balanced | thorough (default balanced, anything else is refused)
 python tasks/dfthcsos/generate.py --words codex --profile balanced --brot 10 \
     --batch-size auto --ancillas auto
+# 1.2930x: C-truncated factorization (see the headline); --save-table keeps the final table
+python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \
+    --batch-size auto --ancillas auto
 # a prebuilt table npz kept outside the repo (keys words, tree_edges, W, H2_I, brot; brot must match;
 # Codex's save_candidate layout works too: `angle_words` is an alias of `words`, extra keys U,
 # H1_I, Hsym_lower are ignored, and both present but different is refused)
@@ -187,6 +224,14 @@ kickmix, fixture data or unpinned verifier files make the output a `*.dev` direc
 `scoreinfra/*.py` and `kickmix.so` of the competition data of 2026-10-22.
 
 ## Next ideas
+
+* **Group dropping hurts** at the current shape: dropping 1 group raises the no-refit err2 from
+  16.17 to 28.6 mHa; dropping 2 groups plus a 1000-iteration refit reaches 18.6 mHa, which is not
+  enough room to pay for the lost quality elsewhere.
+* **Smaller R*B is the big lever** but needs a much better continuous factorization first.
+* **brot 8 with B >= 129** (merging groups) halves the inner-QROAM temporary register (Michael
+  Rustad's observation); not tried.
+* Cheaper loaders for the same table.
 
 * **brot 9** (J 11 or 12) needs error_2 < 20 mHa from the current 27.3 mHa: a stronger quantizer
   or refit (the `thorough` profile, a better search) is the lever.

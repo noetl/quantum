@@ -43,6 +43,30 @@ import sys
 import tempfile
 from pathlib import Path
 
+# --c-truncate runs an L-BFGS refit whose result depends (in the last bits, amplified over 600
+# iterations) on the number of BLAS threads.  Pin them to 1 before numpy is imported so the table
+# is reproducible whatever the caller's OMP_NUM_THREADS; the caller's values are restored before
+# the circuits are built and the verifier is launched.
+_BLAS_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
+_SAVED_BLAS: dict[str, str | None] = {}
+BLAS_PINNED = False
+if any(a == "--c-truncate" or a.startswith("--c-truncate=") for a in sys.argv[1:]) \
+        and "numpy" not in sys.modules:
+    for _v in _BLAS_VARS:
+        _SAVED_BLAS[_v] = os.environ.get(_v)
+        os.environ[_v] = "1"
+    BLAS_PINNED = True
+
+
+def _restore_blas_threads() -> None:
+    for var, old in _SAVED_BLAS.items():
+        if old is None:
+            os.environ.pop(var, None)
+        else:
+            os.environ[var] = old
+    _SAVED_BLAS.clear()
+
+
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -253,6 +277,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, NotImplementedError, OSError, KeyError) as exc:
         print(f"dfthcsos: refused. {exc}. Nothing was written.")
         return 2
+    _restore_blas_threads()
     words, tree_edges, weights = table["words"], table["tree_edges"], table["weights"]
     words = np.asarray(words, dtype=np.int64)
     sel_bits = qrom.selection_bits(words.shape[0])
@@ -362,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
             "factorization_sha256": table["info"].get("factorization_sha256"),
             "c_truncate": table["info"].get("c_truncate"),
             "c_refit_iters": args.c_refit_iters if args.c_truncate is not None else None,
+            "blas_threads_pinned_for_table": BLAS_PINNED,
             "table_metrics": table["info"].get("metrics"),
             "plan": {"heuristic": heur, "J": args.batch_size, "max_anc": max_anc,
                      "auto_j": auto_j, "auto_anc": auto_anc},
