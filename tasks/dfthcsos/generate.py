@@ -46,7 +46,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from vqcc.generate_common import (  # noqa: E402
-    _data_dir, _sha256_file, builder_kickmix_reason, launch_env, probe_kickmix, run_verifier)
+    _data_dir, _sha256_file, builder_kickmix_reason, launch_env, probe_kickmix, publish_dir_pair, run_verifier)
 from vqcc.official_verifier import FIXTURE_MARKER, OFFICIAL_SCRIPTS  # noqa: E402
 
 REFERENCE_SCORE = 3355599588.3155375
@@ -327,18 +327,8 @@ def main(argv: list[str] | None = None) -> int:
             "runs": [_slim(r["json"]) for r in runs],
         }
         # Only now, after every verification passed, touch the filesystem.
-        out.parent.mkdir(parents=True, exist_ok=True)
         report_path = out.with_name(out.name + ".report.json")
-        part_dir = out.with_name(out.name + ".part")
-        if part_dir.exists():
-            shutil.rmtree(part_dir)
-        shutil.copytree(staged, part_dir)
-        report_part = report_path.with_name(report_path.name + ".part")
-        report_part.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        if out.exists():
-            shutil.rmtree(out)
-        os.replace(part_dir, out)
-        os.replace(report_part, report_path)
+        publish_dir_pair(out, staged, report_path, report)
     print(f"dfthcsos: wrote {out} and {report_path} (official_full={official_full}); "
           f"score {worst:.1f}, {report['ratio_vs_reference']:.4f}x vs reference")
     return 0

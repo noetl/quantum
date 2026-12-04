@@ -16,7 +16,11 @@ try:
 except ImportError:  # pragma: no cover
     kickmix = None
 
-from vqcc.generate_common import REPO_ROOT, _data_dir, _sha256_file, builder_kickmix_reason
+import hashlib
+import json
+
+from vqcc.generate_common import (REPO_ROOT, _data_dir, _sha256_file, builder_kickmix_reason,
+                                  publish_dir_pair, publish_pair, published_pair_problem)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -74,6 +78,109 @@ class BuilderKickmixTests(unittest.TestCase):
     def test_wrong_sha(self):
         so = Path(kickmix.__file__)
         self.assertIn("sha256", builder_kickmix_reason(so, "0" * 64))
+
+
+class PublishPairTests(unittest.TestCase):
+    """publish_pair: never a partial file; old pair intact or new pair complete; a mixed
+    state (new circuit, old report) is detected through the recorded sha256."""
+
+    @staticmethod
+    def _report(data: bytes, tag: str) -> dict:
+        return {"sha256": hashlib.sha256(data).hexdigest(), "tag": tag}
+
+    def _seed(self, d: Path):
+        out, rep = d / "c.kmb", d / "c.report.json"
+        publish_pair(out, b"old circuit", rep, self._report(b"old circuit", "old"))
+        self.assertIsNone(published_pair_problem(out, rep))
+        return out, rep
+
+    @staticmethod
+    def _failing(step: str):
+        def hook(s):
+            if s == step:
+                raise RuntimeError("injected crash before " + s)
+        return hook
+
+    def test_success_replaces_both_and_leaves_no_part_files(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            out, rep = self._seed(d)
+            publish_pair(out, b"new circuit", rep, self._report(b"new circuit", "new"))
+            self.assertEqual(out.read_bytes(), b"new circuit")
+            self.assertEqual(json.loads(rep.read_text())["tag"], "new")
+            self.assertIsNone(published_pair_problem(out, rep))
+            self.assertEqual(sorted(p.name for p in d.iterdir()), ["c.kmb", "c.report.json"])
+
+    def test_failure_before_any_rename_keeps_the_old_pair_and_cleans_up(self):
+        for step in ("write_report", "write_circuit", "replace_circuit"):
+            with self.subTest(step=step), tempfile.TemporaryDirectory() as t:
+                d = Path(t)
+                out, rep = self._seed(d)
+                with self.assertRaises(RuntimeError):
+                    publish_pair(out, b"new circuit", rep, self._report(b"new circuit", "new"),
+                                 _hook=self._failing(step))
+                self.assertEqual(out.read_bytes(), b"old circuit")
+                self.assertEqual(json.loads(rep.read_text())["tag"], "old")
+                self.assertIsNone(published_pair_problem(out, rep))
+                self.assertEqual(sorted(p.name for p in d.iterdir()), ["c.kmb", "c.report.json"])
+
+    def test_crash_between_the_renames_is_detected_by_the_sha256(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            out, rep = self._seed(d)
+            with self.assertRaises(RuntimeError):
+                publish_pair(out, b"new circuit", rep, self._report(b"new circuit", "new"),
+                             _hook=self._failing("replace_report"))
+            # new circuit beside the old report: complete files, but flagged as a mismatch
+            self.assertEqual(out.read_bytes(), b"new circuit")
+            self.assertEqual(json.loads(rep.read_text())["tag"], "old")
+            self.assertIn("!=", published_pair_problem(out, rep))
+            self.assertEqual(sorted(p.name for p in d.iterdir()), ["c.kmb", "c.report.json"])
+
+    def test_first_publish_failure_leaves_nothing(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t) / "sub"
+            for step in ("write_report", "write_circuit", "replace_circuit"):
+                with self.assertRaises(RuntimeError):
+                    publish_pair(d / "c.kmb", b"x", d / "c.report.json", self._report(b"x", "n"),
+                                 _hook=self._failing(step))
+                self.assertEqual(list(d.iterdir()), [])
+
+    def test_report_for_other_bytes_is_refused_and_missing_files_reported(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            with self.assertRaises(ValueError):
+                publish_pair(d / "c.kmb", b"a", d / "r.json", self._report(b"b", "x"))
+            self.assertEqual(list(d.iterdir()), [])
+            self.assertIn("missing", published_pair_problem(d / "c.kmb", d / "r.json"))
+
+    def test_directory_variant_restores_the_old_directory_on_failure(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            out, rep = d / "sub", d / "sub.report.json"
+            staged = d / "staged"
+            staged.mkdir()
+            (staged / "a.txt").write_text("new")
+            out.mkdir()
+            (out / "a.txt").write_text("old")
+            rep.write_text('{"tag": "old"}')
+            with self.assertRaises(RuntimeError):
+                publish_dir_pair(out, staged, rep, {"tag": "new"}, _hook=self._failing("replace_report"))
+            # the directory rename already happened; the old report remains, nothing partial
+            self.assertEqual((out / "a.txt").read_text(), "new")
+            self.assertEqual(json.loads(rep.read_text())["tag"], "old")
+            self.assertFalse((d / "sub.part").exists())
+            out2 = d / "sub2"
+            out2.mkdir()
+            (out2 / "a.txt").write_text("old")
+            with self.assertRaises(RuntimeError):
+                publish_dir_pair(out2, staged, d / "r2.json", {"tag": "n"},
+                                 _hook=self._failing("replace_circuit"))
+            self.assertEqual((out2 / "a.txt").read_text(), "old")
+            publish_dir_pair(out2, staged, d / "r2.json", {"tag": "n"})
+            self.assertEqual((out2 / "a.txt").read_text(), "new")
+            self.assertEqual(sorted(p.name for p in d.iterdir()),
+                             ["r2.json", "staged", "sub", "sub.report.json", "sub2"])
 
 
 if __name__ == "__main__":

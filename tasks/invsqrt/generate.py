@@ -25,10 +25,12 @@ salt (the verifier's default seeding), and ``--batch-size`` is not given (batch 
 the chunking and per-chunk seeds, so it changes the sampled outcomes; ``--max-workers``
 only sets parallelism and does not).
 
-Output order: the output directory is created only after every verification passed.  The
-report is written to ``.part`` first, then the circuit to ``.part``, then the circuit is
-renamed, then the report.  So a ``*.report.json`` next to a circuit means that circuit was
-verified; the report also carries the circuit's sha256, which a consumer should re-check.
+Output order (``vqcc.generate_common.publish_pair``): nothing is touched until every
+verification passed.  Then report and circuit are written to ``.part`` files next to the
+destination and fsync'ed, the circuit is renamed into place, then the report.  A crash before
+the renames leaves the old pair intact; a crash between them leaves the new circuit beside the
+old report, which is DETECTABLE (the report's sha256 differs from the circuit's:
+``published_pair_problem``).  A consumer must re-check the recorded sha256.
 """
 
 from __future__ import annotations
@@ -47,7 +49,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from vqcc.generate_common import (  # noqa: E402,F401
-    _data_dir, _sha256_file, builder_kickmix_reason, launch_env, probe_kickmix, run_verifier)
+    _data_dir, _sha256_file, builder_kickmix_reason, launch_env, probe_kickmix, publish_pair, run_verifier)
 from vqcc.official_verifier import FIXTURE_MARKER, OFFICIAL_SCRIPTS  # noqa: E402
 
 REFERENCE_SCORE = 2076774.233715282
@@ -197,16 +199,9 @@ def main(argv: list[str] | None = None) -> int:
                        "comparable to the official one (fewer x give a larger margin)"),
         "runs": [r["json"] for r in runs],
     }
-    # Only now, after every verification passed, touch the filesystem.  Report .part first,
-    # then circuit .part, then rename circuit, then report (see the module docstring).
-    out.parent.mkdir(parents=True, exist_ok=True)
+    # Only now, after every verification passed, touch the filesystem (see publish_pair).
     report_path = out.with_name(out.stem + ".report.json")
-    tmp_rep = report_path.with_name(report_path.name + ".part")
-    tmp_out = out.with_name(out.name + ".part")
-    tmp_rep.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    tmp_out.write_bytes(data)
-    os.replace(tmp_out, out)
-    os.replace(tmp_rep, report_path)
+    publish_pair(out, data, report_path, report)
     print(f"invsqrt: wrote {out} and {report_path} (official_full={official_full}); "
           f"score {worst:.1f}, {report['improvement_vs_reference']:.2f}x vs reference")
     return 0

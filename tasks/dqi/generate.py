@@ -19,8 +19,9 @@ imported kickmix is exactly that pinned ``kickmix.so`` (realpath), no
 ``--batch-size`` is not given.  Official mode drops the caller's PYTHONPATH.
 
 The report (per-salt verifier JSON, circuit sha256, score, ratio against the reference score)
-is written ``.part`` first, then the circuit ``.part``, then the circuit is renamed, then the
-report; a ``*.report.json`` next to a circuit means that circuit was verified.  The report's
+and the circuit are written durably to ``.part`` files, then the circuit is renamed, then the
+report (``vqcc.generate_common.publish_pair``: a crash between the renames leaves the new circuit
+beside the old report, detectable by the recorded sha256).  The report's
 ``canonical_fingerprint`` is only computed with ``--fingerprint`` (the SSA-rewritten kmx text
 of the full circuit has ~42M lines; the raw ``.kmb`` sha256 is always recorded).
 """
@@ -40,7 +41,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from vqcc.generate_common import (  # noqa: E402
-    _data_dir, _sha256_file, builder_kickmix_reason, launch_env, probe_kickmix, run_verifier)
+    _data_dir, _sha256_file, builder_kickmix_reason, launch_env, probe_kickmix, publish_pair, run_verifier)
 from vqcc.official_verifier import FIXTURE_MARKER, OFFICIAL_SCRIPTS  # noqa: E402
 
 REFERENCE_SCORE = 24439466758900.453
@@ -199,14 +200,8 @@ def main(argv: list[str] | None = None) -> int:
         "runs": [r["json"] for r in runs],
     }
     # Only now, after every verification passed, touch the filesystem (see the docstring).
-    out.parent.mkdir(parents=True, exist_ok=True)
     report_path = out.with_name(out.stem + ".report.json")
-    tmp_rep = report_path.with_name(report_path.name + ".part")
-    tmp_out = out.with_name(out.name + ".part")
-    tmp_rep.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    tmp_out.write_bytes(data)
-    os.replace(tmp_out, out)
-    os.replace(tmp_rep, report_path)
+    publish_pair(out, data, report_path, report)
     print(f"dqi: wrote {out} and {report_path} (official_full={official_full}); "
           f"score {worst:.1f}, {report['improvement_vs_reference']:.2f}x vs reference")
     return 0
