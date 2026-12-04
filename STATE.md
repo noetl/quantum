@@ -1,6 +1,6 @@
 # VQCC state: the single source of truth
 
-**As of 2026-12-03 (UTC).** This file is the canonical snapshot. The wiki
+**As of 2026-12-04 (UTC).** This file is the canonical snapshot. The wiki
 [Status](https://github.com/noetl/quantum/wiki/Status) page, issues
 [#19](https://github.com/noetl/quantum/issues/19),
 [#9](https://github.com/noetl/quantum/issues/9) and
@@ -99,13 +99,22 @@ error-aware quantizer (`vqcc/dfthcsos_words.py`, `--words codex --profile balanc
 --batch-size auto --ancillas auto`): J 10, 11 ancillas, K 8, T 76,741, Q 734, error_2 19.37 mHa
 (limit 20), lambda_eff 49.6689, score 2,797,746,585.77, **1.1994x**, 3 salts PASS.
 
-**dfthcsos round 2 (branch `feat/dfthcsos-round2`, not merged):** `--words codex --brot 10
+**dfthcsos round 2 (PR #43):** `--words codex --brot 10
 --c-truncate 30 --batch-size auto --ancillas auto` decodes that table, SVD-truncates the weights
 per group from C=60 to 30 (column-gauge freedom), refits only `w` (600 L-BFGS its, err2 22.80 ->
 19.54 mHa, packed p<=q loss), re-quantizes with `build_table(..., "thorough", factorization=...)`:
 error_1 5.00, error_2 19.53 mHa, Lambda 298.6164, E_gap 4.0551, lambda_eff 49.0449, T 72,378, Q 731,
 score 2,594,884,811.17, **1.2932x**, 3 salts PASS (details: `tasks/dfthcsos/README.md`). The refit's
 last bits depend on the BLAS thread count, so `generate.py` pins it to 1 for this path (deterministic on the same machine and BLAS build; thread count pinned to 1).
+
+**dfthcsos round 3 (branch `feat/dfthcsos-round3`, this PR):** same command and words as round 2;
+a cheaper low-ancilla ANGLE loader (`vqcc/dfthcsos_qrom.py`: holder-free leaf level, Gray-code
+holder transitions, XOR-difference splits, planner search over the difference levels; measured
+Toffolis per file at 6 ancillas 4,704 -> 4,039, at 11 ancillas 3,974 -> 3,963) makes the auto
+planner pick J 11 / 6 ancillas / K 7 (128 angle qubits) instead of J 10 / 11 / K 8. Official
+verifier on MS-A2, 3 salts PASS: error_1 5.00, error_2 19.53 mHa, lambda_eff 49.0449 (unchanged),
+T 65,340.009 (worst salt), Q 741, score 2,374,605,821.22, **1.4131x** (local). Geometric mean
+with invsqrt 11.075x and dqi 3.0038x: **3.6091x** (local calculation; 3.5040x at 1.2932x).
 
 ## Original invsqrt generator (merged to main in PR #38)
 

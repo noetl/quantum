@@ -29,9 +29,9 @@ submitted. Detail: [`STATE.md`](https://github.com/noetl/quantum/blob/main/STATE
 | Task | Local ratio vs reference | Where |
 | :-- | :-- | :-- |
 | invsqrt | **11.075x** (score 187,519.10; 6.9384x after [PR #38](https://github.com/noetl/quantum/pull/38)) | [PR #42](https://github.com/noetl/quantum/pull/42), merged |
-| dfthcsos | **1.2932x** (score 2,594,884,811.17, `--c-truncate 30`) | branch `feat/dfthcsos-round2` (this PR); 1.1994x on main after [PR #40](https://github.com/noetl/quantum/pull/40) |
+| dfthcsos | **1.4131x** (score 2,374,605,821.22, `--c-truncate 30`, J 11 / 6 ancillas / K 7) | this PR (`feat/dfthcsos-round3`); 1.2932x after [PR #43](https://github.com/noetl/quantum/pull/43), 1.1994x after [PR #40](https://github.com/noetl/quantum/pull/40) |
 | dqi | **3.0038x** (Q 2,730, T 916,412) | [PR #41](https://github.com/noetl/quantum/pull/41), merged (2.368x after [PR #39](https://github.com/noetl/quantum/pull/39)) |
-| **Geometric mean** | **3.5040x** (local calculation = cbrt(11.075 x 3.0038 x 1.2932); 3.4171x with dfthcsos at main's 1.1994x) | |
+| **Geometric mean** | **3.6091x** (local calculation = cbrt(11.075 x 3.0038 x 1.4131); 3.5040x with dfthcsos at 1.2932x) | |
 
 The leaderboard score is the geometric mean of the three per-task ratios (per this page), so this
 is the number comparable to the Track A and B rows above, not a Kaggle measurement.
