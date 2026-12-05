@@ -1,7 +1,8 @@
 # Experiments
 
-No leaderboard submission has been made. No Local or LB number is recorded
-in `docs/experiments.md`.
+No Local or LB number is recorded in `docs/experiments.md`. Leaderboard
+submissions of the original-generator packages are in
+[Status, Kaggle submissions](Status#kaggle-submissions).
 
 | Date | Run | Description | Local | LB | Notes |
 | --- | --- | --- | --- | --- | --- |

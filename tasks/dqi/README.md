@@ -43,8 +43,9 @@ Round 3b `dqi.kmb` sha256 `7a359348a6963839fade2fe70ca380bab8b675b183205876a9697
 `ab675bb715c0780312735c9e60fa008feff6180e36f6363fe4e23a5727fa5cc4` (43,223,643 operations).
 Round 2 sha256 `a3cef505fdbf2f02a1315b2f3e80c2010fb39f5adfd9a8edc9d36ef4d753d5fa` (42,537,069
 operations).
-Never committed: `submissions/` and `out-dqi/` are git-ignored.  Local official runs; nothing
-was submitted to Kaggle.
+Never committed: `submissions/` and `out-dqi/` are git-ignored.  Local official runs, not
+Kaggle scores.  Kaggle submissions of the original-generator packages are listed in
+`docs/wiki/Status.md` (Kaggle submissions).
 
 Round 3a (`feat/dqi-chien-round3`): own 42-AND multiplier for every GF product and a masked,
 in-place Chien inverse; T 916,412 -> 728,147, Q 2,730 -> 2,720 (see "Round 3" below).

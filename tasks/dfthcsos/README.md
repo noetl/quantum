@@ -291,7 +291,7 @@ for B >= 129), but it quantizes to error_2 of about 58 mHa.
 
 ## Baseline-word results (official verifier, MS-A2, `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`)
 
-Local runs; nothing was submitted to Kaggle. Words from the organisers' baseline factorization
+Local runs, not Kaggle scores. Words from the organisers' baseline factorization
 (`--words baseline12`, their 12-bit table) or its plain nearest rounding (`--words nearest`);
 only the circuits are ours.
 
@@ -470,6 +470,61 @@ input-table `weights_sha256`, metrics), `submitted_factorization_sha256` /
 kickmix, fixture data or unpinned verifier files make the output a `*.dev` directory with
 `official_full: false`. The pinned sha256s are the dfthcsos `verify.py`, `dfthcsos/__init__.py`,
 `scoreinfra/*.py` and `kickmix.so` of the competition data of 2026-10-22.
+
+## GPU fitting (optional)
+
+`vqcc/dfthcsos_gpu.py` is a PyTorch port of the continuous fit (the compact fitter's
+Levenberg-Marquardt, Adam and L-BFGS loops; the loss of `FitModel.fg`). It is optional: torch is
+not in `requirements-baseline.txt` and nothing else imports the module. Install it from
+`requirements-gpu.txt` (CUDA 13.0 wheel index, see the file). `tests/test_dfthcsos_gpu.py` skips
+without torch, and its CUDA parity tests skip without a GPU. With torch it checks `lm_fit_gpu`
+(fp64 CG, torch CPU and CUDA), `adam_fit_gpu` and `lbfgs_fit_gpu` against the numpy `lm_fit`,
+`adam_fit` and `lbfgs_fit` of `vqcc.dfthcsos_compact` on a small synthetic problem, with and
+without a `mask`.
+
+* Loss, gradient and every LM accept/reject test run in float64, using the Gram trick
+  (`f = |G|^2 - 2 <Xp Mp, Xp> + |M|^2`, `G = Xp Xp^T`). Never compute the loss in float32,
+  because the two large terms cancel. `GPUModel.fg(x)` takes and returns numpy in the
+  `FitModel.fg` layout, so it can be dropped into SciPy L-BFGS-B.
+* `lm_fit_gpu` uses the same damping schedule, Jacobi preconditioner, tangent steps and
+  checkpoint keys as the CPU `lm_fit` (`U, w, Woff, err2, history, lm_lam, lm_step, lm_U,
+  lm_w`), so a CPU checkpoint resumes on the GPU and vice versa. A `mask` key (the pruned zero
+  pattern that `python -m vqcc.dfthcsos_compact --prune-rounds` saves; `True` = free) is read
+  from `--init` with or without `--resume`, keeps those components at zero in all three
+  methods and is written back into every checkpoint (`--drop-mask` discards it).
+  `--cg-dtype fp32` runs only the Gauss-Newton product inside CG in float32; the CG vectors
+  stay float64.
+  `--lambda-penalty mu` adds the smooth Lambda proxy `mu/4 sum_rc (sum_b sqrt(w^2+eps))^2`.
+
+```
+# Spark / any CUDA host; the target is read from --data-dir, keep --out outside the repo
+python scripts/dfthcsos_gpu_fit.py --init <run>/init.npz --shape 16,129,44 --method lm \
+    --steps 350 --lm-cg 66 --cg-dtype fp32 --out <runs>/m16_gpu
+python scripts/dfthcsos_gpu_fit.py --init <runs>/m16_gpu/state.npz --resume --method lm \
+    --steps 100 --out <runs>/m16_gpu          # exact LM continuation (lm_* keys)
+python scripts/dfthcsos_gpu_bench.py --init <run>/init.npz --steps 20 --out bench.json
+```
+
+Measured on the NVIDIA GB10 (DGX Spark, torch 2.14.1+cu130) at shape (16,129,44), starting
+from the merge init (err2 758.40 mHa), with 60 CG iterations per LM step:
+
+| | fg (loss + gradient) | LM step | err2 at step 10 (CPU 33.1818) | err2 at step 20 (CPU 26.5064) |
+|---|---|---|---|---|
+| CPU numpy (MS-A2, 6 threads) | 0.57 s | ~11.6 s | 33.1818 | 26.5064 |
+| CPU numpy (the Spark's own Arm CPU) | 0.41 s | ~5 s | | |
+| GPU, fp64 CG | 0.055 s (parity 1e-13) | 2.24 s | 33.1699 (-0.04%) | 26.4948 (-0.04%) |
+| GPU, fp32 CG | | 0.36 s | 34.30 (+3.4%) | 27.32 (+3.1%) |
+| GPU, fp32 CG, 66 iterations | | 0.38 s | 32.8260 (-1.07%) | 26.2044 (-1.14%) |
+
+The fp32 CG is about 6x faster per step than fp64, but each step gains a little less. The
+cause is the float32 matmul accumulation error (about 3e-7 relative in `H p`), which blurs the
+small-eigenvalue directions that the nearly undamped late steps rely on. The gap is about 3% in
+err2 at any CG count (55, 60, 65 and 80 were measured), so it is not a different random path.
+Running the residual in float64, the jvp/vjp in float64 or hi/lo-split fp32 operands did not
+close it. Use about 10% more CG iterations in fp32 instead: that matches the fp64 trajectory
+and is still about 5x faster than fp64. Two CPU runs of the same LM also differ by up to 0.8% in
+the early steps (MS-A2 vs the Spark's CPU), so bitwise identity is not expected. A CPU `lm_fit`
+checkpoint resumes on the GPU and a GPU checkpoint resumes on the CPU (checked both ways).
 
 ## Next ideas
 
