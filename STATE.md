@@ -118,7 +118,7 @@ Default (approximate) circuit sha256
 submission 3 (ref 59381997, public score 5.80839; see "Submission status" below).
 `DqiParams(**ROUND3B)` rebuilds round 3b.  Round 4 is merged (PR #49).
 
-Round 5 (branch `feat/dqi-pmjb`, PR #53): packed J-fraction decoder with block-Moebius
+Round 5 ([PR #53](https://github.com/noetl/quantum/pull/53), merged; main `4eb05c6`): packed J-fraction decoder with block-Moebius
 chunks (`DqiParams(decoder="pmjb")`, now the full-instance default; `vqcc/dqi_pmjb_model.py`,
 `vqcc/dqi_pmjb_circuit.py`): the syndrome tape is turned into its J-fraction in place (m = 5
 levels per series inversion, cap-1 lookahead for zero pivots, one chunk growth per shot), then
@@ -135,7 +135,8 @@ verifier phase error with probability 1/2; expected verifier errors 0.32 per 102
 shot is a value error.  Circuit sha256
 `bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`. This `dqi.kmb` was submitted in Kaggle submission 4 (ref 59386615, see "Submission status" below).
 `DqiParams(**ROUND4)` rebuilds round 4.  Geometric mean with invsqrt 11.0899x (PR #48) and dfthcsos
-1.8471x (PR #50): **6.0202x** (local calculation; main: 5.7963x).
+1.8471x (PR #50): **6.0202x** (local calculation; current main since PR #53, was 5.7963x with
+round 4; 7.3936x with dfthcsos brot 8 3.4215x, branch `feat/dfthcsos-b8`).
 
 ## Original dfthcsos generator (merged to main in PR #40)
 
