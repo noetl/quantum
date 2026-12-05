@@ -61,7 +61,7 @@ from the previous phase's U/w (`--lm-restart`, damping 1e-2), like the research 
 hand-made phase boundaries are not replayed exactly: A-C are the recipe, not a bit-exact
 replay (the seed is not bit-exact either, see below). A continued LM state (`--init resume`
 without `--lm-restart`) is versioned and validated: it stores `lambda_penalty`, `penalty_eps`,
-the CG budget and the frozen/mask arrays, and a resume with a different objective is refused. The verified step-C state (`m16p5_s1090.npz`, sha256 2dad9c58...),
+the CG budget and the frozen/mask arrays, and a resume with a different objective is refused. The GPU fitter (`lm_fit_gpu`, `scripts/dfthcsos_gpu_fit.py --resume`) writes and validates the same schema (`vqcc/dfthcsos_lmstate.py`), so LM checkpoints continue across CPU and GPU; GPU LM checkpoints from before it carry no `lm_version` and are reused only through `--lm-restart`. The verified step-C state (`m16p5_s1090.npz`, sha256 2dad9c58...),
 table D (f65b7537...) and table E (836cda94...) are kept on MS-A2 under `~/scratch/dfth8/`.
 **Steps D-F are bit-exact from the step-C state** (MS-A2, 6 threads, this branch): re-running
 D on `m16p5_s1090.npz` gives a byte-identical table (f65b7537..., grid file 1663442d...), E on
