@@ -16,7 +16,7 @@ shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures 
 | --- | --- | --- | --- | --- | --- |
 | Q | 1,893 | 2,730 | 2,720 | 2,676 | **1,770** |
 | T (mean Toffoli per shot) | 5,725,109.13 | 916,412 | 728,147 | 637,226 | **676,398** (static: no data-dependent gate) |
-| value / phase failures per 102,400 shots, salts `""` / `noetl-s1` / `noetl-s2` | | 0 / 0 | 0 / 0 | 0 / 0 | **2 / 5 / 2 value, 0 phase** |
+| value / phase failures per 102,400 shots, salts `""` / `noetl-s1` / `noetl-s2` | | 0 / 0 | 0 / 0 | 0 / 0 | **2 / 5 / 2 value, 0 phase** (classified; see "How failures show up") |
 | score, worst salt | 24,439,466,758,900 | 8,136,222,006,454.6 | 6,417,466,368,792.71 | 5,435,912,212,891.75 | **2,570,675,845,609.32** (`noetl-s1`; `""` and `noetl-s2`: 2,545,846,173,941.98) |
 | ratio | 1.0 | 3.0038x | 3.8083x | 4.4959x | **9.5070x** |
 
@@ -77,8 +77,10 @@ rank-one term into one rolling AND ancilla that is cleared by `del_and` at once,
 semantic node registers by `HMR` followed by CZs between live operand qubits, each classically
 conditioned on a parity of those HMR outcomes; the Omega copy of `1/Lam_0` is recomputed away to
 exactly |0> and then `HMR`-ed (outcome-independent, no fix-up).  No data qubit is measured by any
-of them.  The in-place Omega stages (B, D) contain no measurement at all: only
-Toffoli-class products, CNOTs and SWAPs, plus one inverse whose deletion is the usual `del_and` MBU.  Classical control uses only the `E_j` input bits (the `mask=` of
+of them.  The in-place Omega stages (B, D) measure only inside measurement-based uncomputation:
+the default products (`ixor_mul42`) clear each AND ancilla by `del_and` (`HMR` + conditioned
+`CZ`), and `1/Lam_0` is computed twice per pass by the streamed inverse (copy, then recompute to
+erase the copy; its deletion is the `HMR` + CZ scheme above); otherwise only CNOTs and SWAPs.  Classical control uses only the `E_j` input bits (the `mask=` of
 the final phase) and those uncomputation outcomes.  Every other gate that depends on data is
 quantum-controlled (`cswap`, controlled `iadd`, `flip_if_less_than(control=)`).  The `R` gates
 only reset freshly allocated ancillas that are exactly |0> by construction (all uncomputation
@@ -233,12 +235,12 @@ no surviving phase; op-stream scan.
 Only the semantic tower nodes are kept: norm `n` (6), GF(8) norm `s` (3), `t = s^6` (3; masked
 `flag*t` +3 in Chien), `n^-1` (6), output (12) = **30** qubits (+1 rolling AND ancilla at the
 peak) instead of 66.  Each node is `z_o = XOR_k [o in out_k] <l_k,L><r_k,R>` + linear terms over
-live registers; every term goes through ONE ancilla: expose the forms, `init_and`, CNOT into the
+live registers (write `z = N + Lin`: `N` the AND terms, `Lin` the linear ones); every term goes through ONE ancilla: expose the forms, `init_and`, CNOT into the
 node bits, `del_and` at once (the ancilla still equals the AND: the usual CZ fix-up), restore.
-Deletion in reverse topological order (L, R still live): undo the linear terms, `HMR` every node
-bit (outcomes `m_o`), then for each term one CZ between the two exposed form wires, classically
-conditioned on `c_k = XOR_{o in out_k} m_o` (a classical-bit parity), which cancels the phase
-`(-1)^(sum_o m_o z_o)`.  Same 66 Toffoli.  Omega no longer holds the inverse: `1/Lam_0` is computed
+Deletion in reverse topological order (L, R still live): undo the linear terms (the register then
+holds `N = z + Lin`), `HMR` every node bit (outcomes `m_o`), then for each term one CZ between the
+two exposed form wires, classically conditioned on `c_k = XOR_{o in out_k} m_o` (a classical-bit
+parity), which cancels the phase `(-1)^(sum_o m_o N_o)` (the measured value is `N`, not `z`).  Same 66 Toffoli.  Omega no longer holds the inverse: `1/Lam_0` is computed
 in place, CNOT-copied to a 12-qubit `g`, the inverse deleted; at the end it is recomputed once to
 CNOT `g` back to |0> (then `HMR`, outcome-independent): +66 T per Omega pass, **+132 T** total.
 Tests: all 4,096 inputs (x flag) in every mode, no phase survives deletion, workspace clean, the
@@ -325,16 +327,53 @@ scalar model and the circuit tests check shot by shot against the simulator.
 
 | approximation | default | measured failure rate | exact setting |
 | --- | --- | --- | --- |
-| push-stack depth (a 2nd push round in one shot overflows depth 1) | `bm_depth=1` | **32 / 10^6 = 3.2e-5** (push rounds per shot: 0 on 99.2652%, 1 on 0.7316%, 2 on 3.2e-5, 3+ never) | `bm_depth=2`: 0 / 10^6 |
+| push-stack depth (a 2nd push round in one shot overflows depth 1) | `bm_depth=1` | **32 / 10^6 = 3.2e-5** (push rounds per shot: 0 on 99.2652%, 1 on 0.7316%, 2 on 3.2e-5, 3+ never; depth 2: 0 / 10^6, but NOT exact) | `bm_depth=None` = t - 1 = **34** (proven, tight) |
 | discrepancy window `ceil(r/2) + 1` | `bm_dslack=1` | 0 / 10^6 (slack 0 fails 0.71%) | `bm_dslack=None` |
 | swap window `ceil(r/2) + 1` | `bm_sslack=0` | +4 / 10^6 at depth 2; inside the 32 at depth 1 | `bm_sslack=None` |
-| 7-bit D register (wraps only for <= 3 errors, probability 7e-21) | `bm_dbits=7` | 0 on the distribution; 11 / 30,000 random 2-error inputs, 0 for 0, 1, 3 errors (`scripts/dqi_dreg_wrap.py`) | `bm_dbits=None` (8 bits) |
+| 7-bit D register (wraps only for <= 3 errors, probability 7e-21) | `bm_dbits=7` | 0 on the distribution; 5 / 30,000 random 2-error inputs, 0 for 0, 1, 3, 4, 5 errors (`scripts/dqi_dreg_wrap.py 30000`) | `bm_dbits=None` (8 bits) |
 
 Total default rate 3.2e-5 per shot: about 3.3 value failures per official run; R rises from
-1.19126 (0 failures) to about 1.2056 (3 failures), 1.2%.  The exact decoder is
-`DqiParams(bm_depth=2, bm_dslack=None, bm_sslack=None, bm_dbits=None)` (Q 1,783, more window
-products) or `bm="bennett"` (round 3b); `generate.py --bm-depth 2 --bm-dbits exact` sets the
-depth and the width.  Depth 2 costs 12 qubits (1.4% on Q^2) for ~1.2% on R: not taken.
+1.19126 (0 failures) to about 1.2056 (3 failures), 1.2%.  The measured rates are for the
+verifier's distribution; adversarial promised inputs can fail with certainty (below).
+
+**The exact decoder needs depth t - 1 = 34** (an earlier version of this README claimed depth 2;
+the Codex review found the counterexample `{0: 1, 585: 1198, 1170: 1, 1755: 937}`: three push
+rounds 4, 5, 6 with nonzero alpha, `round 6: A erasure` at depth 2 with full windows and exact
+D).  Proof (`vqcc.dqi_slotfree_model.exact_depth`): with exact windows every round is a valid BM
+step, so `L` is the linear complexity of the syndrome prefix, nondecreasing, ending at
+`nu <= t`.  A replace with `D_old = r - 2L` jumps the length by `dL = D_old + 1` and leaves
+`D = -dL`; push rounds never replace and add 1 to `D`, so each positive jump is followed by at
+most `dL - 1` push rounds and a tie replace (dL = 0) by none: push rounds <= sum (dL - 1) <=
+`nu - 1 <= t - 1`.  The forward pass never pops, so push k evicts push k - depth, and depth
+t - 1 never evicts a nonzero entry.  Tight: `max_jump_error` (S_0..S_{t-2} = 0, the Vandermonde
+kernel) jumps 0 -> t at round t - 1 and pushes in all rounds t..2t-2 with a nonzero first alpha,
+so depth t - 2 fails.  Tests (`tests/test_dqi_slotfree_model.py`): the counterexample (depth 2
+fails, 3 decodes), max-jump inputs on the full instance (33 fails, 34 decodes and reverses),
+EVERY input with <= t errors for GF(8) (1,079) and GF(16) (1,559,476: t - 1 = 2 never fails,
+depth 1 fails on 6,300), adversarial GF(32)/GF(64).  `scripts/dqi_stack_bound.py` prints it.
+
+`DqiParams(**SLOTFREE_EXACT)` (`bm_depth=None`, full windows, 8-bit D; `generate.py --bm-exact`)
+is exact for every promised input: **Q 2,167, T 790,214** (static counts; full windows and 8-bit
+D alone give Q 1,771 / T 734,774, and the 33 extra stack words add 396 qubits and 33 x 12 CSWAPs
+per push in each direction, +55,440 T).  Against the default worst salt that is
+(2,167/1,770)^2 x 790,214/676,398 / R(5)/R(0) = 1.72x worse, about **5.5x** the reference
+(estimate from the cost model).  `bm="bennett"` (round 3b, 4.4959x) is the other exact decoder.
+Neither is taken: the default's approximations cost 1-2% on R.
+
+**How failures show up.**  Every approximation failure we know of is a failed erasure identity
+(stack overflow, the 7-bit D wrap) and leaves an ancilla dirty, so the verifier counts a VALUE
+error.  Such a shot usually carries a phase fault too: the MBU correction of the failed erasure
+is omitted, so its HMR adds a measurement-dependent phase (the targeted circuit tests in
+`tests/test_dqi_slotfree_circuit.py` see a raw phase fault on 42/64 overflow and 7/16 D-wrap
+shots).  The verifier counts a phase error only on value-clean shots, so **"0 phase errors"
+means zero separately classified phase errors**, not that the value-dirty shots had a correct
+phase.  The 7-bit wrap fails by eviction: a wrapped `D` looks like `D <= -2`, so the wrapped
+rounds are false push rounds (alpha = 0); `{1574: 3071, 179: 3193}` pushes a real alpha at
+round 2 and its false push at round 68 evicts it into `A` (a wrapped round meeting
+`Bt_0 != 0` would also fail, at the replace-flag erasure; not seen in 30,000 inputs).  A clean
+WRONG locator (only with too-narrow windows, e.g. `bm_dslack=0`) is not a value error: the
+circuit applies the phase of the error that Omega + Chien/Forney decode from it (tested per
+shot); the batch model counts it as a failure although it is wrong only with probability ~1/2.
 
 ### Round 4: considered, not done
 
