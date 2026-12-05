@@ -167,6 +167,37 @@ Quantizer sweep (`--profile balanced`, `scripts/dfthcsos_words_sweep.py`):
 Earlier steps: brot 10 J 10 via a pre-polish npz 1.1951x; baseline12 J 9 / 8 ancillas 1.0512x;
 baseline12 J 8 1.0000x (the tables below).
 
+## Compact factorizations: the end-to-end circuit path (any shape)
+
+```
+python scripts/dfthcsos_compact_table.py STATE.npz --brot 10 --out T.npz      # quantize + price
+python scripts/dfthcsos_compact_table.py T.npz --price-only --brot 10 --gauge-starts 20 --out /dev/null
+python scripts/dfthcsos_circuit_check.py T.npz --brot 10     # official simulator, any err2
+python tasks/dfthcsos/generate.py --factorization T.npz --brot 10 \
+    --batch-size auto --ancillas auto --gauge global          # official verifier, 3 salts
+```
+
+`--factorization PATH` takes any `(R, B, C)`: `W`/`H2_I` (or research `w`/`Woff`), `tree_edges`,
+and `words`/`angle_words`, or `U` to quantize with `build_table`. The selection width and the
+address count follow the shape, the heuristic is the official `SpinFreeData_V1` at that shape,
+and the planner is exact by default (`vqcc/dfthcsos_plan.table_exact`: every `J` from 1 to 75,
+so small `J` / many files are included; the ancilla budget is `min(cap room, heuristic
+temporary)` because those ancillas cost no qubits; stage 1 is one counting walk per file, stage 2
+the exact `model_family` of the best 6). `--address-order optimize` (the default here) applies the
+verifier-legal row permutation below if the exact model says it is cheaper. `--gauge global` gauges
+any shape. The `--words` paths keep their old defaults (calibrated planner, given row order, gauge
+only for codex), so the headline command is unchanged.
+
+What the official verifier leaves free (`vqcc/dfthcsos_assign.py`, from `scoreinfra/circuits.py`
+and `dfthc_math.py`): file `k` must load `batch[k-1] ^ batch[k]`, where a batch is `J` consecutive
+angle columns. So the grouping and the `word_j` slots are set only by the column order, which is
+the `tree_edges` order. Permuting the edges changes the decode (Givens rotations that share a
+vertex do not commute), so it is not free after quantization. On a star tree, though, every order
+is legal and the zero pattern is order-invariant, so `--tree star-assign` picks the order
+(`order_slots`: greedy plus swaps on `sum_k |S_{k-1} u S_k|`) before quantizing. Bit order is
+fixed (little endian). The address order is partly free and exactly invariant: one-body rows in
+any order; atoms within a group (with `W[rho, b, :]`) and groups (with `W[rho]`, `H2_I[rho]`).
+
 ## Baseline-word results (official verifier, MS-A2, `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`)
 
 Local runs; nothing was submitted to Kaggle. Words from the organisers' baseline factorization
