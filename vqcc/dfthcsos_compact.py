@@ -603,8 +603,13 @@ class GNModel:
 
 def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=None,
            every: int = 10, woff=None, history=None, log=print, mask=None,
-           model: FitModel | None = None, max_seconds: float | None = None):
+           model: FitModel | None = None, max_seconds: float | None = None,
+           lambda_penalty: float = 0.0, penalty_eps: float = 1e-8, frozen=None):
     """Levenberg-Marquardt (Gauss-Newton + CG inner solves) on ``(unit U, w)``.
+
+    ``lambda_penalty`` (``mu``) adds ``mu/4 * sum_rc (sum_b sqrt(w_rbc^2 + eps))^2`` (a smooth
+    proxy of the LCU norm ``Lambda_h2`` without the offset term) as an extra residual block;
+    err2 in the log/history is the fit error alone, ``lam_h2`` the proxy.
 
     Each outer step solves ``(H_GN + lam diag(H_GN)) v = -g`` by ``cg_iters`` Jacobi-
     preconditioned conjugate-gradient steps (diagonal: exact for ``w``, a per-atom scalar for
@@ -617,6 +622,7 @@ def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=N
     model = model or FitModel(m, r, b, c)
     gn = GNModel(packed_target(model), model.M2, r, b, c)
     msk = None if mask is None else np.asarray(mask, dtype=np.float64)
+    fz = None if frozen is None else (~np.asarray(frozen, bool))[..., None].astype(np.float64)
     hist = [] if history is None else [tuple(h) for h in np.asarray(history).reshape(-1, 3)]
     it0 = int(hist[-1][0]) if hist else 0
     t_off = float(hist[-1][2]) if hist else 0.0
@@ -625,20 +631,32 @@ def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=N
     if msk is not None:
         uh = unit_rows(uh * msk)
     w = np.asarray(w, dtype=np.float64).copy()
+    mu = float(lambda_penalty)
+
+    def pen(wv):
+        phi = np.sqrt(wv * wv + penalty_eps)
+        sc = phi.sum(axis=1)  # (r, c)
+        return 0.25 * mu * float(np.sum(sc * sc)), sc, wv / phi
+
     f, xp, gx = gn.loss_grad(uh, w)
+    pf, ps, pd = pen(w)
     t0 = time.time()
     for step in range(1, int(iters) + 1):
         k = gn.atoms(uh)
         gram = xp @ xp.T
         gu, gw = gn.vjp(uh, w, k, gx)
+        if mu:
+            gw = gw + 0.5 * mu * ps[:, None, :] * pd
         if msk is not None:
             gu = gu * msk
+        if fz is not None:
+            gu = gu * fz
         # Jacobi preconditioner = diagonal of the GN Hessian: exact for w,
         # 4[(Xp_rc.K_rb)^2 + |Xp_rc|^2]; for u a per-atom scalar 8 sum_c w^2 |Xp_rc|^2
         xr = xp.reshape(r, c, -1)
         xn = np.sum(xr * xr, axis=2)  # (r, c)
         xk = np.einsum("rcp,rbp->rbc", xr, k, optimize=True)
-        dw_diag = 4.0 * (xk * xk + xn[:, None, :])
+        dw_diag = 4.0 * (xk * xk + xn[:, None, :]) + 0.5 * mu * pd * pd
         du_diag = 8.0 * np.einsum("rbc,rc->rb", w * w, xn)[..., None] * np.ones_like(uh)
         floor = 1e-12 * max(float(dw_diag.max()), float(du_diag.max()), 1e-300)
         dw_diag = np.maximum(dw_diag, floor)
@@ -647,13 +665,21 @@ def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=N
         def hv(du, dw):
             if msk is not None:
                 du = du * msk
+            if fz is not None:
+                du = du * fz
             dx = gn.jvp(uh, w, k, du, dw)
             hx = 4.0 * ((xp @ dx.T) @ xp + gram @ dx)
             hu, hw = gn.vjp(uh, w, k, hx)
             if msk is not None:
                 hu = hu * msk
+            if fz is not None:
+                hu = hu * fz
+            if mu:
+                hw = hw + 0.5 * mu * pd * np.sum(pd * dw, axis=1, keepdims=True)
             return hu + lam * du_diag * du, hw + lam * dw_diag * dw
 
+        if fz is not None:
+            du_diag = np.where(fz > 0, du_diag, 1.0)
         while True:
             # preconditioned CG on (H + lam diag(H)) v = -g
             vu, vw = np.zeros_like(uh), np.zeros_like(w)
@@ -680,12 +706,18 @@ def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=N
                 pu = zu + (rz_new / rz) * pu
                 pw = zw + (rz_new / rz) * pw
                 rz = rz_new
+            if fz is not None:
+                vu = vu * fz
             uh_t = unit_rows(uh + vu)
+            if fz is not None:  # frozen rows keep their exact (grid) values
+                uh_t = np.where(fz > 0, uh_t, uh)
             w_t = w + vw
             f_t = gn.loss(uh_t, w_t)
-            if f_t < f:
+            pf_t = pen(w_t)[0] if mu else 0.0
+            if f_t + pf_t < f + pf:
                 uh, w = uh_t, w_t
                 f, xp, gx = gn.loss_grad(uh, w)
+                pf, ps, pd = pen(w)
                 lam = max(lam / 3.0, 1e-9)
                 break
             lam *= 4.0
@@ -693,14 +725,78 @@ def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=N
                 break
         if step % every == 0 or step == iters:
             hist.append((it0 + step, _err(f), t_off + time.time() - t0))
-            log(f"  lm step {it0 + step} err2 {_err(f):.4f} mHa lam {lam:.2e} "
-                f"({t_off + time.time() - t0:.0f}s)")
+            lam_h2 = 0.25 * float(np.sum(np.abs(w).sum(axis=1) ** 2))
+            log(f"  lm step {it0 + step} err2 {_err(f):.4f} mHa lam_h2 {lam_h2:.1f} "
+                f"lam {lam:.2e} ({t_off + time.time() - t0:.0f}s)")
             if ckpt:
                 save_state(ckpt, *normalize_state(uh, w), woff, _err(f), hist)
         if lam > 1e6 or (max_seconds and time.time() - t0 > max_seconds):
             break
     uu, ww = normalize_state(uh, w)
     return uu, ww, _err(f), hist
+
+
+def grid_vectors(u, tree, brot: int):
+    """Decoded angle-grid vectors (root sign gauge, nearest words) and their words."""
+
+    from vqcc import dfthcsos_words as wm
+
+    uh = sign_gauge_root(unit_rows(u))
+    r, b, n = uh.shape
+    words = wm.angles_to_words(wm.vectors_to_angles(uh.reshape(-1, n), tree), int(brot))
+    vec = wm.words_to_vectors(words, tree, int(brot)).reshape(r, b, n)
+    return vec, words.reshape(r, b, n - 1)
+
+
+def lm_quantize(m, u, w, tree, brot: int, *, stages: int = 8, steps: int = 15,
+                cg_iters: int = 40, lambda_penalty: float = 0.0, log=print, ckpt=None,
+                woff=None, model: FitModel | None = None):
+    """Progressive row quantization with LM refits on the exact packed loss (= error_2).
+
+    Rows (vectors) are snapped to their nearest angle-grid vectors in ``stages`` batches,
+    most sensitive first (``|u_grid - u| * |w_rb|``); after each batch the unfrozen vectors
+    and all weights are refitted by :func:`lm_fit` (``steps`` LM steps) and the remaining rows'
+    grid points recomputed.  Returns ``(U_grid, w, words (R x B x N-1), err2, log rows)``.
+    Progressive freezing with refits is Ahmed Berat Ozer's published technique; our code.
+    """
+
+    r, b, c = np.asarray(w).shape
+    model = model or FitModel(m, r, b, c)
+    uh = sign_gauge_root(unit_rows(u))
+    w = np.asarray(w, dtype=np.float64).copy()
+    frozen = np.zeros((r, b), bool)
+    store_v = np.zeros_like(uh)
+    store_w = np.zeros(uh.shape[:2] + (uh.shape[2] - 1,), dtype=np.int64)
+    per = int(math.ceil(r * b / max(1, int(stages))))
+    rows = []
+    for st in range(int(stages)):
+        grid, words = grid_vectors(uh, tree, brot)
+        sens = np.linalg.norm(grid - uh, axis=2) * np.linalg.norm(w, axis=2)
+        sens[frozen] = -1.0
+        order = np.argsort(-sens.ravel(), kind="stable")
+        pick = [i for i in order if not frozen.flat[i]][:per]
+        if not pick:
+            break
+        new = np.zeros((r, b), bool)
+        new.flat[pick] = True
+        store_v[new], store_w[new] = grid[new], words[new]
+        frozen |= new
+        uh = np.where(frozen[..., None], store_v, uh)
+        e_snap = model.err_mha(uh, w)
+        if steps:
+            uh, w, _, _ = lm_fit(m, uh, w, steps, cg_iters=cg_iters, frozen=frozen,
+                                 lambda_penalty=lambda_penalty, log=lambda *_: None,
+                                 model=model)
+        # exact grid values for frozen rows; the root gauge for the others
+        uh = np.where(frozen[..., None], store_v, sign_gauge_root(uh))
+        e = model.err_mha(uh, w)
+        rows.append((st + 1, int(frozen.sum()), e_snap, e))
+        log(f"  quantize b{brot} stage {st + 1}: frozen {int(frozen.sum())}/{r * b} "
+            f"snap {e_snap:.3f} -> refit {e:.3f} mHa")
+        if ckpt:
+            save_state(ckpt, uh, w, np.zeros((r, c)) if woff is None else woff, e, [],
+                       extra={"frozen": frozen, "words": store_w})
+    return store_v, w, store_w, model.err_mha(store_v, w), rows
 
 
 # --------------------------------------------------------------------------------------------
@@ -960,6 +1056,8 @@ def main(argv=None) -> int:
     ap.add_argument("--prune-refit", type=int, default=20, help="LM steps after each prune")
     ap.add_argument("--prune-chunk-j", type=int, default=0, help="prune (row, file) chunks for J")
     ap.add_argument("--lm-cg", type=int, default=40)
+    ap.add_argument("--lambda-penalty", type=float, default=0.0,
+                    help="mu of the LM LCU-norm penalty mu/4 sum_rc (sum_b |w|)^2")
     ap.add_argument("--lbfgs-iters", type=int, default=20000)
     ap.add_argument("--chunk", type=int, default=500)
     ap.add_argument("--seed", type=int, default=-1, help=">= 0: perturb the init with this seed")
@@ -1026,7 +1124,8 @@ def main(argv=None) -> int:
                                     woff=woff, history=history, log=log, state=st, model=model)
     if args.lm_steps:
         u, w, e, history = lm_fit(m, u, w, args.lm_steps, cg_iters=args.lm_cg, ckpt=ckpt,
-                                  woff=woff, history=history, log=log, model=model)
+                                  woff=woff, history=history, log=log, model=model,
+                                  lambda_penalty=args.lambda_penalty)
     if args.lbfgs_iters:
         u, w, e, history = lbfgs_fit(m, u, w, args.lbfgs_iters, chunk=args.chunk, woff=woff,
                                      ckpt=ckpt, history=history, log=log, maxcor=args.maxcor,

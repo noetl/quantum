@@ -207,6 +207,25 @@ class GaussNewtonTests(unittest.TestCase):
         self.assertAlmostEqual(float(np.sum(dx * gx)), float(np.sum(gu * du) + np.sum(gw * dw)),
                                places=9)
 
+    def test_lm_lambda_penalty_lowers_weight_norm(self):
+        kw = dict(every=10, log=lambda *_: None)
+        _, w0, _, _ = cm.lm_fit(self.m, self.uh, self.w, 20, **kw)
+        _, w1, _, _ = cm.lm_fit(self.m, self.uh, self.w, 20, lambda_penalty=1e-1 * self.model.M2
+                                / max(float(np.sum(np.abs(self.w).sum(1) ** 2)), 1e-30), **kw)
+        lam = lambda w: float(np.sum(np.abs(w).sum(1) ** 2))
+        self.assertLess(lam(w1), lam(w0))
+
+    def test_lm_quantize_puts_rows_on_grid_and_refits(self):
+        tree = words_mod.star_tree(6)
+        gv, gw, words, e, rows = cm.lm_quantize(self.m, self.uh, self.w, tree, 6, stages=3,
+                                                steps=5, log=lambda *_: None)
+        np.testing.assert_allclose(
+            words_mod.words_to_vectors(words.reshape(-1, 5), tree, 6).reshape(gv.shape), gv,
+            atol=1e-12)
+        self.assertEqual(rows[-1][1], 8)
+        self.assertAlmostEqual(e, self.model.err_mha(gv, gw), places=9)
+        self.assertLess(rows[0][3], rows[0][2] - 1e-9)  # the refit must help
+
     def test_lm_decreases_fast(self):
         e0 = self.model.err_mha(self.uh, self.w)
         u, w, e, hist = cm.lm_fit(self.m, self.uh, self.w, 30, every=10, log=lambda *_: None)

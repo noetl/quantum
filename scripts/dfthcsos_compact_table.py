@@ -46,6 +46,12 @@ def main(argv=None) -> int:
     ap.add_argument("--report")
     ap.add_argument("--data-dir", default=os.environ.get("VQCC_DATA_DIR") or os.environ.get("DATA"))
     ap.add_argument("--no-price", action="store_true")
+    ap.add_argument("--lm-quantize", type=int, default=0, metavar="STAGES",
+                    help="first snap rows to the grid in STAGES batches with LM refits "
+                         "(vqcc.dfthcsos_compact.lm_quantize), then build_table on the result")
+    ap.add_argument("--lm-steps", type=int, default=15)
+    ap.add_argument("--one-body", default="4,6", help="one-body word search radius,passes")
+    ap.add_argument("--lambda-penalty", type=float, default=0.0)
     args = ap.parse_args(argv)
 
     out = _outside_repo(Path(args.out))
@@ -60,8 +66,20 @@ def main(argv=None) -> int:
     elif args.tree == "star-cosupport":
         tree = words_mod.star_tree(n, cm.star_order_by_cosupport(fac["U"]))
     t0 = time.time()
+    if args.lm_quantize:
+        from vqcc.dfthcsos_fit import load_target
+
+        qtree = tree if tree is not None else words_mod._build_inputs(args.data_dir)[4]
+        _, _, m = load_target(args.data_dir)
+        gv, gw, _, e, _ = cm.lm_quantize(m, fac["U"], fac["w"], qtree, args.brot,
+                                         stages=args.lm_quantize, steps=args.lm_steps,
+                                         lambda_penalty=args.lambda_penalty,
+                                         log=lambda s_: print(s_, flush=True))
+        print(f"lm_quantize: grid err2 {e:.3f} mHa ({time.time() - t0:.0f}s)", flush=True)
+        fac = {"U": gv, "w": gw, "Woff": fac["Woff"]}
+    ob = tuple(int(v) for v in args.one_body.split(","))
     table = words_mod.build_table(args.data_dir, args.brot, args.profile, factorization=fac,
-                                  tree_edges=tree)
+                                  tree_edges=tree, one_body=ob)
     met = table["metrics"]
     print(f"shape {(r, b, c)} brot {args.brot} tree {args.tree}: error_1 {1e3 * met['error_1']:.3f} "
           f"error_2 {1e3 * met['error_2']:.3f} mHa, Lambda {met['Lambda']:.4f}, E_gap "
