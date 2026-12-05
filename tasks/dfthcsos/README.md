@@ -42,14 +42,16 @@ the verified run. Wall times are from MS-A2 at 6 threads, with the machine share
 
 | step | command (inside the script) | expected | wall |
 | --- | --- | --- | --- |
-| 1 seed | `scripts/dfthcsos_compress.py --C 30 --targets "" --save-iters 1500 --maxcor 50`: organisers' baseline (65,60,60), per-group SVD truncation to C 30, joint L-BFGS | err2 16.133 -> 20.112 (truncated) -> **16.165** mHa, `comp_R65_C30.npz` | ~17 min |
+| 1 seed | `scripts/dfthcsos_compress.py --C 30 --targets "" --save-iters 1500 --maxcor 30`: organisers' baseline (65,60,60), per-group SVD truncation to C 30, joint L-BFGS | err2 16.133 -> 20.112 (truncated) -> **16.165** mHa, `comp_R65_C30.npz` | ~17 min |
 | 2 merge | `python -m vqcc.dfthcsos_compact --shape 16,129,44 --init merge --src comp_R65_C30.npz --lbfgs-iters 0`, then `state.npz = init.npz` | pursuit 1351.185, rank-44 core 2929.427, w-only 300 it **758.402** mHa | ~10 min |
 | 3 LM | `... --init resume --lm-steps 350 --lm-cg 60 --lbfgs-iters 0 --keep-woff` | step 10 33.18, 100 17.149, 200 14.543, 300 13.286, **350 12.829** mHa (continuous) | ~76 min |
 | 4 table | `scripts/dfthcsos_compact_table.py state_s350.npz --brot 10 --tree official --profile thorough` | error_1 5.129, error_2 **19.677** mHa, Lambda 471.354, E_gap 4.1156 | ~7.5 min |
 | 5 generate | `tasks/dfthcsos/generate.py --factorization table.npz --brot 10 --batch-size auto --ancillas auto --gauge global` | J 11 / anc 6 / K 7, T 37,942, Q 804, score 1,816,668,149.27 (3 salts) | ~5 min |
 
 How the verified run was actually made: step 1 by a research prototype of
-`vqcc.dfthcsos_fit.compress` (same algorithm and loss, L-BFGS memory 50); steps 2 and 3 by
+`vqcc.dfthcsos_fit.compress` (same algorithm, loss and truncation, bit for bit; its L-BFGS
+memory was most likely 30, since the prototype file was edited to 50 after the seed was written,
+and memory 30 reproduces err2 to 0.001 mHa); steps 2 and 3 by
 `vqcc.dfthcsos_compact` at the dfth5 research code, whose fit path is the one in this branch (the
 only later changes are in pruning and address ordering, which this run does not use). Step 2 was
 started with `--lbfgs-iters 20000` and stopped after the init; `init.npz` was copied to
