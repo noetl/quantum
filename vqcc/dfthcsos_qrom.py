@@ -597,11 +597,9 @@ class _Walker:
 
         conj = ctl.controls()
         c = len(conj)
-        # TODO(dfth3 review #1): this ``_room`` check saves no ancillas (the fallback's
-        # ``_xor_and`` builds the same c - 1 ladder) and costs c - 1 extra Toffolis when a != 0;
-        # dropping it would change emitted circuits, so it is left for a separate change that
-        # re-measures TOFFOLI_BY_ANCILLA.
-        if c >= 2 and self._room(c - 1):
+        # one shared ladder for both halves (two separate ``_xor_and`` ladders would build the
+        # same c - 1 temporaries, so the peak is the same, at up to c - 1 more Toffolis)
+        if c >= 2:
             temps = self._ladder(conj)
             top = (temps[-1], 1)
             self._fan([top], a)
@@ -712,11 +710,10 @@ def count_loader(vals, num_addresses: int, n: int, kept, budget: int | None = No
                  diff=None) -> tuple[float, int]:
     """(expected Toffolis per shot, peak ancillas) of a loader over packed rows ``vals``.
 
-    ``budget`` (``None``: unlimited) only selects between two equally wide forms of the
-    leaf-pair load in ``_fan_pair`` (a shared ladder when ``c - 1`` more temporaries would fit
-    under the budget, two separate ``CCX`` ladders otherwise); it is a hint, not a cap, and
-    enforces nothing.  The returned peak may exceed ``budget``: only ``plan_loader`` (its
-    ``fits()`` check on the returned peak) enforces ``max_anc``.
+    ``budget`` (``None``: unlimited) is a hint for the walk, not a cap, and enforces nothing
+    (the leaf-pair load of ``_fan_pair`` no longer depends on it).  The returned peak may exceed
+    ``budget``: only ``plan_loader`` (its ``fits()`` check on the returned peak) enforces
+    ``max_anc``.
     """
 
     em = _CountEmit()
