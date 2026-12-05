@@ -226,7 +226,8 @@ E_gap 4.0865, gauge accepted (Lambda 381.01), lambda_eff 55.654, T 35,600, Q 495
 cf686021a932a032a7eef1fe017ad898c4581dc35b0c2210c9defb26f8b16612 (polished table sha256
 836cda94...; steps D-F bit-exact from the recorded step-C state, A-C a recipe). Geometric mean
 with the current main invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #53): 7.3936x (local
-calculation = cbrt(11.0899 x 10.6517 x 3.4215); main: 6.0202x with 1.8471x).
+calculation = cbrt(11.0899 x 10.6517 x 3.4215)). Current main `fa23328`: 7.6776x local (invsqrt
+11.0899x, dqi 10.6517x, dfthcsos 3.8312x after PR #56); before PR #56: 6.0202x with 1.8471x.
 
 ## Original invsqrt generator (merged to main in PR #38)
 
