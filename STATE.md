@@ -138,7 +138,7 @@ shot is a value error.  Circuit sha256
 1.8471x (PR #50): **6.0202x** (local calculation; main from PR #53 to PR #56, was 5.7963x with
 round 4; 7.6776x with dfthcsos brot 8 GPU table q2 3.8312x, PR #56, merged,
 submitted as Kaggle submission 5; 7.7555x with the GPU table Lm5 3.9490x, PR #58, merged, current main,
-submitted as Kaggle submission 6 (ref 59399693, public PUBLIC_SCORE_PENDING); 7.3936x with the CPU-reproducible path 3.4215x).
+submitted as Kaggle submission 6 (ref 59399693, public 7.76736); 7.3936x with the CPU-reproducible path 3.4215x).
 
 ## Original dfthcsos generator (merged to main in PR #40)
 
@@ -203,7 +203,7 @@ baseline shape's (59.6 vs 48.3), but T drops from 64,276 to 37,942. Geometric me
 9.5070 x 1.8471); before PR #50: 5.3578x).
 
 **dfthcsos compact brot 8 (q2 merged in PR #56 and submitted in Kaggle submission 5, ref
-59396549, public 7.68938; Lm5 in PR #58, submitted as Kaggle submission 6 (ref 59399693, public PUBLIC_SCORE_PENDING)).** Headline: GPU-fit table **Lm5**, **3.9490x** (local). Same (16,129,44) shape and
+59396549, public 7.68938; Lm5 in PR #58, submitted as Kaggle submission 6 (ref 59399693, public 7.76736)).** Headline: GPU-fit table **Lm5**, **3.9490x** (local). Same (16,129,44) shape and
 loader; one GPU LM fit on the DGX Spark (PR #52 engine, GPU sweep driver
 `scripts/dfthcsos_gpu_sweep.py` merged in PR #55; fp32 CG, LCU-norm penalty phases
 `0:5000,1e-7:3000,5e-7:10000` run to the end + 100 fp64 polish steps: err2 5.933 mHa, lam_h2
@@ -221,7 +221,7 @@ bit-exact). Geometric mean with invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #
 (the same run's phase-2 checkpoint at step 2550, LMQ at mu 5e-7; `submission_sha256`
 f182514a..., table 42e932a7...), merged in PR #56, main geomean **7.6776x** before PR #58;
 q2 is the table submitted in Kaggle submission 5 (ref 59396549, main fa23328, public 7.68938).
-The Lm5 table (3.9490x, 7.7555x) was submitted as Kaggle submission 6 (ref 59399693, public PUBLIC_SCORE_PENDING), main c027669. Penalty ladder on
+The Lm5 table (3.9490x, 7.7555x) was submitted as Kaggle submission 6 (ref 59399693, public 7.76736), main c027669. Penalty ladder on
 the same R=16 fit family (all official PASS at 3 salts): q1 3.6843x (mu 1e-7), q2 3.8312x
 (5e-7), m2 3.9009x (2e-6), m5 3.9424x (6e-6 on the m2 fit), Lm5 3.9490x; it levels off near
 3.95x at R=16, and small R is not viable at b8 (quantization noise ~22-23 mHa at R=12).
@@ -312,7 +312,7 @@ work, not the Track A package.
     59386615 (2026-12-05 10:29 UTC, main `4eb05c6`, public 6.02943),
     59396549 (2026-12-05 15:05 UTC, main `fa23328`, local 7.6776x, public
     7.68938), 59399693 (2026-12-05 16:26 UTC, main `c027669`, local 7.7555x,
-    public PUBLIC_SCORE_PENDING; best repository submission, previous best 7.68938).
+    public 7.76736; best repository submission, previous best 7.68938).
     Detail: [Status, Kaggle submissions](docs/wiki/Status.md#kaggle-submissions).
 - **The Track A and Track B packages have not been submitted.**
   - The Track A invsqrt-only package (≈ 1.0013) was staged and held. It
