@@ -17,7 +17,8 @@ Pieces
   Jacobi-preconditioned CG, steps tangent to the sphere for ``uh``, ``lam`` /3 on accept, x4 on
   reject), same algorithm, logging, history and checkpoint keys (``U, w, Woff, err2, history``
   and the versioned LM resume keys of :mod:`vqcc.dfthcsos_lmstate`) as the CPU ``lm_fit``, so
-  CPU and GPU runs are interchangeable and both validate a resumed objective the same way.  ``lambda_penalty`` adds the smooth LCU-norm proxy
+  CPU and GPU runs are interchangeable and both validate a resumed objective the same way.
+  ``lambda_penalty`` adds the smooth LCU-norm proxy
   ``mu/4 sum_rc (sum_b sqrt(w_rbc^2 + eps))^2`` as an extra residual block.
 * :func:`adam_fit_gpu` (same cosine schedule and checkpoint keys as the CPU ``adam_fit``) and
   :func:`lbfgs_fit_gpu` (SciPy L-BFGS-B driven by :meth:`GPUModel.fg`).
@@ -455,9 +456,9 @@ def lm_fit_gpu(mp, m2, u, w, iters: int, *, cg_iters: int = 60, lam: float = 1e-
     a CPU or GPU run) resumes exactly; as on the CPU it raises ``ValueError`` if the call's
     configuration differs from the stored one (``cg_dtype`` is not part of it) or if the LM keys
     carry no ``lm_version`` (GPU checkpoints written before the schema was shared): pass
-    ``state=None`` (CLI ``--lm-restart``) to start a new LM run from such a file's ``U``/``w``.  Returns ``(U, w, err2,
-    history)`` (numpy float64, ``normalize_state``-d); ``state_out`` receives the final resume
-    keys.
+    ``state=None`` (CLI ``--lm-restart``) to start a new LM run from such a file's ``U``/``w``.
+    Returns ``(U, w, err2, history)`` (numpy float64, ``normalize_state``-d); ``state_out``
+    receives the final resume keys.
     """
 
     torch = _torch()

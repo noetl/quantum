@@ -20,8 +20,8 @@ key (``R x B x N`` booleans, ``True`` = free; what the CPU pipeline's pruning ro
 honoured with or without ``--resume``: the masked vector components stay pinned at zero in
 every method and ``mask`` is written back into every checkpoint, so a pruned state round-trips
 between the CPU and GPU fitters (``--drop-mask`` discards it; continuing an LM state then needs
-``--lm-restart``, the mask being part of its objective).  The target ``M`` is read from ``--data-dir`` at run time; keep ``--out`` outside
-the repository.
+``--lm-restart``, the mask being part of its objective).  The target ``M`` is read from
+``--data-dir`` at run time; keep ``--out`` outside the repository.
 """
 
 from __future__ import annotations
