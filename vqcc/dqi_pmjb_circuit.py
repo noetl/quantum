@@ -193,8 +193,6 @@ class Emitter:
                     for q in neg:
                         b.x(q)
                     done()
-            elif k == "or":
-                raise NotImplementedError("oracle ops cannot be emitted")
             else:
                 raise ValueError(op)
 

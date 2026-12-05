@@ -79,17 +79,12 @@ def work(task):
     left = sorted(k for k in ex.R if not k.startswith("T"))
     dec = decode_ok_tape(f, gf, ref, pos, w) if not rnd else np.ones(count, dtype=bool)
     ok = match & ~dirty_f & dec
-    flags = {}
-    for k, lst in ex.stash.items():
-        for fl in lst[:1]:
-            for name in ("term", "oa", "ob", "bad"):
-                flags[name] = flags.get(name, 0) + int(fl[name].sum())
     out = dict(shots=count, fail=int((~ok).sum()), mismatch=int((~match).sum()),
                dirty_fwd=int(dirty_f.sum()), ref_decode_fail=int((~dec).sum()),
                chunk_only_fail=int((dec & ~(match & ~dirty_f)).sum()),
                roundtrip_fail=int((~rt).sum()), leftover_regs=len(left),
                grow1=int((ngrow == 1).sum()), grow2=int((ngrow >= 2).sum()),
-               fail_weights=np.bincount(w[~ok], minlength=36).tolist(), **flags)
+               fail_weights=np.bincount(w[~ok], minlength=36).tolist())
     return out
 
 

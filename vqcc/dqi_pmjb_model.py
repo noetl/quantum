@@ -8,7 +8,7 @@ reversible ops on named registers, so the same op list is
 * run on a numpy batch of shots (``Exec``): exact word-level model, MBU legality and
   zero-at-free checks per shot (a violation marks the shot dirty = failed);
 * counted (``cost``): exact Toffoli per stage and peak live qubits;
-* (later) emitted as a circuit.
+* emitted as a kickmix circuit (``vqcc/dqi_pmjb_circuit.py``).
 
 The reverse pass is the op list reversed with compute/delete roles swapped; it is the exact
 inverse on every input tape, valid or not (all ops are XOR-type or swaps whose controls
@@ -33,7 +33,7 @@ Chunk at static base b (relative indices, n_b = n - b words), K = 2m + 2:
     o = 2), normal (L = 2m, s = 2, o = 0); terminated (a null level, or type b with a null
     level m): C = P4_r / P4_r(0) of the r real levels, V = 0 -- the dn pass then zeroes the
     right part exactly (P4_r T_b = P2_r is a polynomial of degree < 2m - 2).
- 3. C, V (cv transform of X; see ``CV_NOTE``).
+ 3. C, V (in-place cv transform of X: ``cv_program``; ``cv_compute`` is its numpy reference).
  4. dn pass (descending t >= 2m-2; t = 2m-2, 2m-1 into fresh D0, D1, the rest in place).
  5. Ser = [D0, D1, T[2m..]] rotated left by o (the o leading zeros are parked at the end
     and frozen), in-place inversion Ser -> Ser_0^2 / Ser, Ser ^= V, Ser /= C (ascending),
@@ -54,9 +54,6 @@ import numpy as np
 
 from vqcc.dqi_pmj_model import GF
 
-CV_NOTE = ("cv transform (blocks in X -> C, V and back) is modelled out of place with an "
-           "estimated in-place cost: Q counted as X's 2m+2 words, T from cv_cost()")
-
 # ------------------------------------------------------------------------------------------
 # program
 
@@ -67,7 +64,6 @@ class Prog:
     def __init__(self):
         self.ops: list = []
         self.sizes: dict = {}
-        self.oracles: dict = {}
         self._n = 0
 
     def fresh(self, stem):
@@ -131,10 +127,6 @@ class Prog:
         """bit ^= AND(lits), self-inverse (accumulation, no delete check)."""
         self.ops.append(("xb", bit, tuple(lits)))
 
-    def oracle(self, key, fwd, rev, t_cost, role):
-        self.oracles[key] = (fwd, rev, t_cost)
-        self.ops.append(("or", key, role))
-
     # bit helpers
     def new_and(self, stem, lits):
         b = self.fresh(stem)
@@ -157,8 +149,6 @@ def reverse_ops(ops):
         k = op[0]
         if k in INV:
             op = (INV[k],) + op[1:]
-        elif k == "or":
-            op = ("or", op[1], "rev" if op[2] == "fwd" else "fwd")
         out.append(op)
     return out
 
@@ -173,7 +163,6 @@ class Exec:
         self.B = B
         self.R: dict = {}
         self.dirty = np.zeros(B, dtype=bool)
-        self.stash: dict = {}
 
     def word(self, r, val=None):
         self.R[r] = np.zeros(self.B, dtype=np.int64) if val is None else np.asarray(val, np.int64).copy()
@@ -254,9 +243,6 @@ class Exec:
                 if k == "ad":
                     self.dirty |= R[b]
                     R[b][...] = False
-            elif k == "or":
-                fwd, rev, _ = prog.oracles[op[1]]
-                (fwd if op[2] == "fwd" else rev)(self)
             else:
                 raise ValueError(op)
 
@@ -275,7 +261,6 @@ class StageCost:
     cswaps: int = 0
     cnots_ctrl: int = 0
     ands: int = 0
-    oracle: int = 0
 
 
 MUL_T, CMUL_T, INV_T, MINV_T, ZT_T, W = 42, 54, 66, 69, 11, 12
@@ -339,10 +324,6 @@ def cost(prog: Prog, ops=None, base_q=840):
             n = max(len(op[2]) - 2, 0)
             cur.ands += n
             cur.toffoli += n
-        elif k == "or":
-            t = prog.oracles[op[1]][2]
-            cur.oracle += t
-            cur.toffoli += t
         if live + tr > peak:
             peak, at = live + tr, name
     return st, peak, at
@@ -602,20 +583,6 @@ def cv_compute(gf: GF, X: np.ndarray, m: int):
     return C, V, dict(term=term, oa=oa, ob=ob, bad=bad | fail_gap_m, s=s)
 
 
-def cv_cost(m: int) -> int:
-    """Estimated T of ONE in-place cv transform (blocks -> C, V) for a chunk of m(+1) levels:
-    head-first monic continuants p^_(j+1) = Q^_j p^_j + (gamma_j/Gamma) p^_(j-1) with a
-    running Gamma.  Per level j: v = beta/gamma (in-place scaling: 2 products), c = gamma/Gamma
-    and the erasure of Gamma (2 products), 3 products per carried coefficient (in-place
-    scaling by c + the v term), 2 inverses (1/gamma, 1/c), each compute + copy-trick delete.
-    Every product controlled (regular/gap routing): 54 T."""
-
-    t = 0
-    for j in range(m + 1):
-        t += (4 + 3 * j) * CMUL_T + 2 * 2 * MINV_T + 24
-    return t
-
-
 # ------------------------------------------------------------------------------------------
 # the J stage program
 
@@ -785,7 +752,7 @@ def run_tape(gf, P, S, ops=None, extra=None):
 
 
 # ------------------------------------------------------------------------------------------
-# in-place cv transform (replaces the oracle): head-first monic continuants on X
+# in-place cv transform: head-first monic continuants on X
 
 
 def permute(P: Prog, src, dst, ctrl):
@@ -871,30 +838,6 @@ def cv_chain_del(P: Prog, X, m, bits):
         P.free(z0)
 
 
-def j_decisions_more(P: Prog, regs, k0, k1, inside):
-    """Decision bits of levels k0..k1-1 given the previous level's off bit ``inside``."""
-
-    bits = []
-    for k in range(k0, k1):
-        win = regs[2 * k:]
-        z0, z1 = P.fresh("z0"), P.fresh("z1")
-        P.alloc(z0, 1)
-        P.alloc(z1, 1)
-        P.zt(z0, win[0])
-        P.zt(z1, win[1])
-        lits = [z0, "!" + z1] + (["!" + inside] if inside else [])
-        off, offl = P.new_and("off", lits)
-        bits.append((z0, z1, off, offl, [], win[0], win[1]))
-        inside = off
-    return bits
-
-
-def cv_bits_del(P: Prog, dl, chain):
-    for b, l in reversed(dl):
-        P.del_and(b, l)
-    j_window_del(P, chain)
-
-
 def _scale_inplace(P, regs, c, ic, ctrl):
     """regs[l] := c * regs[l] where ctrl (c != 0 there); elsewhere c = ic = 0 and nothing moves."""
     for r in regs:
@@ -904,16 +847,6 @@ def _scale_inplace(P, regs, c, ic, ctrl):
         P.xm(r, t, ic)
         P.sw(r, t, ctrl)
         P.free(t)
-
-
-def _scale_by_ig(P, r, ig, g_, ctrl):
-    """r := r / gamma in place (ig = 1/gamma where ctrl, else 0)."""
-    t = P.fresh("t")
-    P.alloc(t)
-    P.mk(t, r, ig)
-    P.xm(r, t, g_)
-    P.sw(r, t, ctrl)
-    P.free(t)
 
 
 def _c_and_scale(P, g_, iG, B, lit, nscale):
@@ -945,61 +878,6 @@ def _merge_ig(P, ig, iG, lit):
         P.sw(ig, iG, ("!" + lit,))
         P.free(iG)
     return ig
-
-
-def _reg_step(P, k, X, A, B, iG, R, PG):
-    g_, b_ = X[2 * k], X[2 * k + 1]
-    c = _c_and_scale(P, g_, iG, B, R, k) if k >= 1 else None
-    ig = _new_ig(P, g_, iG, c, R)
-    if c is not None:                  # c sits in B[0] (b'_0 = 1) or B[1] (after a gap)
-        P.cx(c, B[0], (R, "!" + PG) if PG else (R,))
-        if PG:
-            P.cx(c, B[1], (R, PG))
-        P.free(c)
-    _scale_by_ig(P, b_, ig, g_, (R,))  # beta -> v in place
-    for i in range(2, k + 2):          # new_i = a_i + v a_(i-1) + c b'_(i-2)  (into B[i-2])
-        if i <= k:
-            P.cx(B[i - 2], A[i - 1], (R,))
-        P.xm(B[i - 2], b_, A[i - 2], (R,))
-    if k >= 1:                         # new_1 = a_1 + v (into beta's register)
-        P.cx(b_, A[0], (R,))
-    P.ix(g_, ig)                       # gamma -> 0 -> const 1 (b'_0 of the next B)
-    P.xw(g_, (R,))
-    return _merge_ig(P, ig, iG, R)
-
-
-def _gap_step(P, k, X, A, B, iG, G):
-    mu, g_, b1, b2 = X[2 * k], X[2 * k + 1], X[2 * k + 2], X[2 * k + 3]
-    c = _c_and_scale(P, g_, iG, B, G, k) if k >= 1 else None
-    ig = _new_ig(P, g_, iG, c, G)
-    if c is not None:                  # b'_0 = 1 (two gap blocks in a row: counted failure)
-        P.cx(c, B[0], (G,))
-        P.free(c)
-    _scale_by_ig(P, b1, ig, g_, (G,))  # beta1 -> v1
-    _scale_by_ig(P, b2, ig, g_, (G,))  # beta2 -> v2
-    # new_i = a_i + v1 a_(i-1) + v2 a_(i-2) + c b'_(i-3)  (i >= 3, into B[i-3])
-    for i in range(3, k + 3):
-        tg = B[i - 3]
-        if i <= k:
-            P.cx(tg, A[i - 1], (G,))
-        if i - 1 <= k:
-            P.xm(tg, b1, A[i - 2], (G,))
-        P.xm(tg, b2, A[i - 3], (G,))
-    # new_2 = a_2 + v1 a_1 + v2 (into b2), new_1 = a_1 + v1 (into b1)
-    if k >= 1:
-        P.xm(b2, b1, A[0], (G,))
-    if k >= 2:
-        P.cx(b2, A[1], (G,))
-    if k >= 1:
-        P.cx(b1, A[0], (G,))
-    P.ix(g_, ig)
-    P.xw(g_, (G,))
-    # layout: new_1 -> b2, new_2 -> mu, b1 -> 0 (b1 = new_1, b2 = new_2, mu = 0 now)
-    P.sw(b2, mu, (G,))                 # b2 = 0, mu = new_2
-    P.sw(b1, b2, (G,))                 # b1 = 0, b2 = new_1
-    for l in range(k):
-        P.sw(A[l], B[l], (G,))
-    return _merge_ig(P, ig, iG, G)
 
 
 def _cv_step(P, k, X, A, B, iG, lit, G, PG):
@@ -1120,200 +998,6 @@ def cv_program(P: Prog, X, m, bits):
         P.sw(A[i], B[i + 1], ("!" + bits["nterm"],))
     return B[1:m + 1], A[:m + 1], iG
 
-def _rename(ops, ren):
-    """Rename bit literals in ops (controls and AND literal lists)."""
-
-    def lit(l):
-        if l[0] == "!":
-            return "!" + ren.get(l[1:], l[1:])
-        return ren.get(l, l)
-
-    out = []
-    for op in ops:
-        k = op[0]
-        if k in ("xm",):
-            out.append(op[:4] + (tuple(lit(c) for c in op[4]),))
-        elif k in ("cx", "sw", "iv", "id", "ix"):
-            out.append(op[:3] + (tuple(lit(c) for c in op[3]),))
-        elif k in ("ab", "ad", "xb", "xw"):
-            out.append((k, op[1], tuple(lit(c) for c in op[2])))
-        else:
-            out.append(op)
-    return out
-
-
-# ------------------------------------------------------------------------------------------
-# continuants: J-tape -> (sigma, Omega) in place, tail first
-
-
-def _ct_reg(P, k, W, A, B, S, R, PG):
-    """Tail-first regular level k: M^ <- (x + v) M^ + (Gamma/gamma) M^_prev (explicit-lead B)."""
-    g_, b_ = W[2 * k], W[2 * k + 1]
-    D = len(A)
-    ig, c, ic, vr = P.fresh("ig"), P.fresh("c"), P.fresh("ic"), P.fresh("v")
-    P.alloc(ig)
-    P.iv(ig, g_, (R,))
-    if D:
-        P.alloc(c)
-        P.mk(c, S, ig)                     # c = Gamma / gamma (0 where not R or Gamma = 0)
-        P.alloc(ic)
-        P.iv(ic, c)
-        _scale_inplace(P, B, c, ic, (R,))
-        P.idl(ic, c)
-        P.free(ic)
-        P.xm(S, c, g_)                     # Gamma = c gamma -> 0
-        P.cx(c, B[0], (R, "!" + PG) if PG else (R,))
-        if PG:
-            P.cx(c, B[1], (R, PG))
-        P.free(c)
-    P.alloc(vr)
-    P.mk(vr, b_, ig)
-    P.xm(b_, vr, g_)                       # beta -> 0, vr = v
-    for i in range(2, D + 2):
-        if i <= D:
-            P.cx(B[i - 2], A[i - 1], (R,))
-        P.xm(B[i - 2], vr, A[i - 2])
-    if D:
-        P.cx(b_, A[0], (R,))
-    P.cx(b_, vr)
-    P.cx(vr, b_, (R,))
-    if D:
-        P.cx(vr, A[0], (R,))
-    P.free(vr)
-    P.cx(S, g_, (R,))                      # Gamma <- gamma
-    P.idl(ig, g_, (R,))
-    P.free(ig)
-    P.cx(g_, S, (R,))                      # gamma -> 0 -> const 1 (b'_0 of the next B)
-    P.xw(g_, (R,))
-
-
-def _ct_gap(P, k, W, A0, B0, S, G):
-    """Tail-first gap block at levels k, k+1 (words [0, gamma, beta1, beta2]); slot k+1 was a
-    no-op for these rows.  Writes new into [W[2k+1], W[2k+2]] + A0, B <- [0, 1] + a (in B0)."""
-    mu, g_, b1, b2 = W[2 * k], W[2 * k + 1], W[2 * k + 2], W[2 * k + 3]
-    D = len(A0)
-    ig, c, ic, v1, v2 = (P.fresh(x) for x in ("ig", "c", "ic", "v1", "v2"))
-    P.alloc(ig)
-    P.iv(ig, g_, (G,))
-    if D:
-        P.alloc(c)
-        P.mk(c, S, ig)
-        P.alloc(ic)
-        P.iv(ic, c)
-        _scale_inplace(P, B0, c, ic, (G,))
-        P.idl(ic, c)
-        P.free(ic)
-        P.xm(S, c, g_)
-        P.cx(c, B0[0], (G,))               # b'_0 = 1 (two gap blocks in a row: failure)
-        P.free(c)
-    P.alloc(v1)
-    P.mk(v1, b1, ig)
-    P.xm(b1, v1, g_)
-    P.alloc(v2)
-    P.mk(v2, b2, ig)
-    P.xm(b2, v2, g_)
-    for i in range(3, D + 3):
-        tg = B0[i - 3]
-        if i <= D:
-            P.cx(tg, A0[i - 1], (G,))
-        if i - 1 <= D:
-            P.xm(tg, v1, A0[i - 2])
-        P.xm(tg, v2, A0[i - 3])
-    # new_2 -> b1 (zero), new_1 -> gamma's register (after gamma moves to S)
-    if D >= 2:
-        P.cx(b1, A0[1], (G,))
-    if D >= 1:
-        P.xm(b1, v1, A0[0])
-    P.cx(b1, v2)
-    P.cx(S, g_, (G,))
-    P.idl(ig, S, (G,))
-    P.free(ig)
-    P.cx(g_, S, (G,))                      # gamma reg -> 0
-    if D >= 1:
-        P.cx(g_, A0[0], (G,))
-    P.cx(g_, v1)
-    # erase v2 = new_2 + a_2 + v1 a_1, then v1 = new_1 + a_1
-    P.cx(v2, b1, (G,))
-    if D >= 2:
-        P.cx(v2, A0[1], (G,))
-    if D >= 1:
-        P.xm(v2, v1, A0[0])
-    P.free(v2)
-    P.cx(v1, g_, (G,))
-    if D >= 1:
-        P.cx(v1, A0[0], (G,))
-    P.free(v1)
-    P.xw(b2, (G,))                         # b'_1 = 1
-    for l in range(D):
-        P.sw(A0[l], B0[l], (G,))
-
-
-def build_continuants(n: int = 70):
-    """Continuant program on the final J tape (registers T0..T{n-1}).  Returns
-    (prog, lam names [t+1] (lam[0] = const 1 register), om names [t], live decision bits).
-
-    sigma_i = lam[i], Omega_k = om[k] (Omega = sigma S mod z^t), exact for every shot whose
-    J tape has gap <= 1 blocks, no two gap blocks in a row and nulls only at the tail."""
-
-    P = Prog()
-    t = n // 2
-    W = [tape(i) for i in range(n)]
-    # decision chain (lean: z1 transient), kept live: z0_k, off_k
-    z0s, offs, z1tmp = [], [], []
-    for k in range(t):
-        ins = offs[k - 1] if k else None
-        z0, z1 = P.fresh("cz0"), P.fresh("cz1")
-        P.alloc(z0, 1)
-        P.alloc(z1, 1)
-        P.zt(z0, W[2 * k])
-        P.zt(z1, W[2 * k + 1])
-        o, _ = P.new_and("coff", [z0, "!" + z1] + (["!" + ins] if ins else []))
-        z0s.append(z0)
-        offs.append(o)
-        z1tmp.append(z1)
-    P.stage("cont")
-    S = "Sg"
-    P.alloc(S)
-    A, B = [], []
-    names = {}
-    for k in reversed(range(t)):
-        ins = offs[k - 1] if k else None
-        R, Rl = P.new_and("cR", (["!" + ins] if ins else []) + ["!" + z0s[k]])
-        PG = offs[k + 1] if k + 2 < t else None   # a gap block needs levels k+1, k+2
-        A0, B0 = A, B
-        _ct_reg(P, k, W, A, B, S, R, PG)
-        P.del_and(R, Rl)
-        A1 = [W[2 * k + 1]] + B
-        B1 = [W[2 * k]] + A
-        if k + 2 < t:
-            # gap block at k (covers k+1): uses the names from before slot k+1
-            Ap, Bp = names[k + 1]
-            _ct_gap(P, k, W, Ap, Bp, S, offs[k])
-        names[k] = (A, B)
-        A, B = A1, B1
-    # Omega = Gamma * B (in place), then Gamma erased by Omega_0 (Omega_1 if level 0 is a gap)
-    P.stage("cont-omega")
-    ig = P.fresh("ig")
-    P.alloc(ig)
-    P.iv(ig, S)
-    for r in B:
-        tt = P.fresh("t")
-        P.alloc(tt)
-        P.mk(tt, S, r)
-        P.xm(r, tt, ig)
-        P.sw(r, tt)
-        P.free(tt)
-    P.idl(ig, S)
-    P.free(ig)
-    P.cx(S, B[0], ("!" + offs[0],))
-    P.cx(S, B[1], (offs[0],))
-    P.free(S)
-    L0 = "L0"
-    P.alloc(L0)
-    P.xw(L0, ())
-    return P, [L0] + A, B, dict(z0=z0s, off=offs, z1=z1tmp)
-
-
 def _ct_step(P, s, W, A, B, S, R, G, PG):
     """Merged tail-first slot s.  Regular rows (R): words (gamma, beta) = W[2s], W[2s+1],
     M <- (x + v) M + c M_prev.  Gap rows (G, block at levels s-1, s, slot s-1 a no-op for them):
@@ -1404,7 +1088,11 @@ def _ct_step(P, s, W, A, B, S, R, G, PG):
 
 
 def build_continuants2(n: int = 70):
-    """``build_continuants`` with merged regular/gap slots (same interface and semantics)."""
+    """Continuant program on the final J tape (registers T0..T{n-1}), merged regular/gap
+    slots.  Returns (prog, lam names [t+1] (lam[0] = const 1 register), om names [t], live
+    decision bits).  sigma_i = lam[i], Omega_k = om[k] (Omega = sigma S mod z^t), exact for every
+    shot whose J tape has gap <= 1 blocks (incl. one on the last two levels), no two gap
+    blocks in a row and nulls only at the tail."""
 
     P = Prog()
     t = n // 2
