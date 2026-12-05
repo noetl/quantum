@@ -185,6 +185,84 @@ class ExactPlannerTests(unittest.TestCase):
         j, anc, _ = plan.choose_exact(8, words, heur=heur, exact_top=3)
         self.assertEqual((j, anc), (best["J"], best["anc"]))
 
+    def _brute_force(self, words, heur, brot, reorder=None):
+        """Price EVERY feasible J (and, with ``reorder``, both orders) and pick the best."""
+
+        sel = plan.selection_bits(len(words))
+        best = None
+        for jj in range(1, plan.NUM_ANGLES + 1):
+            room = plan.QUBIT_CAP - sel - jj * brot
+            a = min(room, max(int(heur["temporary"]), plan.MIN_ANCILLA))
+            if a < plan.MIN_ANCILLA:
+                continue
+            tables = [("given", words)] + ([("ordered", reorder(jj))] if reorder else [])
+            for name, tab in tables:  # given first: equal products keep the given order
+                try:
+                    fam = qrom.model_family(tab, jj, brot, max_anc=a)
+                except ValueError:
+                    continue
+                t = 2 * fam["toffoli_one_pass"] + heur["T"]
+                q = heur["persistent"] + jj * brot + max(heur["temporary"], fam["ancilla"])
+                key = (t * q, a, jj)
+                if best is None or key < best[0]:
+                    best = (key, jj, a, name)
+        return best
+
+    def test_choose_exact_equals_brute_force_over_every_j(self):
+        """Regression for the screened planner: the chooser must equal exhaustive pricing."""
+
+        from unittest import mock
+
+        real, memo = qrom.model_family, {}
+
+        def cached(tab, jj, brot_, max_anc=None):  # same tables are priced by both sides
+            key = (np.asarray(tab).tobytes(), jj, brot_, max_anc)
+            if key not in memo:
+                try:
+                    memo[key] = real(tab, jj, brot_, max_anc=max_anc)
+                except ValueError as exc:
+                    memo[key] = exc
+            if isinstance(memo[key], ValueError):
+                raise memo[key]
+            return memo[key]
+
+        with mock.patch.object(qrom, "model_family", cached):
+            self._check_brute_force()
+
+    def _check_brute_force(self):
+        r, b, brot = 3, 30, 10  # 166 addresses, J <= 11
+        for seed in range(2):
+            words = self._words(rows=76 + r * b, seed=10 + seed)
+            w = np.random.default_rng(seed).normal(size=(r, b, 3))
+            h = np.random.default_rng(seed + 1).normal(size=(r, 3))
+
+            def reorder(jj):
+                ao = asg.order_addresses(words, r, b, jj)
+                return asg.apply_address_order(words, w, h, ao)[0]
+
+            for heur in ({"T": 500.0, "persistent": 40, "temporary": 6},
+                         {"T": 20000.0, "persistent": 300, "temporary": 30}):
+                for ro in (None, reorder):
+                    key, jb, ab, order = self._brute_force(words, heur, brot, ro)
+                    j, anc, rows = plan.choose_exact(brot, words, heur=heur, reorder=ro)
+                    self.assertEqual((j, anc, rows[0]["order"]), (jb, ab, order),
+                                     (seed, heur, ro is not None))
+                    self.assertAlmostEqual(rows[0]["product"], key[0])
+                    self.assertTrue(all(x["exact"] for x in rows))
+                    sel = plan.selection_bits(len(words))
+                    feasible = {jj for jj in range(1, 76)
+                                if plan.QUBIT_CAP - sel - jj * brot >= plan.MIN_ANCILLA}
+                    self.assertEqual({x["J"] for x in rows}, feasible)
+
+    def test_screened_mode_is_labelled_and_can_differ(self):
+        words = self._words(rows=166, seed=3)
+        heur = {"T": 1000.0, "persistent": 50, "temporary": 20}
+        rows = plan.table_exact(10, words, heur=heur, exact_top=1)
+        self.assertTrue(rows[0]["exact"])
+        self.assertFalse(any(r["exact"] for r in rows[1:]))
+        full = plan.table_exact(10, words, heur=heur)
+        self.assertLessEqual(full[0]["product"], rows[0]["product"])
+
     def test_choose_exact_respects_fixed_values_and_cap(self):
         words = self._words(seed=1)
         heur = {"T": 0.0, "persistent": 0, "temporary": 8}
