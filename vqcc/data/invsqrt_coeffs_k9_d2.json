@@ -1,6 +1,7 @@
 {
  "schema": 1,
  "description": "quantised minimax coefficients b_0..b_d per interval, output of vqcc/invsqrt_fit.py + trim; index = interval address A (unused addresses below 2**(k-2) are 0)",
+ "frozen_on": "Linux-x86_64",
  "params": {
   "k": 9,
   "degree": 2,
@@ -16,6 +17,7 @@
   "phase_bits": 37,
   "offsets": 4,
   "rows": "balanced-round",
+  "trim": "phase-exact",
   "joint": 1
  },
  "tables": [
@@ -1562,5 +1564,5 @@
    3
   ]
  ],
- "sha256": "3c3f71012f11ea0d60aaff8c9c182a472fc0d9e439f8da8a708a7b818c0e25e6"
+ "sha256": "873aca11e14463131b8f992064687bd3989799db72ee28e692738fded22732b3"
 }

@@ -145,6 +145,7 @@ class ModelAndCircuitTests(unittest.TestCase):
 # 7711afb13a720297cebc0026ae2373d8d7557894ea63b00e7263898ce2380f0e).  The canonical
 # fingerprint (SSA-style: every classical-bit write gets a fresh id; immune to the builder's
 # free-list reuse order) is identical on every machine.
+FROZEN_ON = "Linux-x86_64"
 FROZEN_CANONICAL_FINGERPRINT = "b5299c773ac65e02ff7dc65e0b2f0e7af3eab6071f684fa9376b86943218683c"
 
 
@@ -210,6 +211,31 @@ class FrozenTableTests(unittest.TestCase):
         design = ic.make_design(self.params, True)
         self.assertLess(design.worst_ratio, 1.0)
         self.assertGreater(design.min_margin_turns, 0.0)
+
+    def test_refit_reproduces_the_frozen_table_on_the_freezing_platform(self) -> None:
+        # The float64 fit can differ in the last bit between platforms, so exact equality is
+        # asserted only where the file was frozen (recorded as "frozen_on"); elsewhere the
+        # refit must still pass the exhaustive check (test above) but may differ by an ulp.
+        ic = self.ic
+        doc = json.loads(ic.frozen_path(self.params).read_text(encoding="ascii"))
+        self.assertEqual(doc["frozen_on"], FROZEN_ON)
+        if ic.platform_tag() != doc["frozen_on"]:
+            design = ic.make_design(self.params, True)  # still the weaker check, never silent
+            self.assertLess(design.worst_ratio, 1.0)
+            return
+        refit = ic.refit_tables(self.params)
+        frozen = ic.load_frozen_tables(self.params)
+        for j, (a, b) in enumerate(zip(refit, frozen)):
+            self.assertTrue(np.array_equal(a, b), f"table b_{j} differs from the frozen file")
+        self.assertEqual(ic.REFIT_STATS["trim_edge_hits"], 0, "trim window too narrow")
+
+    def test_pinned_margin_and_predicted_score(self) -> None:
+        ic = self.ic
+        design = ic.make_design(self.params)
+        self.assertGreater(design.min_margin_turns, 5.16e-12)  # measured 5.1662e-12
+        self.assertAlmostEqual(design.worst_ratio, 0.9027, places=3)
+        cost = ic.predicted_cost(design, 1578, 103)
+        self.assertAlmostEqual(cost["score"], 187267.06, delta=1.0)
 
 
 @unittest.skipIf(km is None, "kickmix is not installed")

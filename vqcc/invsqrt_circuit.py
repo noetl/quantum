@@ -30,6 +30,7 @@ import functools
 import hashlib
 import json
 import math
+import platform
 import re
 import tempfile
 from fractions import Fraction
@@ -185,6 +186,9 @@ def _fit_tables(params: InvSqrtParams) -> list[np.ndarray]:
     return tables
 
 
+REFIT_STATS: dict = {}   # filled by the refit: edge hits of the b_0 trim window
+
+
 def _trim_b0(params: InvSqrtParams, tables: list[np.ndarray], with_ratio: bool = False):
     """Trim b_0 per interval against the exact model (float64; only used when refitting).
 
@@ -209,6 +213,7 @@ def _trim_b0(params: InvSqrtParams, tables: list[np.ndarray], with_ratio: bool =
     centre[keys] = np.round(-(hi_ + lo_) / 2.0 * 2.0**params.f[0]).astype(np.int64)
     best_ratio = None
     best_off = np.zeros(1 << k, dtype=np.int64)
+    best_delta = np.zeros(1 << k, dtype=np.int64)
     for delta in range(-params.offsets, params.offsets + 1):
         off = centre[A] + delta
         # exact objective: the phase error (with the truncation of y << s to F bits) / tolerance
@@ -218,10 +223,15 @@ def _trim_b0(params: InvSqrtParams, tables: list[np.ndarray], with_ratio: bool =
         if best_ratio is None:
             best_ratio = per.copy()
             best_off[keys] = centre[keys] + delta
+            best_delta[keys] = delta
         else:
             better = per < best_ratio
             best_ratio = np.where(better, per, best_ratio)
             best_off[keys[better]] = centre[keys[better]] + delta
+            best_delta[keys[better]] = delta
+    # L4: intervals whose chosen delta sits at the edge of the search window (widen
+    # ``offsets`` if this is non-zero); last value, see REFIT_STATS
+    REFIT_STATS["trim_edge_hits"] = int((np.abs(best_delta[keys]) == params.offsets).sum())
     tables = [t.copy() for t in tables]
     tables[0] = np.maximum(tables[0] + best_off, 0)
     if not with_ratio:
@@ -279,10 +289,18 @@ def params_key(params: InvSqrtParams) -> dict:
            "drop": list(params.drop), "phase_bits": params.phase_bits,
            "offsets": params.offsets,
            # the row scheme changes the model (variable, rounding), so it is part of the key
-           "rows": "balanced-round"}
+           "rows": "balanced-round",
+           # objective of the b_0 trim / joint rounding: the exact phase error ratio
+           "trim": "phase-exact"}
     if params.joint:
         key["joint"] = params.joint
     return key
+
+
+def platform_tag() -> str:
+    """Platform on which the float64 fit is bit-reproducible with the frozen file."""
+
+    return f"{platform.system()}-{platform.machine()}"
 
 
 def frozen_path(params: InvSqrtParams) -> Path:
@@ -306,6 +324,7 @@ def freeze_tables(params: InvSqrtParams, path: Path | None = None) -> Path:
            "description": "quantised minimax coefficients b_0..b_d per interval, output of "
                           "vqcc/invsqrt_fit.py + trim; index = interval address A (unused "
                           "addresses below 2**(k-2) are 0)",
+           "frozen_on": platform_tag(),
            "params": pk, "tables": tables, "sha256": tables_sha256(pk, tables)}
     path = path or frozen_path(params)
     path.parent.mkdir(parents=True, exist_ok=True)
