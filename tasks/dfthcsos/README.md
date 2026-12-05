@@ -27,7 +27,7 @@ error_2 16.105 mHa, E_gap 4.0871, Lambda 286.94 in the table -> 286.50 after `--
 (gauge log: Lambda_h2 273.97 -> 273.53), lambda_eff 48.2203; T_total 35,600 (angles 25,524 +
 heuristic 10,076), Q_total 495 (persistent 191, temporary 304, as on the CPU path); **score
 849,737,398.19 = 3.9490x** the reference (before PR #58: 3.8312x with the q2 table, PR #56; CPU path
-3.4215x). Not yet submitted to Kaggle: Kaggle submission 5 (ref 59396549, main
+3.4215x). Lm5 was submitted as Kaggle submission 6 (ref 59399693, public PUBLIC_SCORE_PENDING), main c027669; Kaggle submission 5 (ref 59396549, main
 fa23328, public 7.68938) used the q2 table, 3.8312x. Floors: Lambda > 49, E_gap > 3.914898, error_2 < 20 mHa (3.9 mHa of margin, against
 0.69 on the CPU path).
 Geometric mean with the current main invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #53):
