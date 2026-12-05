@@ -76,6 +76,15 @@ class Prog:
         self.sizes: dict = {}
         self._n = 0
         self.rev = rev
+        # model-only assumption checks (``probe``): op index -> [(tag, word, lits, kind)];
+        # not ops, so the op list (and the emitted circuit) is unchanged
+        self.probes: dict = {}
+
+    def probe(self, tag, word, lits, kind):
+        """Check, before the next op, on the rows where ``lits`` hold (all rows if empty):
+        ``kind`` "one": word == 1; "bit": word in {0, 1}; "nz": word != 0.  ``Exec(probe=True)``
+        records the violating rows in ``Exec.viol[tag]`` (forward runs of this program only)."""
+        self.probes.setdefault(len(self.ops), []).append((tag, word, tuple(lits), kind))
 
     def fresh(self, stem):
         self._n += 1
@@ -184,11 +193,26 @@ def reverse_ops(ops):
 
 
 class Exec:
-    def __init__(self, gf: GF, B: int):
+    def __init__(self, gf: GF, B: int, probe: bool = False):
         self.gf = gf
         self.B = B
         self.R: dict = {}
         self.dirty = np.zeros(B, dtype=bool)
+        self.probe = probe
+        self.viol: dict = {}        # probe tag -> rows violating it (``Prog.probe``)
+        self.viol_first: dict = {}  # probe tag -> violating rows still clean at the probe
+
+    def _probe(self, checks):
+        for tag, w, lits, kind in checks:
+            v = self.R[w]
+            bad = (v != 1) if kind == "one" else (v == 0) if kind == "nz" else (v >> 1) != 0
+            if lits:
+                bad = bad & self.mask(lits)
+            if tag not in self.viol:
+                self.viol[tag] = np.zeros(self.B, dtype=bool)
+                self.viol_first[tag] = np.zeros(self.B, dtype=bool)
+            self.viol[tag] |= bad
+            self.viol_first[tag] |= bad & ~self.dirty
 
     def word(self, r, val=None):
         self.R[r] = np.zeros(self.B, dtype=np.int64) if val is None else np.asarray(val, np.int64).copy()
@@ -208,7 +232,10 @@ class Exec:
     def run(self, prog: Prog, ops=None):
         gf = self.gf
         R = self.R
-        for op in (prog.ops if ops is None else ops):
+        probes = prog.probes if (self.probe and ops is None) else {}
+        for i, op in enumerate(prog.ops if ops is None else ops):
+            if i in probes:
+                self._probe(probes[i])
             k = op[0]
             if k == "st":
                 continue
@@ -728,10 +755,23 @@ def build_j_stage(gf: GF, n: int = 70, m: int = 4, unrotate: bool = True, rev: i
     """Forward J stage program.  Leaves the growth bits G_k and gp live (uncomputed by the
     mirrored reverse pass).  Returns (prog, info).
 
-    ``rev=6`` (dqi round 6, same values on every row): the cv transform keeps ``c`` in the
-    constant-1 word of B (``_cv_step6``), the frozen-tail bits nf1 / nf2 and the cv bits
-    normal / rm / tb / z0m / z1m live only where they are used, and the leftover word of the cv
-    transform (0 or 1) is released during dn / inv / div (its bit 0 kept in one qubit)."""
+    ``rev=6`` (dqi round 6): the cv transform keeps ``c`` in the constant-1 word of B
+    (``_cv_step6``), the frozen-tail bits nf1 / nf2 and the cv bits normal / rm / tb / z0m /
+    z1m live only where they are used, and the leftover word of the cv transform is released
+    during dn / inv / div (its bit 0 kept in one qubit).
+
+    Equivalence with ``rev=5`` (what is shown, not more): the rescheduling parts are value-
+    preserving by construction; two parts rest on assumptions about the row's values, checked
+    by model probes (``Prog.probe``): "cB" (the constant word of B is 1 on the active rows of
+    a cv step) and "left" (the leftover word is 0 or 1).  Where both hold at every probe the
+    programs hold the same values.  Where "cB" fails with c != 0, round 5's own release of
+    its c register (c ^= c * b, clean iff b == 1) marks the row dirty at that op (derived);
+    the other failures ("cB" with 1/Gamma = 0, "left") are not derived.  Measured: no probe
+    fails on 4 x 10^6 verifier-distributed shots (round-6 dirty / wrong / ok outcome and
+    clean values equal to round 5's on every one); on random GF(4096) / GF(8) / GF(16) tapes
+    every violating row is dirty in both revs (``tests/test_dqi_pmjb.py``), and the circuit
+    raises a value error on constructed violating inputs.  Not proven for every GF(4096),
+    n = 70 promise row."""
 
     if rev not in (5, 6):
         raise ValueError(f"pmjb rev must be 5 or 6, got {rev!r}")
@@ -785,10 +825,11 @@ def build_j_stage(gf: GF, n: int = 70, m: int = 4, unrotate: bool = True, rev: i
             Cn, An, iG, left = cv_program6(P, X, m, cb)
         cv_ops = P.ops[s0:]
         if rev == 6:
-            # the leftover word of B is 0 or 1 on every row (const 1 except on some terminated
+            # the leftover word of B is 0 or 1 (probe "left"; const 1 except on some terminated
             # rows): keep its bit 0 in one qubit and release the word until the mirrored cv
             lb = f"lb{ci}"
             P.alloc(lb, 1)
+            P.probe("left", left, (), "bit")       # the leftover-word assumption
             P.wb(lb, left)
             P.xw(left, (lb,))
             P.free(left)
@@ -1183,7 +1224,8 @@ def cv_program(P: Prog, X, m, bits):
     return B[1:m + 1], A[:m + 1], iG
 
 def _cv_step6(P, k, X, A, B, iG, lit, G, PG):
-    """Round-6 form of ``_cv_step`` (same values on every row).  On active rows the constant-1
+    """Round-6 form of ``_cv_step`` (same values as round 5 wherever probe "cB" holds; see
+    ``build_j_stage``).  On active rows the constant-1
     word of B (B[0]; B[1] after a gap, moved to B[0] by a swap controlled by PG) is zeroed and
     receives c = gamma/Gamma itself, so c needs no register; ic = 1/c (masked: 0 on inactive
     rows, where B[0] is not c) scales B[1..k): t = c b_l (controlled), swap under ``lit``, and
@@ -1199,6 +1241,8 @@ def _cv_step6(P, k, X, A, B, iG, lit, G, PG):
         if PG:
             P.sw(B[0], B[1], (PG,))
         c = B[0]
+        P.probe("cB", c, (lit,), "one")            # the c-in-B assumption (model check)
+        P.probe("iG", iG, (lit,), "nz")            # c != 0 there (the derivation's premise)
         P.xw(c, (lit,))                            # const 1 -> 0 (active rows)
         P.xm(c, g_, iG, (lit,))                    # c = gamma / Gamma (active rows)
         ic = P.fresh("ic")
@@ -1275,7 +1319,8 @@ def _cv_step6(P, k, X, A, B, iG, lit, G, PG):
 
 def cv_program6(P: Prog, X, m, bits):
     """Round-6 ``cv_program`` (``_cv_step6``; rm made around its one use).  Returns
-    (Cn, An, iG, leftover word name); same values as ``cv_program`` on every row."""
+    (Cn, An, iG, leftover word name); same values as ``cv_program`` wherever the "cB" probes
+    hold (``build_j_stage``)."""
 
     A, B, iG = [], [], None
     off, al = bits["off"], bits["al"]

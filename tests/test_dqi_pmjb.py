@@ -1,8 +1,13 @@
 """pmjb decoder (``DqiParams(decoder="pmjb")``, rounds 5 and 6): options, op-program model and circuit.
 
 Round 6 (the default, ``pmjb_rev=6``, ``pmjb_qcap=1048``) lowers the peak qubits with the same
-values on every row as round 5 (``DqiParams(**ROUND5)``, rebuilt byte-identically): checked
-row by row against the round-5 op program (``PmjbModel.test_rev6_equals_rev5_row_by_row``).
+values as round 5 (``DqiParams(**ROUND5)``, rebuilt byte-identically) wherever its two value
+assumptions hold (model probes ``cB`` / ``left``): checked row by row against the round-5 op
+program on sampled and exhaustive small-field sets
+(``PmjbModel.test_rev6_equals_rev5_row_by_row``); rows violating an assumption are dirty in
+both (``test_rev6_assumption_violations_are_round5_dirty``) and value errors in the circuit
+(``PmjbCircuit.test_rev6_assumption_violations_are_value_errors``).  Not a proof for every
+GF(4096) row: see tasks/dqi/README.md "Round 6: equivalence with round 5".
 
 Weight distribution: ``weight_probs(Params())`` (the verifier's w_k^2) derived at run time when
 ``VQCC_DATA_DIR`` holds the verifier, else ``SYNTHETIC_WEIGHT_PROBS`` (our own formula, no verifier
@@ -109,6 +114,37 @@ def case(f, name):
     c = CASES[name]
     e = dict(c["error"])
     return e, np.array([syndromes(f, e)], dtype=np.int64), c["kind"]
+
+
+# Sparse random GF(4096) tapes (not promise inputs) on which the two round-6 assumptions
+# (``Prog.probe``: the constant word of B is 1 where c is written into it; the leftover word
+# is 0 or 1) fail while the row is still clean (found with ``Exec(probe=True)``, seed 61)
+VIOL_SEED, VIOL_ROWS = 61, dict(cB=[23, 30, 48, 59, 94, 129], left=[1044, 1253, 1558, 1962,
+                                                                       2322, 2648, 3902])
+
+
+def sparse_tapes(seed, count, n=70, degree=12, density=0.3):
+    rng = np.random.default_rng(seed)
+    S = rng.integers(0, 1 << degree, size=(count, n), dtype=np.int64)
+    return S * (rng.random((count, n)) < density)
+
+
+def violating_tapes():
+    S = sparse_tapes(VIOL_SEED, 4000)
+    rows = VIOL_ROWS["cB"] + VIOL_ROWS["left"]
+    return S[rows], ["cB"] * len(VIOL_ROWS["cB"]) + ["left"] * len(VIOL_ROWS["left"])
+
+
+def run_outcomes(PJ, PC, gf, n, S, lam, om):
+    """Exec(probe=True) on J + continuants: (dirty, Lambda, Omega, J tape, viol, viol_first)."""
+    ex = Exec(gf, len(S), probe=True)
+    for i in range(n):
+        ex.word(tape(i), S[:, i])
+    ex.run(PJ)
+    W = np.stack([ex.R[tape(i)] for i in range(n)], 1)
+    ex.run(PC)
+    return (ex.dirty.copy(), np.stack([ex.R[r] for r in lam], 1),
+            np.stack([ex.R[r] for r in om], 1), W, ex.viol, ex.viol_first)
 
 
 def error_phase(e: dict, row) -> bool:
@@ -524,17 +560,104 @@ class PmjbModel(unittest.TestCase):
         self.assertGreater(same(res[0], res[1], S), 100_000)    # dirty rows agree too
 
 
+    def test_rev6_assumption_violations_are_round5_dirty(self):
+        """The two round-6 assumptions (``Prog.probe``) fail only on rows that round 5 already
+        marks dirty, and round 6 marks them dirty too: on sparse random GF(4096) tapes (both
+        assumptions fail on some rows), GF(8) / GF(16) tapes (thousands of c-in-B failures)
+        the dirty sets are equal and the values agree on every clean row; on verifier shots
+        neither assumption ever fails."""
+        c = setup_model()
+        f, p, gf = c["f"], c["p"], c["gf"]
+
+        def compare(PJ6, PC6, PJ5, PC5, gf_, n, S, lam, om, want=()):
+            d6, L6, O6, W6, v6, _ = run_outcomes(PJ6, PC6, gf_, n, S, lam, om)
+            d5, L5, O5, W5, _, _ = run_outcomes(PJ5, PC5, gf_, n, S, lam, om)
+            self.assertTrue(np.array_equal(d6, d5))
+            cl = ~d5
+            for a, b in ((L6, L5), (O6, O5), (W6, W5)):
+                self.assertTrue(np.array_equal(a[cl], b[cl]))
+            for tag in want:
+                self.assertGreater(int(v6[tag].sum()), 0, tag)
+            for tag, bad in v6.items():
+                self.assertFalse((bad & ~d5).any(), tag)
+                self.assertFalse((bad & ~d6).any(), tag)
+            return v6
+
+        S = sparse_tapes(VIOL_SEED, 4000)
+        v = compare(c["PJ"], c["PC"], c["PJ5"], c["PC5"], gf, p.n, S, c["lam"], c["om"],
+                    ("cB", "left"))
+        _, _, _, _, _, first = run_outcomes(c["PJ"], c["PC"], gf, p.n, S, c["lam"], c["om"])
+        for tag, rows in VIOL_ROWS.items():
+            self.assertEqual(np.flatnonzero(first[tag])[:len(rows)].tolist(), rows, tag)
+        for deg, n, m in ((3, 14, 3), (4, 20, 4)):
+            g = GF(Field(Params(m=(1 << deg) - 1, n=n, degree=deg)))
+            rng = np.random.default_rng(deg)
+            S = rng.integers(0, 1 << deg, size=(1 << 14, n), dtype=np.int64)
+            S *= rng.random(S.shape) < 0.5
+            progs = []
+            for rev in (6, 5):
+                PJ, _ = build_j_stage(g, n, m, rev=rev)
+                PC, lam, om, _ = build_continuants2(n, rev=rev)
+                progs += [PJ, PC]
+            compare(*progs, g, n, S, lam, om, ("cB",))
+        _, S = verifier_errors(f, p, np.random.default_rng(43), 3000)
+        v = compare(c["PJ"], c["PC"], c["PJ5"], c["PC5"], gf, p.n, S, c["lam"], c["om"])
+        self.assertEqual({t: int(b.sum()) for t, b in v.items()}, dict(cB=0, iG=0, left=0))
+
+
 class RatesScript(unittest.TestCase):
     """scripts/dqi_pmjb_decoder_rates.py: the per-row checks and the interval arithmetic."""
 
     def test_row_checks_on_a_small_run(self):
+        """The script measures ``DqiParams()``'s programs (round 6 + the qcap rewrite)."""
         import dqi_pmjb_decoder_rates as R
         R.init(5, shot_weight_probs())
+        self.assertEqual(R._G["variants"], [(6, DEFAULT_QCAP)])
+        kinds = {op[0] for op in R._G["PJ"].ops}
+        self.assertIn("xq", kinds)                                  # qcap rewrite applied
+        self.assertTrue(any(op[-1] == "lean" for op in R._G["PJ"].ops))
+        self.assertEqual(R._G["PJ"].rev, 6)
         r = R.work((20261204, 0, 300))
         self.assertEqual(r["shots"], 300)
         self.assertEqual(r["clean_checked"], 300 - r["dirty"])
         self.assertEqual((r["omega_bad"], r["values_bad"]), (0, 0))
         self.assertEqual(r["dirty"] + r["wrong"], len(r["cases"]))
+        self.assertEqual(r["probes"]["cB_viol"] + r["probes"]["left_viol"], 0)
+        self.assertNotIn("cmp", r)
+
+    def test_round5_and_compare_modes(self):
+        import dqi_pmjb_decoder_rates as R
+        probs = shot_weight_probs()
+        R.init(5, probs, round5=True)
+        self.assertEqual(R._G["variants"], [(5, None)])
+        self.assertEqual(R._G["PJ"].rev, 5)
+        R.init(5, probs, compare=True)
+        self.assertEqual(R._G["variants"], [(6, DEFAULT_QCAP), (5, None)])
+        r = R.work((20261204, 0, 300))
+        cmp = r["cmp"]
+        self.assertEqual(cmp["dirty_ref"], r["dirty"])
+        self.assertEqual(cmp["wrong_ref"], r["wrong"])
+        for k in ("dirty_new", "dirty_gone", "wrong_new", "wrong_gone", "clean_value_diff"):
+            self.assertEqual(cmp[k], 0, k)
+        self.assertEqual(cmp["outcome_diff_rows"], [])
+        pooled = R.merge(R.merge(None, r), R.work((20261204, 1, 200)))
+        self.assertEqual(pooled["shots"], 500)
+        self.assertIn("compare_with_round5", R.summary(pooled))
+
+    def test_compare_finds_differing_rows(self):
+        """``--compare`` flags rows whose outcome differs (here: a round-5 program with one
+        op removed on the reference side)."""
+        import dqi_pmjb_decoder_rates as R
+        R.init(5, shot_weight_probs(), compare=True)
+        PJ5 = R._G["progs"][1][0]
+        saved = list(PJ5.ops)
+        try:
+            i = next(i for i, op in enumerate(PJ5.ops) if op[0] == "xm" and op[4])
+            del PJ5.ops[i]
+            r = R.work((20261204, 0, 100))
+        finally:
+            PJ5.ops[:] = saved
+        self.assertGreater(len(r["cmp"]["outcome_diff_rows"]) + r["cmp"]["clean_value_diff"], 0)
 
     def test_omega_and_value_checks_catch_faults(self):
         import dqi_pmjb_decoder_rates as R
@@ -704,6 +827,25 @@ class PmjbCircuit(unittest.TestCase):
             sel = np.concatenate([np.arange(i * reps, (i + 1) * reps) + j * len(errs)
                                   for j in range(3)])
             self.assertTrue(0 < int(raw_all[sel].sum()) < len(sel), k)
+
+    def test_rev6_assumption_violations_are_value_errors(self):
+        """Constructed inputs on which a round-6 assumption fails while the row is still
+        clean (c-in-B: the constant word is not 1; leftover: the word is >= 2, so its high
+        bits are HMR-released): the circuit raises a VALUE error on every one, under several
+        HMR seeds, so the verifier never sees a phase-only error there."""
+        from dqi_pmjb_full_check import simulate
+        c = self.c
+        p = c["p"]
+        S, tags = violating_tapes()
+        d, _, _, _, _, first = run_outcomes(c["PJ"], c["PC"], c["gf"], p.n, S, c["lam"], c["om"])
+        self.assertTrue(d.all())
+        for i, t in enumerate(tags):
+            self.assertTrue(first[t][i], (t, i))
+        for seed in (5, 6, 7):
+            rng = np.random.default_rng(seed)
+            mbuc = rng.integers(0, 1 << p.degree, size=(S.shape[0], p.m)).astype(np.int64)
+            val, _, _ = simulate(self.circuit, p, S, mbuc, 2000 + seed)
+            self.assertTrue(np.asarray(val).all(), (seed, np.flatnonzero(~np.asarray(val))))
 
     def test_op_stream_forward_half(self):
         """J stage + continuants (the reverse half is the mirrored op list; Chien is the

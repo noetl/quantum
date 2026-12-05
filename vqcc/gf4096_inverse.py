@@ -746,8 +746,10 @@ def _undo_actions(builder, actions) -> None:
 
 
 FUSED_EXTRA_QUBITS = 18
-"""Peak qubits of :func:`xor_gf_inverse` besides ``x`` and ``target``: the streamed nodes
-norm 6, small 3, t 3, n^-1 6, plus the rolling AND ancilla (+1) and ``mask`` (+3)."""
+"""Qubits :func:`xor_gf_inverse` holds on its tape besides ``x`` and ``target``: the streamed
+nodes norm 6, small 3, t 3, n^-1 6 (+ ``MASK_EXTRA`` = 3 with ``mask``).  The peak is one more:
+the rolling AND ancilla of the node products is not on the tape, so the emitted transient is
+19 (masked 22; ``vqcc.dqi_pmjb_model.cost``), and callers add 1."""
 
 
 def xor_gf_inverse(builder: km.CircuitBuilder, x: km.array, target: km.array,
