@@ -26,8 +26,13 @@ Pieces
 ``device="cpu"`` runs the same code on torch CPU tensors (the reference for GPU parity tests).
 torch is imported lazily: this module imports without it and raises a clear error when used.
 
-Own code, ported from our CPU optimizers (``vqcc/dfthcsos_compact.py`` on the compact-fit
-branch).  Nothing here reads competition data except through the caller's ``M`` / ``Mp``.
+``mask`` (``R x B x N`` booleans, ``True`` = free component) pins vector components to zero in
+all three fitters, as in the CPU fitters; their checkpoints carry it under the key ``mask`` (the
+key and meaning ``python -m vqcc.dfthcsos_compact`` writes after pruning), so a pruned state
+keeps its zero pattern when resumed on either side.
+
+Own code, ported from our CPU optimizers (:mod:`vqcc.dfthcsos_compact`).  Nothing here reads
+competition data except through the caller's ``M`` / ``Mp``.
 """
 
 from __future__ import annotations
@@ -54,7 +59,8 @@ def _torch():
             raise RuntimeError(
                 "vqcc.dfthcsos_gpu needs PyTorch, which is not installed in this environment; "
                 "install it with `pip install -r requirements-gpu.txt` (CUDA wheel index noted "
-                "there) or use the CPU fitters in vqcc.dfthcsos_compact") from exc
+                "there) or use the numpy CPU fitters lm_fit / adam_fit / lbfgs_fit in "
+                "vqcc.dfthcsos_compact") from exc
         _TORCH = torch
     return _TORCH
 
@@ -292,7 +298,12 @@ class GPUModel:
         return gu, gw
 
     def gn_matvec(self, ctx, du, dw, lam: float = 0.0):
-        """``(H_GN + lam diag) (du, dw)`` at the point captured by :meth:`gn_context`."""
+        """``(H_GN + lam D) (du, dw)`` at the point captured by :meth:`gn_context`.
+
+        ``lam = 0`` is the plain Gauss-Newton product.  ``lam != 0`` adds ``lam * D`` with the
+        damping diagonal ``D = (du_diag, dw_diag)`` that must have been given to
+        :meth:`gn_context` (the LM uses the Jacobi diagonal of ``H_GN``); otherwise ValueError.
+        """
 
         msk = ctx["mask"]
         if msk is not None:
@@ -307,12 +318,20 @@ class GPUModel:
         if pd is not None:
             hw = hw + ctx["half_mu"] * pd * torch_sum(pd * dw, dim=1, keepdim=True)
         if lam:
+            if ctx.get("du_diag") is None or ctx.get("dw_diag") is None:
+                raise ValueError("gn_matvec(lam != 0) needs the damping diagonal: pass "
+                                 "du_diag= and dw_diag= to gn_context()")
             hu = hu + lam * ctx["du_diag"] * du
             hw = hw + lam * ctx["dw_diag"] * dw
         return hu, hw
 
-    def gn_context(self, uh, w, xp, dtype=None, mask=None, pd=None, mu=0.0, k=None):
-        """Matvec operands at ``(uh, w)`` cast to ``dtype`` (default ``cg_dtype``)."""
+    def gn_context(self, uh, w, xp, dtype=None, mask=None, pd=None, mu=0.0, k=None,
+                   du_diag=None, dw_diag=None):
+        """Matvec operands at ``(uh, w)`` cast to ``dtype`` (default ``cg_dtype``).
+
+        ``du_diag`` (``R x B x N``) and ``dw_diag`` (``R x B x C``) are the damping diagonal
+        used by ``gn_matvec(..., lam != 0)``; without them only ``lam = 0`` is allowed.
+        """
 
         d = dtype or self.cg_dtype
         gram = xp @ xp.T
@@ -321,6 +340,11 @@ class GPUModel:
                "gram": gram.to(d), "mask": None if mask is None else mask.to(d)}
         if pd is not None and mu:
             ctx["pd"], ctx["half_mu"] = pd.to(d), 0.5 * float(mu)
+        if (du_diag is None) != (dw_diag is None):
+            raise ValueError("give both du_diag and dw_diag (or neither)")
+        if du_diag is not None:
+            ctx["du_diag"] = self.t(du_diag, d).expand(self.R, self.B, self.N)
+            ctx["dw_diag"] = self.t(dw_diag, d).expand(self.R, self.B, self.C)
         return ctx
 
     # -- FitModel-compatible flat interface --------------------------------------------------
@@ -370,6 +394,25 @@ def _model_for(mp, m2, w, device, cg_dtype, model):
     return GPUModel(mp, m2, r, b, c, device=device, cg_dtype=cg_dtype)
 
 
+def _mask_np(mask, model):
+    """``mask`` as an ``(R, B, N)`` bool array (``None`` stays ``None``)."""
+
+    if mask is None:
+        return None
+    m = np.asarray(_np(mask)).astype(bool)
+    if m.shape != (model.R, model.B, model.N):
+        raise ValueError(f"mask has shape {m.shape}, expected {(model.R, model.B, model.N)}")
+    return m
+
+
+def _with_mask(extra, mask):
+    """Checkpoint extras plus the ``mask`` key (when there is a mask)."""
+
+    if mask is None:
+        return extra
+    return {**(extra or {}), "mask": mask}
+
+
 def _hist(history):
     return [] if history is None else [tuple(h) for h in np.asarray(history).reshape(-1, 3)]
 
@@ -399,19 +442,22 @@ def lm_fit_gpu(mp, m2, u, w, iters: int, *, cg_iters: int = 60, lam: float = 1e-
     components to zero.  ``lambda_penalty`` (``mu``) adds ``mu/4 sum_rc (sum_b sqrt(w_rbc^2 +
     eps))^2`` (err2 in the log/history stays the fit error alone; ``lam_h2`` is logged).
     ``frozen`` (``R x B`` booleans) keeps those vectors exactly fixed (only their weights move),
-    as the CPU ``lm_fit(frozen=)`` used by the LM row quantizer.
+    as the LM row quantizer needs (the CPU ``lm_fit`` of the compact-quantizer branch has the
+    same option; the one in :mod:`vqcc.dfthcsos_compact` on main does not).
 
     Checkpoints (every ``every`` steps and when the loop ends) hold ``U, w, Woff, err2,
-    history`` plus ``lm_lam``, ``lm_step``, ``lm_U``, ``lm_w``; ``state`` (such a dict, from a
-    CPU or GPU run) resumes exactly.  Returns ``(U, w, err2, history)`` (numpy float64,
-    ``normalize_state``-d); ``state_out`` receives the final resume keys.
+    history`` plus ``lm_lam``, ``lm_step``, ``lm_U``, ``lm_w`` (and ``mask`` if given);
+    ``state`` (such a dict, from a CPU or GPU run) resumes exactly.  Returns ``(U, w, err2,
+    history)`` (numpy float64, ``normalize_state``-d); ``state_out`` receives the final resume
+    keys.
     """
 
     torch = _torch()
     model = _model_for(mp, m2, w, device, cg_dtype, model)
     cgd = _dtype(cg_dtype) if cg_dtype is not None else model.cg_dtype
     r, b, c = model.R, model.B, model.C
-    msk = None if mask is None else model.t(np.asarray(mask, dtype=np.float64))
+    mask = _mask_np(mask, model)
+    msk = None if mask is None else model.t(mask.astype(np.float64))
     fz = None
     if frozen is not None:  # 1 = free vector, 0 = frozen (exactly kept)
         fz = model.t((~np.asarray(frozen, bool))[..., None].astype(np.float64))
@@ -472,9 +518,8 @@ def lm_fit_gpu(mp, m2, u, w, iters: int, *, cg_iters: int = 60, lam: float = 1e-
         if fz is not None:
             du_diag = torch.where(fz > 0, du_diag, torch.ones_like(du_diag))
         low = cgd != model.dtype
-        ctx = model.gn_context(uh, w, xp, dtype=cgd, mask=mmask, pd=pd, mu=mu, k=k)
-        if not low:
-            ctx["du_diag"], ctx["dw_diag"] = du_diag, dw_diag
+        ctx = model.gn_context(uh, w, xp, dtype=cgd, mask=mmask, pd=pd, mu=mu, k=k,
+                               **({} if low else {"du_diag": du_diag, "dw_diag": dw_diag}))
 
         def amul(pu, pw):
             """``(H + lam D) p``; with a low ``cg_dtype`` only ``H p`` runs in it."""
@@ -538,7 +583,7 @@ def lm_fit_gpu(mp, m2, u, w, iters: int, *, cg_iters: int = 60, lam: float = 1e-
                 f"({t_off + time.time() - t0:.0f}s)")
             if ckpt:
                 save_state(ckpt, *normalize_state(_np(uh), _np(w)), woff, _err(f), hist,
-                           extra=resume_keys(step))
+                           extra=_with_mask(resume_keys(step), mask))
         if stopping:
             break
     if state_out is not None:
@@ -559,13 +604,15 @@ def adam_fit_gpu(mp, m2, u, w, steps: int, *, lr: float = 2e-3, lr_end: float = 
                  model: GPUModel | None = None):
     """Adam on ``(U, w)`` with cosine-decayed step ``lr -> lr_end``: the CPU ``adam_fit``
     (same schedule, ``U`` rows renormalized each step, ``w`` step scaled by the RMS of ``w``,
-    best point returned, same checkpoint/resume keys ``adam_*`` / ``best_*``) on the device."""
+    best point returned, same checkpoint/resume keys ``adam_*`` / ``best_*``, plus ``mask``
+    when given) on the device."""
 
     torch = _torch()
     model = _model_for(mp, m2, w, device, "float64", model)
     r, b, c = model.R, model.B, model.C
     nu = model.nu
-    msk = None if mask is None else model.t(np.asarray(mask, dtype=np.float64)).reshape(-1)
+    mask = _mask_np(mask, model)
+    msk = None if mask is None else model.t(mask.astype(np.float64)).reshape(-1)
     hist = _hist(history)
     it0 = int(hist[-1][0]) if hist else 0
     t_off = float(hist[-1][2]) if hist else 0.0
@@ -641,7 +688,7 @@ def adam_fit_gpu(mp, m2, u, w, steps: int, *, lr: float = 2e-3, lr_end: float = 
                 f"({t_off + time.time() - t0:.0f}s)")
             if ckpt:
                 save_state(ckpt, *normalize_state(*model.unpack(_np(x))), woff, _err(fx), hist,
-                           extra=resume_keys(fx))
+                           extra=_with_mask(resume_keys(fx), mask))
     fl = fgm(x)[0]
     if state_out is not None:
         state_out.clear()
@@ -656,14 +703,16 @@ def lbfgs_fit_gpu(mp, m2, u, w, iters: int, *, chunk: int = 500, mask=None, woff
                   ckpt=None, history=None, log=print, maxcor: int = 30,
                   min_rel_gain: float = 0.0, device="cuda", model: GPUModel | None = None):
     """SciPy L-BFGS-B in chunks of ``chunk`` iterations driven by :meth:`GPUModel.fg`: the CPU
-    ``lbfgs_fit`` (warm restart per chunk, state saved to ``ckpt`` after each)."""
+    ``lbfgs_fit`` (warm restart per chunk, state saved to ``ckpt`` after each, with ``mask``
+    when given)."""
 
     from scipy.optimize import minimize
 
     model = _model_for(mp, m2, w, device, "float64", model)
     r, c = model.R, model.C
     nu = model.nu
-    mflat = None if mask is None else np.asarray(mask, bool).ravel()
+    mask = _mask_np(mask, model)
+    mflat = None if mask is None else mask.ravel()
 
     def project(x):
         if mflat is not None:
@@ -699,7 +748,7 @@ def lbfgs_fit_gpu(mp, m2, u, w, iters: int, *, chunk: int = 500, mask=None, woff
         hist.append((it0 + done, e_new, t_off + time.time() - t0))
         log(f"  lbfgs it {it0 + done} err2 {e_new:.4f} mHa ({t_off + time.time() - t0:.0f}s)")
         if ckpt:
-            save_state(ckpt, uu, ww, woff, e_new, hist)
+            save_state(ckpt, uu, ww, woff, e_new, hist, extra=_with_mask(None, mask))
         gain = (e - e_new) / max(e, 1e-30)
         e = e_new
         if res.nit < n_it or gain < min_rel_gain:

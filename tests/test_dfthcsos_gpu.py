@@ -1,5 +1,8 @@
 """Data-free tests of vqcc/dfthcsos_gpu.py (torch port of the dfthcsos fit) on tiny N=7 problems.
 
+``CompactParityTests`` compare the torch fitters with the numpy ones of
+:mod:`vqcc.dfthcsos_compact` (torch CPU always, CUDA when available).
+
 Without torch everything skips: under pytest the whole file (``importorskip``), under plain
 unittest (CI installs requirements-baseline.txt only: no torch, no pytest) every class but the
 no-torch import check.  The CUDA parity tests also skip when ``torch.cuda.is_available()`` is
@@ -287,6 +290,215 @@ class CudaParityTests(unittest.TestCase):
         self.assertLess(abs(c32[2] - cpu[2]) / cpu[2], 0.05)
 
 
+DEVICES = ("cpu", "cuda") if CUDA else ("cpu",)
+QUIET = dict(log=lambda *_: None)  # noqa: C408
+
+
+def _mask(seed=12):
+    """Pinned components in a few rows (each row keeps >= 3 free components)."""
+
+    rng = np.random.default_rng(seed)
+    mask = np.ones((R, B, N), bool)
+    for rr, bb in [(0, 1), (1, 3), (2, 0), (2, 4)]:
+        mask[rr, bb, rng.choice(N, size=3, replace=False)] = False
+    return mask
+
+
+@NEEDS_TORCH
+class CompactParityTests(unittest.TestCase):
+    """``lm_fit_gpu`` (fp64 CG; torch CPU and, if present, CUDA) against the numpy fitters of
+    :mod:`vqcc.dfthcsos_compact` on a small synthetic problem: same algorithm, so the err2
+    trajectory and the iterate agree to roundoff with a short CG."""
+
+    STEPS, CG = 4, 6
+
+    @classmethod
+    def setUpClass(cls):
+        from vqcc import dfthcsos_compact as compact
+
+        cls.compact = compact
+        cls.m, cls.u, cls.w = _problem(13)
+        cls.fm = fit.FitModel(cls.m, R, B, C)
+        cls.mp = cls.fm._packed_target()
+
+    def _cpu_lm(self, **kw):
+        return self.compact.lm_fit(self.m, self.u, self.w, self.STEPS, cg_iters=self.CG,
+                                   every=1, model=self.fm, **QUIET, **kw)
+
+    def _gpu_lm(self, device, **kw):
+        return gpu.lm_fit_gpu(self.mp, self.fm.M2, self.u, self.w, self.STEPS,
+                              cg_iters=self.CG, cg_dtype="float64", every=1, device=device,
+                              **QUIET, **kw)
+
+    def _same(self, ref, res, what):
+        self.assertEqual([h[0] for h in ref[3]], [h[0] for h in res[3]], what)
+        for a, b in zip(ref[3], res[3]):
+            self.assertLess(abs(a[1] - b[1]) / a[1], 1e-9, what)
+        self.assertLess(abs(ref[2] - res[2]) / ref[2], 1e-9, what)
+        np.testing.assert_allclose(res[0], ref[0], rtol=0, atol=1e-8, err_msg=what)
+        np.testing.assert_allclose(res[1], ref[1], rtol=1e-8, atol=1e-8, err_msg=what)
+
+    def test_lm_matches_compact_lm_fit(self):
+        ref = self._cpu_lm()
+        self.assertLess(ref[2], 0.9 * self.fm.err_mha(self.u, self.w))  # it does move
+        for dev in DEVICES:
+            self._same(ref, self._gpu_lm(dev), dev)
+
+    def test_lm_mask_matches_compact_lm_fit(self):
+        mask = _mask()
+        ref = self._cpu_lm(mask=mask)
+        self.assertEqual(float(np.abs(ref[0][~mask]).max()), 0.0)
+        for dev in DEVICES:
+            res = self._gpu_lm(dev, mask=mask)
+            self._same(ref, res, dev)
+            self.assertEqual(float(np.abs(res[0][~mask]).max()), 0.0, dev)
+
+    def test_lm_no_frozen_rows_is_plain_lm(self):
+        # frozen=all-False runs the frozen code path (masks of ones) and must not change it
+        ref = self._cpu_lm(mask=_mask())
+        for dev in DEVICES:
+            self._same(ref, self._gpu_lm(dev, mask=_mask(), frozen=np.zeros((R, B), bool)),
+                       dev)
+
+    def test_lm_frozen_cpu_cuda_parity(self):
+        if not CUDA:
+            self.skipTest("needs a CUDA device")
+        frozen = np.zeros((R, B), bool)
+        frozen[0, :2] = frozen[1, 4] = True
+        a, b = (self._gpu_lm(dev, frozen=frozen, mask=_mask()) for dev in ("cpu", "cuda"))
+        self._same(a, b, "frozen cpu/cuda")
+        np.testing.assert_array_equal(np.abs(a[0][frozen]), np.abs(b[0][frozen]))
+
+    def test_adam_mask_matches_compact_adam_fit(self):
+        mask = _mask(14)
+        kw = dict(lr=1e-2, every=10, mask=mask, **QUIET)
+        ref = self.compact.adam_fit(self.m, self.u, self.w, 30, model=self.fm, **kw)
+        for dev in DEVICES:
+            res = gpu.adam_fit_gpu(self.mp, self.fm.M2, self.u, self.w, 30, device=dev, **kw)
+            self._same(ref, res, dev)
+            self.assertEqual(float(np.abs(res[0][~mask]).max()), 0.0, dev)
+
+    def test_lbfgs_mask_matches_compact_lbfgs_fit(self):
+        mask = _mask(15)
+        kw = dict(chunk=5, mask=mask, **QUIET)
+        ref = self.compact.lbfgs_fit(self.m, self.u, self.w, 10, model=self.fm, **kw)
+        for dev in DEVICES:
+            res = gpu.lbfgs_fit_gpu(self.mp, self.fm.M2, self.u, self.w, 10, device=dev, **kw)
+            # SciPy line searches on roundoff-different gradients: looser than the LM
+            self.assertEqual([h[0] for h in ref[3]], [h[0] for h in res[3]], dev)
+            self.assertLess(abs(ref[2] - res[2]) / ref[2], 1e-6, dev)
+            np.testing.assert_allclose(res[0], ref[0], atol=1e-6, err_msg=dev)
+            self.assertEqual(float(np.abs(res[0][~mask]).max()), 0.0, dev)
+
+
+@NEEDS_TORCH
+class MaskCheckpointTests(unittest.TestCase):
+    """``mask`` is pinned by every fitter, saved in every checkpoint (key and meaning of
+    ``python -m vqcc.dfthcsos_compact``) and carried through the GPU CLI."""
+
+    def setUp(self):
+        self.m, self.u, self.w = _problem(16)
+        self.fm = fit.FitModel(self.m, R, B, C)
+        self.mask = _mask(17)
+
+    def _check(self, path):
+        with np.load(path) as z:
+            self.assertIn("mask", z.files)
+            np.testing.assert_array_equal(z["mask"], self.mask)
+            self.assertEqual(z["mask"].dtype, np.bool_)
+            self.assertEqual(float(np.abs(z["U"][~self.mask]).max()), 0.0)
+
+    def test_fitter_checkpoints_carry_mask(self):
+        mp, m2 = self.fm._packed_target(), self.fm.M2
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, fn in (
+                    ("lm", lambda ck: gpu.lm_fit_gpu(mp, m2, self.u, self.w, 3, cg_iters=5,
+                                                     every=1, ckpt=ck, mask=self.mask,
+                                                     device="cpu", **QUIET)),
+                    ("adam", lambda ck: gpu.adam_fit_gpu(mp, m2, self.u, self.w, 20, every=10,
+                                                         ckpt=ck, mask=self.mask,
+                                                         device="cpu", **QUIET)),
+                    ("lbfgs", lambda ck: gpu.lbfgs_fit_gpu(mp, m2, self.u, self.w, 10,
+                                                           chunk=5, ckpt=ck, mask=self.mask,
+                                                           device="cpu", **QUIET))):
+                ck = Path(tmp) / f"{name}.npz"
+                fn(ck)
+                self._check(ck)
+            ck = Path(tmp) / "nomask.npz"
+            gpu.lm_fit_gpu(mp, m2, self.u, self.w, 2, cg_iters=5, ckpt=ck, device="cpu", **QUIET)
+            with np.load(ck) as z:
+                self.assertNotIn("mask", z.files)
+
+    def test_bad_mask_shape_rejected(self):
+        with self.assertRaises(ValueError):
+            gpu.lm_fit_gpu(self.fm._packed_target(), self.fm.M2, self.u, self.w, 1,
+                           mask=self.mask[:, :, :-1], device="cpu", **QUIET)
+
+    def test_cli_keeps_mask_for_every_method(self):
+        from unittest import mock
+
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import dfthcsos_gpu_fit as cli
+        finally:
+            sys.path.remove(str(ROOT / "scripts"))
+        target = (None, None, self.m)
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(fit, "load_target", return_value=target):
+            init = Path(tmp) / "pruned.npz"
+            uh = gpu.unit_rows(gpu.unit_rows(self.u) * self.mask)
+            gpu.save_state(init, uh, self.w, np.zeros((R, C)), 0.0, [],
+                           extra={"mask": self.mask})
+            for method in ("lm", "adam", "lbfgs"):
+                out = Path(tmp) / method
+                argv = ["--init", str(init), "--method", method, "--steps", "4", "--device",
+                        "cpu", "--lm-cg", "5", "--ckpt-every", "2", "--chunk", "2",
+                        "--out", str(out)]
+                with mock.patch("builtins.print"):
+                    self.assertEqual(cli.main(argv), 0)
+                self._check(out / "state.npz")
+                self.assertIn("pinned to zero", (out / "fit.log").read_text())
+            # resume of the LM state keeps the mask; --drop-mask unpins
+            out = Path(tmp) / "lm"
+            with mock.patch("builtins.print"):
+                cli.main(["--init", str(out / "state.npz"), "--resume", "--method", "lm",
+                          "--steps", "2", "--device", "cpu", "--lm-cg", "5", "--out", str(out)])
+            self._check(out / "state.npz")
+            out2 = Path(tmp) / "unpinned"
+            with mock.patch("builtins.print"):
+                cli.main(["--init", str(init), "--drop-mask", "--method", "lm", "--steps", "3",
+                          "--device", "cpu", "--lm-cg", "5", "--out", str(out2)])
+            with np.load(out2 / "state.npz") as z:
+                self.assertNotIn("mask", z.files)
+                self.assertGreater(float(np.abs(z["U"][~self.mask]).min()), 0.0)
+
+
+@NEEDS_TORCH
+class GNMatvecApiTests(unittest.TestCase):
+    def test_damped_matvec_needs_explicit_diagonal(self):
+        m, u, w = _problem(18)
+        _, gm = _model(m)
+        uh, wt = gm.t(gpu.unit_rows(u)), gm.t(w)
+        _, xp, _ = gm.loss_grad(uh, wt)
+        rng = np.random.default_rng(19)
+        du, dw = gm.t(rng.standard_normal(uh.shape)), gm.t(rng.standard_normal(wt.shape))
+        ctx = gm.gn_context(uh, wt, xp, dtype=torch.float64)
+        h0u, h0w = gm.gn_matvec(ctx, du, dw)  # lam = 0 needs no diagonal
+        with self.assertRaisesRegex(ValueError, "du_diag"):
+            gm.gn_matvec(ctx, du, dw, 0.5)
+        with self.assertRaises(ValueError):
+            gm.gn_context(uh, wt, xp, dtype=torch.float64, du_diag=torch.ones_like(uh))
+        du_d, dw_d = gm.t(rng.random(uh.shape)), gm.t(rng.random(wt.shape))
+        ctx = gm.gn_context(uh, wt, xp, dtype=torch.float64, du_diag=du_d, dw_diag=dw_d)
+        hu, hw = gm.gn_matvec(ctx, du, dw, 0.5)
+        np.testing.assert_allclose(hu.numpy(), (h0u + 0.5 * du_d * du).numpy(), rtol=1e-14)
+        np.testing.assert_allclose(hw.numpy(), (h0w + 0.5 * dw_d * dw).numpy(), rtol=1e-14)
+        # scalars broadcast (a plain lam * I damping)
+        ctx = gm.gn_context(uh, wt, xp, dtype=torch.float64, du_diag=1.0, dw_diag=1.0)
+        hu, _ = gm.gn_matvec(ctx, du, dw, 0.5)
+        np.testing.assert_allclose(hu.numpy(), (h0u + 0.5 * du).numpy(), rtol=1e-14)
+
+
 class NoTorchTests(unittest.TestCase):
     def test_module_imports_without_torch_and_fails_clearly(self):
         code = (
@@ -297,6 +509,12 @@ class NoTorchTests(unittest.TestCase):
             "    g.GPUModel(None, 0.0, 1, 1, 1, device='cpu')\n"
             "except RuntimeError as e:\n"
             "    assert 'PyTorch' in str(e), e\n"
+            "    msg = str(e)\n"
+            "    import importlib\n"
+            "    cpu = importlib.import_module('vqcc.dfthcsos_compact')\n"
+            "    for name in ('lm_fit', 'adam_fit', 'lbfgs_fit'):\n"
+            "        assert name in msg and callable(getattr(cpu, name)), name\n"
+            "    assert 'vqcc.dfthcsos_compact' in msg, msg\n"
             "    print('ok')\n"
         )
         out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True,

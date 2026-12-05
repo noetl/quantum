@@ -477,7 +477,10 @@ kickmix, fixture data or unpinned verifier files make the output a `*.dev` direc
 Levenberg-Marquardt, Adam and L-BFGS loops; the loss of `FitModel.fg`). It is optional: torch is
 not in `requirements-baseline.txt` and nothing else imports the module. Install it from
 `requirements-gpu.txt` (CUDA 13.0 wheel index, see the file). `tests/test_dfthcsos_gpu.py` skips
-without torch, and its CUDA parity tests skip without a GPU.
+without torch, and its CUDA parity tests skip without a GPU. With torch it checks `lm_fit_gpu`
+(fp64 CG, torch CPU and CUDA), `adam_fit_gpu` and `lbfgs_fit_gpu` against the numpy `lm_fit`,
+`adam_fit` and `lbfgs_fit` of `vqcc.dfthcsos_compact` on a small synthetic problem, with and
+without a `mask`.
 
 * Loss, gradient and every LM accept/reject test run in float64, using the Gram trick
   (`f = |G|^2 - 2 <Xp Mp, Xp> + |M|^2`, `G = Xp Xp^T`). Never compute the loss in float32,
@@ -485,8 +488,12 @@ without torch, and its CUDA parity tests skip without a GPU.
   `FitModel.fg` layout, so it can be dropped into SciPy L-BFGS-B.
 * `lm_fit_gpu` uses the same damping schedule, Jacobi preconditioner, tangent steps and
   checkpoint keys as the CPU `lm_fit` (`U, w, Woff, err2, history, lm_lam, lm_step, lm_U,
-  lm_w`), so a CPU checkpoint resumes on the GPU and vice versa. `--cg-dtype fp32` runs only
-  the Gauss-Newton product inside CG in float32; the CG vectors stay float64.
+  lm_w`), so a CPU checkpoint resumes on the GPU and vice versa. A `mask` key (the pruned zero
+  pattern that `python -m vqcc.dfthcsos_compact --prune-rounds` saves; `True` = free) is read
+  from `--init` with or without `--resume`, keeps those components at zero in all three
+  methods and is written back into every checkpoint (`--drop-mask` discards it).
+  `--cg-dtype fp32` runs only the Gauss-Newton product inside CG in float32; the CG vectors
+  stay float64.
   `--lambda-penalty mu` adds the smooth Lambda proxy `mu/4 sum_rc (sum_b sqrt(w^2+eps))^2`.
 
 ```

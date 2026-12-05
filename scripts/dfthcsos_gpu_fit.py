@@ -10,8 +10,12 @@ Writes ``<out>/state.npz`` (``U, w, Woff, err2, history`` plus the optimizer's r
 
 ``--init`` is an ``.npz`` with ``U`` and ``w`` (and optionally ``Woff``, kept as is; an LM or
 Adam checkpoint resumes exactly when ``--resume`` is given and the file carries the
-``lm_*`` / ``adam_*`` keys).  The target ``M`` is read from ``--data-dir`` at run time; keep
-``--out`` outside the repository.
+``lm_*`` / ``adam_*`` keys).  A ``mask`` key (``R x B x N`` booleans, ``True`` = free; what the
+CPU pipeline's pruning rounds save) is honoured with or without ``--resume``: the masked vector
+components stay pinned at zero in every method and ``mask`` is written back into every
+checkpoint, so a pruned state round-trips between the CPU and GPU fitters (``--drop-mask``
+discards it).  The target ``M`` is read from ``--data-dir`` at run time; keep ``--out`` outside
+the repository.
 """
 
 from __future__ import annotations
@@ -60,6 +64,8 @@ def main(argv=None) -> int:
     ap.add_argument("--chunk", type=int, default=500, help="L-BFGS chunk (checkpoint period)")
     ap.add_argument("--maxcor", type=int, default=30)
     ap.add_argument("--max-seconds", type=float, default=0.0, help="LM: stop after this long")
+    ap.add_argument("--drop-mask", action="store_true",
+                    help="ignore a mask key in --init (unpin the pruned components)")
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--ckpt-every", type=int, default=10,
                     help="LM/Adam: checkpoint state.npz every this many steps")
@@ -87,6 +93,11 @@ def main(argv=None) -> int:
         raise SystemExit(f"U {u.shape} does not match w {w.shape}")
     woff = st["Woff"].astype(np.float64) if "Woff" in st else np.zeros((r, c))
     history = st.get("history") if args.resume else None
+    mask = None
+    if "mask" in st and not args.drop_mask:
+        mask = st["mask"].astype(bool)
+        if mask.shape != u.shape:
+            raise SystemExit(f"mask {mask.shape} does not match U {u.shape}")
 
     from vqcc.dfthcsos_fit import load_target
 
@@ -103,8 +114,14 @@ def main(argv=None) -> int:
     log(f"args {vars(args)}")
     log(f"target N={model.N} P={model.P} on {dev_name} ({time.time() - t0:.1f}s); "
         f"init {args.init} shape {(r, b, c)} err2 {e0:.4f} mHa")
+    if mask is not None:
+        log(f"mask from --init: {int((~mask).sum())} of {mask.size} vector components pinned "
+            f"to zero (density {float(mask.mean()):.3f})")
+    elif "mask" in st:
+        log("mask in --init dropped (--drop-mask)")
     meta = {"shape": [r, b, c], "args": vars(args), "torch": torch.__version__,
-            "device": dev_name, "init_err2": e0, "fitter": "vqcc.dfthcsos_gpu"}
+            "device": dev_name, "init_err2": e0, "fitter": "vqcc.dfthcsos_gpu",
+            "mask_density": None if mask is None else float(mask.mean())}
     (out / "meta.json").write_text(json.dumps(meta, indent=1))
 
     ckpt = out / "state.npz"
@@ -117,19 +134,23 @@ def main(argv=None) -> int:
             cg_dtype=args.cg_dtype,
             lambda_penalty=args.lambda_penalty, penalty_eps=args.penalty_eps,
             every=args.ckpt_every, ckpt=ckpt, log=log, max_seconds=args.max_seconds or None,
-            woff=woff, history=history, state=state, state_out=opt_state, model=model)
+            woff=woff, history=history, state=state, state_out=opt_state, model=model,
+            mask=mask)
     elif args.method == "adam":
         state = st if args.resume and "adam_t" in st else None
         u, w, e, history = gpu.adam_fit_gpu(
             mp, m2, u, w, args.steps, lr=args.adam_lr, lr_end=args.adam_lr_end, ckpt=ckpt,
             every=args.ckpt_every, woff=woff, history=history, log=log, state=state,
-            state_out=opt_state, model=model)
+            state_out=opt_state, model=model, mask=mask)
     else:
         u, w, e, history = gpu.lbfgs_fit_gpu(
             mp, m2, u, w, args.steps, chunk=args.chunk, woff=woff, ckpt=ckpt,
-            history=history, log=log, maxcor=args.maxcor, model=model)
+            history=history, log=log, maxcor=args.maxcor, model=model, mask=mask)
     e = model.err_mha(u, w)
-    gpu.save_state(ckpt, u, w, woff, e, history, extra=opt_state or None)
+    extra = dict(opt_state)
+    if mask is not None:
+        extra["mask"] = mask
+    gpu.save_state(ckpt, u, w, woff, e, history, extra=extra or None)
     meta.update({"err2": e, "seconds": time.time() - t1})
     (out / "meta.json").write_text(json.dumps(meta, indent=1))
     log(f"done err2 {e:.4f} mHa in {time.time() - t1:.0f}s -> {ckpt}")
