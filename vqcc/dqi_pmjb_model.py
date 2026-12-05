@@ -246,7 +246,8 @@ class Exec:
                 R[b] ^= self.mask(lits)
             elif k == "xw":
                 _, w, lits = op
-                R[w] ^= self.mask(lits).astype(np.int64)
+                mk_ = self.mask(lits)
+                R[w] ^= 1 if mk_ is None else mk_.astype(np.int64)
             elif k in ("ab", "ad"):
                 _, b, lits = op
                 R[b] ^= self.mask(lits)
@@ -1059,3 +1060,175 @@ def _rename(ops, ren):
         else:
             out.append(op)
     return out
+
+
+# ------------------------------------------------------------------------------------------
+# continuants: J-tape -> (sigma, Omega) in place, tail first
+
+
+def _ct_reg(P, k, W, A, B, S, R, PG):
+    """Tail-first regular level k: M^ <- (x + v) M^ + (Gamma/gamma) M^_prev (explicit-lead B)."""
+    g_, b_ = W[2 * k], W[2 * k + 1]
+    D = len(A)
+    ig, c, ic, vr = P.fresh("ig"), P.fresh("c"), P.fresh("ic"), P.fresh("v")
+    P.alloc(ig)
+    P.iv(ig, g_, (R,))
+    if D:
+        P.alloc(c)
+        P.mk(c, S, ig)                     # c = Gamma / gamma (0 where not R or Gamma = 0)
+        P.alloc(ic)
+        P.iv(ic, c)
+        _scale_inplace(P, B, c, ic, (R,))
+        P.idl(ic, c)
+        P.free(ic)
+        P.xm(S, c, g_)                     # Gamma = c gamma -> 0
+        P.cx(c, B[0], (R, "!" + PG) if PG else (R,))
+        if PG:
+            P.cx(c, B[1], (R, PG))
+        P.free(c)
+    P.alloc(vr)
+    P.mk(vr, b_, ig)
+    P.xm(b_, vr, g_)                       # beta -> 0, vr = v
+    for i in range(2, D + 2):
+        if i <= D:
+            P.cx(B[i - 2], A[i - 1], (R,))
+        P.xm(B[i - 2], vr, A[i - 2])
+    if D:
+        P.cx(b_, A[0], (R,))
+    P.cx(b_, vr)
+    P.cx(vr, b_, (R,))
+    if D:
+        P.cx(vr, A[0], (R,))
+    P.free(vr)
+    P.cx(S, g_, (R,))                      # Gamma <- gamma
+    P.idl(ig, g_, (R,))
+    P.free(ig)
+    P.cx(g_, S, (R,))                      # gamma -> 0 -> const 1 (b'_0 of the next B)
+    P.xw(g_, (R,))
+
+
+def _ct_gap(P, k, W, A0, B0, S, G):
+    """Tail-first gap block at levels k, k+1 (words [0, gamma, beta1, beta2]); slot k+1 was a
+    no-op for these rows.  Writes new into [W[2k+1], W[2k+2]] + A0, B <- [0, 1] + a (in B0)."""
+    mu, g_, b1, b2 = W[2 * k], W[2 * k + 1], W[2 * k + 2], W[2 * k + 3]
+    D = len(A0)
+    ig, c, ic, v1, v2 = (P.fresh(x) for x in ("ig", "c", "ic", "v1", "v2"))
+    P.alloc(ig)
+    P.iv(ig, g_, (G,))
+    if D:
+        P.alloc(c)
+        P.mk(c, S, ig)
+        P.alloc(ic)
+        P.iv(ic, c)
+        _scale_inplace(P, B0, c, ic, (G,))
+        P.idl(ic, c)
+        P.free(ic)
+        P.xm(S, c, g_)
+        P.cx(c, B0[0], (G,))               # b'_0 = 1 (two gap blocks in a row: failure)
+        P.free(c)
+    P.alloc(v1)
+    P.mk(v1, b1, ig)
+    P.xm(b1, v1, g_)
+    P.alloc(v2)
+    P.mk(v2, b2, ig)
+    P.xm(b2, v2, g_)
+    for i in range(3, D + 3):
+        tg = B0[i - 3]
+        if i <= D:
+            P.cx(tg, A0[i - 1], (G,))
+        if i - 1 <= D:
+            P.xm(tg, v1, A0[i - 2])
+        P.xm(tg, v2, A0[i - 3])
+    # new_2 -> b1 (zero), new_1 -> gamma's register (after gamma moves to S)
+    if D >= 2:
+        P.cx(b1, A0[1], (G,))
+    if D >= 1:
+        P.xm(b1, v1, A0[0])
+    P.cx(b1, v2)
+    P.cx(S, g_, (G,))
+    P.idl(ig, S, (G,))
+    P.free(ig)
+    P.cx(g_, S, (G,))                      # gamma reg -> 0
+    if D >= 1:
+        P.cx(g_, A0[0], (G,))
+    P.cx(g_, v1)
+    # erase v2 = new_2 + a_2 + v1 a_1, then v1 = new_1 + a_1
+    P.cx(v2, b1, (G,))
+    if D >= 2:
+        P.cx(v2, A0[1], (G,))
+    if D >= 1:
+        P.xm(v2, v1, A0[0])
+    P.free(v2)
+    P.cx(v1, g_, (G,))
+    if D >= 1:
+        P.cx(v1, A0[0], (G,))
+    P.free(v1)
+    P.xw(b2, (G,))                         # b'_1 = 1
+    for l in range(D):
+        P.sw(A0[l], B0[l], (G,))
+
+
+def build_continuants(n: int = 70):
+    """Continuant program on the final J tape (registers T0..T{n-1}).  Returns
+    (prog, lam names [t+1] (lam[0] = const 1 register), om names [t], live decision bits).
+
+    sigma_i = lam[i], Omega_k = om[k] (Omega = sigma S mod z^t), exact for every shot whose
+    J tape has gap <= 1 blocks, no two gap blocks in a row and nulls only at the tail."""
+
+    P = Prog()
+    t = n // 2
+    W = [tape(i) for i in range(n)]
+    # decision chain (lean: z1 transient), kept live: z0_k, off_k
+    z0s, offs, z1tmp = [], [], []
+    for k in range(t):
+        ins = offs[k - 1] if k else None
+        z0, z1 = P.fresh("cz0"), P.fresh("cz1")
+        P.alloc(z0, 1)
+        P.alloc(z1, 1)
+        P.zt(z0, W[2 * k])
+        P.zt(z1, W[2 * k + 1])
+        o, _ = P.new_and("coff", [z0, "!" + z1] + (["!" + ins] if ins else []))
+        z0s.append(z0)
+        offs.append(o)
+        z1tmp.append(z1)
+    P.stage("cont")
+    S = "Sg"
+    P.alloc(S)
+    A, B = [], []
+    names = {}
+    for k in reversed(range(t)):
+        ins = offs[k - 1] if k else None
+        R, Rl = P.new_and("cR", (["!" + ins] if ins else []) + ["!" + z0s[k]])
+        PG = offs[k + 1] if k + 2 < t else None   # a gap block needs levels k+1, k+2
+        A0, B0 = A, B
+        _ct_reg(P, k, W, A, B, S, R, PG)
+        P.del_and(R, Rl)
+        A1 = [W[2 * k + 1]] + B
+        B1 = [W[2 * k]] + A
+        if k + 2 < t:
+            # gap block at k (covers k+1): uses the names from before slot k+1
+            Ap, Bp = names[k + 1]
+            _ct_gap(P, k, W, Ap, Bp, S, offs[k])
+        names[k] = (A, B)
+        A, B = A1, B1
+    # Omega = Gamma * B (in place), then Gamma erased by Omega_0 (Omega_1 if level 0 is a gap)
+    P.stage("cont-omega")
+    ig = P.fresh("ig")
+    P.alloc(ig)
+    P.iv(ig, S)
+    for r in B:
+        tt = P.fresh("t")
+        P.alloc(tt)
+        P.mk(tt, S, r)
+        P.xm(r, tt, ig)
+        P.sw(r, tt)
+        P.free(tt)
+    P.idl(ig, S)
+    P.free(ig)
+    P.cx(S, B[0], ("!" + offs[0],))
+    P.cx(S, B[1], (offs[0],))
+    P.free(S)
+    L0 = "L0"
+    P.alloc(L0)
+    P.xw(L0, ())
+    return P, [L0] + A, B, dict(z0=z0s, off=offs, z1=z1tmp)
