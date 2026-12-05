@@ -1,31 +1,18 @@
-"""Frozen fixtures for tests/test_dqi_pmjb.py (dqi round 5), so the pmjb tests need no
-competition data (CI runs without ``VQCC_DATA_DIR``).
+"""Fixtures for tests/test_dqi_pmjb.py (dqi round 5): own-sampled error patterns only.
 
-``WEIGHT_PROBS``: the verifier's error-weight distribution ``w_k^2`` for the full instance
-(m 4095, n 70 / t 35, degree 12), frozen at full float precision from
-``scripts/dqi_slotfree_rates.weight_probs`` (``tests/test_dqi_pmjb.py`` re-derives it and compares
-when the data is present).  ``CASES``: own-sampled error patterns (position -> value) that were
-drawn by ``vqcc.dqi_slotfree_batch.sample(f, default_rng(seed), WEIGHT_PROBS, count)`` at
-``row``; they are the measured round-5 approximation failures of
-``scripts/dqi_pmjb_decoder_rates.py`` (seed 20261204, 10^6 shots) and the last-two-levels gap
-shot.  ``kind``: "dirty" (the model marks the shot dirty: a value error in the circuit),
+No competition data and nothing derived from the official verifier is stored here (CI runs
+without ``VQCC_DATA_DIR``).
+
+``CASES``: own-sampled error patterns (position -> value in GF(4096)), drawn with our own RNG by
+``vqcc.dqi_slotfree_batch.sample(f, default_rng(seed), probs, count)`` at ``row``, where
+``probs`` is the error-weight distribution derived at run time (never stored); they are the
+measured round-5 approximation failures of ``scripts/dqi_pmjb_decoder_rates.py`` (seed
+20261204, 10^6 shots) and the last-two-levels gap shot.  Each pattern is a fixed, self-contained
+input: the tests that use it (model replay, circuit shots) need no weight distribution;
+``tests/test_dqi_pmjb.py::FrozenFixtures`` re-draws them from their seeds when the data is
+present.  ``kind``: "dirty" (the model marks the shot dirty: a value error in the circuit),
 "wrong" (a clean decode of a wrong error: a second chunk growth), "ok" (decodes exactly).
 """
-
-WEIGHT_PROBS = [
-    2.780228537975125e-26, 3.2189514824430357e-24, 1.8316802667839313e-22,
-    6.826980337528092e-21, 1.8741124698112702e-19, 4.039784851319238e-18,
-    7.118851154094687e-17, 1.054227396331635e-15, 1.3384993349543821e-14,
-    1.47915501080913e-13, 1.4394855462951297e-12, 1.2451774702808448e-11,
-    9.645618823782764e-11, 6.73193911939026e-10, 4.254162087538326e-09,
-    2.444040255733925e-08, 1.280698482034289e-07, 6.137128587596324e-07,
-    2.6948947265704517e-06, 1.0859706166376939e-05, 4.019842156200869e-05,
-    0.00013674285581971197, 0.0004274273617783159, 0.0012268397157756093,
-    0.0032292589876330813, 0.007778458076314293, 0.01709348778542807,
-    0.03412301687257705, 0.06150981429662289, 0.09928181765490621,
-    0.14176218342866162, 0.17582952814299865, 0.1839425887216461,
-    0.1539462712442605, 0.09199211642402692, 0.02766592414812064,
-]
 
 CASES = {
     'last_levels_gap': dict(seed=3, count=100000, row=3462, kind='ok', error={

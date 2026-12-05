@@ -1,8 +1,11 @@
 """Round 5 pmjb decoder (``DqiParams(decoder="pmjb")``): options, op-program model and circuit.
 
-Data-free: the verifier's weight distribution and the measured failure shots are frozen in
-``tests/dqi_pmjb_fixtures.py``; only ``FrozenFixtures`` needs the competition data (it re-derives
-them and is skipped without ``VQCC_DATA_DIR``).
+Weight distribution: ``weight_probs(Params())`` (the verifier's w_k^2) derived at run time when
+``VQCC_DATA_DIR`` holds the verifier, else ``SYNTHETIC_WEIGHT_PROBS`` (our own formula, no verifier
+numbers; see ``shot_weight_probs``).  Nothing verifier-derived is stored in the repo.  The measured
+failure shots are own-sampled error patterns in ``tests/dqi_pmjb_fixtures.py``; only
+``FrozenFixtures`` (re-draws them from their seeds) needs the exact verifier distribution and is
+skipped without ``VQCC_DATA_DIR``.
 
 Model: the J-stage and continuant op programs (vqcc/dqi_pmjb_model.py) on the numpy executor
 against the exact references (``j_forward`` cap 1, ``sigma_omega_from_tape``, ``omega``), the
@@ -33,7 +36,7 @@ except ImportError:  # pragma: no cover
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from tests.dqi_pmjb_fixtures import CASES, WEIGHT_PROBS  # noqa: E402
+from tests.dqi_pmjb_fixtures import CASES  # noqa: E402
 from vqcc.dqi_decoder_model import Field, Params, chien_fast, omega, random_error, syndromes  # noqa: E402
 from vqcc.dqi_pmj_model import GF, j_forward, sigma_omega_from_tape  # noqa: E402
 from vqcc.dqi_pmjb_model import (Exec, build_continuants2, build_j_stage, check_block_size,  # noqa: E402
@@ -45,8 +48,31 @@ _VERIFIER = (Path(os.environ["VQCC_DATA_DIR"]) / "verifiers" / "dqi" / "verify_s
 HAVE_DATA = _VERIFIER is not None and _VERIFIER.is_file()
 
 
+def _synthetic_weight_probs(t: int = 35, peak: float = 32.0, width: float = 2.5) -> np.ndarray:
+    """SYNTHETIC (not the verifier's): a normalized discrete Gaussian over weights 0..t, peaked near
+    the high weights.  Our own simple formula, used only so the tests run without the data."""
+    k = np.arange(t + 1, dtype=np.float64)
+    w = np.exp(-0.5 * ((k - peak) / width) ** 2)
+    return w / w.sum()
+
+
+SYNTHETIC_WEIGHT_PROBS = _synthetic_weight_probs()
+
+
+def shot_weight_probs() -> np.ndarray:
+    """Error-weight distribution for drawn shots: the verifier's ``weight_probs(Params())``
+    derived at run time when the data is present, else ``SYNTHETIC_WEIGHT_PROBS``."""
+    if "probs" not in _CACHE:
+        if HAVE_DATA:
+            from dqi_slotfree_rates import weight_probs
+            _CACHE["probs"] = np.asarray(weight_probs(Params()), dtype=np.float64)
+        else:
+            _CACHE["probs"] = SYNTHETIC_WEIGHT_PROBS
+    return _CACHE["probs"]
+
+
 def setup_model():
-    if not _CACHE:
+    if "f" not in _CACHE:
         p = Params()
         f = Field(p)
         gf = GF(f)
@@ -57,8 +83,9 @@ def setup_model():
 
 
 def verifier_errors(f, p, rng, count):
-    """``count`` errors drawn as the verifier does (weight k with probability w_k^2, frozen)."""
-    probs = np.array(WEIGHT_PROBS)
+    """``count`` errors drawn as the verifier does (weight k with probability ``shot_weight_probs``:
+    the verifier's w_k^2 with the data, the synthetic distribution without)."""
+    probs = shot_weight_probs()
     errors = [random_error(f, rng, int(rng.choice(len(probs), p=probs))) for _ in range(count)]
     return errors, np.array([syndromes(f, e) for e in errors], dtype=np.int64)
 
@@ -110,7 +137,7 @@ class PmjbBlockSize(unittest.TestCase):
         from vqcc.dqi_slotfree_batch import decode_ok, sample
         c = setup_model()
         f, p, gf = c["f"], c["p"], c["gf"]
-        S, pos, w = sample(f, np.random.default_rng(23), np.array(WEIGHT_PROBS), 300)
+        S, pos, w = sample(f, np.random.default_rng(23), shot_weight_probs(), 300)
         Rt = np.random.default_rng(24).integers(0, 1 << p.degree, size=(100, p.n))
         ref, _ = j_forward(gf, S, 1)
         ref_r, _ = j_forward(gf, Rt, 1)
@@ -424,7 +451,7 @@ class RatesScript(unittest.TestCase):
 
     def test_row_checks_on_a_small_run(self):
         import dqi_pmjb_decoder_rates as R
-        R.init(5, np.array(WEIGHT_PROBS))
+        R.init(5, shot_weight_probs())
         r = R.work((20261204, 0, 300))
         self.assertEqual(r["shots"], 300)
         self.assertEqual(r["clean_checked"], 300 - r["dirty"])
@@ -460,9 +487,8 @@ class RatesScript(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_DATA, "competition data (VQCC_DATA_DIR) not available")
 class FrozenFixtures(unittest.TestCase):
-    def test_weight_probs_match_the_verifier(self):
-        from dqi_slotfree_rates import weight_probs
-        self.assertEqual([float(x) for x in weight_probs(Params())], WEIGHT_PROBS)
+    """Needs the exact verifier distribution (derived here, never stored): the own-sampled
+    ``CASES`` re-draw from their seeds."""
 
     def test_cases_replay_from_their_seeds(self):
         from dqi_slotfree_rates import weight_probs
