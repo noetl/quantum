@@ -20,6 +20,11 @@ Runs inside a research tree that holds the compact-factorization code
            ``build_table`` + official ``evaluate`` + exact-loader cost prediction)
            -> ``table_b<brot>.npz`` / ``.json``.
 
+An interrupted fit phase resumes from its ``fit_<k>_ckpt.npz`` under the versioned LM schema
+(:mod:`vqcc.dfthcsos_lmstate`); a phase checkpoint written before that schema has no
+``lm_version`` and is refused: delete it to rerun the phase (or continue its ``U``/``w`` with
+``scripts/dfthcsos_gpu_fit.py --resume --lm-restart``).
+
 Progress and per-stage numbers (err2, ``lam_h2``, wall time) go to ``<out>/sweep.log`` and
 ``<out>/results.json``.  ``--out`` must be outside any repository: every file there is
 derived from competition data.

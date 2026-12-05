@@ -118,7 +118,7 @@ Default (approximate) circuit sha256
 submission 3 (ref 59381997, public score 5.80839; see "Submission status" below).
 `DqiParams(**ROUND3B)` rebuilds round 3b.  Round 4 is merged (PR #49).
 
-Round 5 (branch `feat/dqi-pmjb`, PR #53): packed J-fraction decoder with block-Moebius
+Round 5 ([PR #53](https://github.com/noetl/quantum/pull/53), merged; main `4eb05c6`): packed J-fraction decoder with block-Moebius
 chunks (`DqiParams(decoder="pmjb")`, now the full-instance default; `vqcc/dqi_pmjb_model.py`,
 `vqcc/dqi_pmjb_circuit.py`): the syndrome tape is turned into its J-fraction in place (m = 5
 levels per series inversion, cap-1 lookahead for zero pivots, one chunk growth per shot), then
@@ -135,7 +135,9 @@ verifier phase error with probability 1/2; expected verifier errors 0.32 per 102
 shot is a value error.  Circuit sha256
 `bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`. This `dqi.kmb` was submitted in Kaggle submission 4 (ref 59386615, see "Submission status" below).
 `DqiParams(**ROUND4)` rebuilds round 4.  Geometric mean with invsqrt 11.0899x (PR #48) and dfthcsos
-1.8471x (PR #50): **6.0202x** (local calculation; main: 5.7963x).
+1.8471x (PR #50): **6.0202x** (local calculation; current main since PR #53, was 5.7963x with
+round 4; 7.6776x with dfthcsos brot 8 GPU table q2 3.8312x, branch `feat/dfthcsos-b8`; 7.3936x
+with its CPU-reproducible path 3.4215x).
 
 ## Original dfthcsos generator (merged to main in PR #40)
 
@@ -198,6 +200,33 @@ baseline shape's (59.6 vs 48.3), but T drops from 64,276 to 37,942. Geometric me
 11.075x and dqi 4.4959x: **4.5139x** (local calculation; was 4.1724x). With invsqrt
 11.0899x (PR #48, merged) and dqi 9.5070x (PR #49, merged): **5.7963x** (local calculation = cbrt(11.0899 x
 9.5070 x 1.8471); before PR #50: 5.3578x).
+
+**dfthcsos compact brot 8 (branch `feat/dfthcsos-b8`, PR pending).** Headline: GPU-fit table
+**q2**, **3.8312x** (local). Same (16,129,44) shape and loader; one GPU LM fit on the DGX Spark
+(PR #52 engine, fp32 CG, LCU-norm penalty phases `0:5000,1e-7:3000,5e-7:10000`, checkpoint at
+phase-2 step 2550: err2 6.708 mHa), then LM row quantization at brot 8 on the GPU (40 x 20, aware
+2, mu 5e-7: err2 16.782 mHa), table + generate + official verifier on MS-A2, salts `""`,
+`noetl-s1`, `noetl-s2` all PASS: J 13 / 12 ancillas / K 6 (125 qubits), error_1 11.620, error_2
+16.782 mHa, E_gap 4.0907, Lambda 310.19 -> 303.99 (gauge), lambda_eff 49.7021, T 35,600, Q 495,
+score 875,851,148.57. `submission_sha256`
+f182514aee450266714b0fb9788c712c9365fa00e367c86d2df2c1e461c30884 (table sha256 42e932a7...;
+generate is deterministic from the table, re-verified at d0eafad; the GPU sweep driver version
+used is on `feat/dfth-gpu-sweep`, a follow-up PR; fp32 GPU fits are not bit-exact). q1 (mu 1e-7
+checkpoint, 3.6843x) is superseded. Geometric mean with invsqrt 11.0899x (PR #48) and dqi
+10.6517x (PR #53): **7.6776x** (local calculation = cbrt(11.0899 x 10.6517 x 3.8312)).
+
+CPU-reproducible path, **3.4215x**: LM continued with an LCU-norm penalty, LM progressive row
+quantization at brot 8 (error_2 20.96 mHa, infeasible), then an exact hard-grid polish of the
+words (`vqcc/dfthcsos_polish.py`, `scripts/dfthcsos_grid_polish.py`: exact +-1 LSB word moves +
+weight refits, 20.96 -> 19.31 mHa). Recipe `scripts/dfthcsos_b8_pipeline.sh` (provenance and
+bit-exactness in `tasks/dfthcsos/README.md`). Official verifier on MS-A2, salts `""`, `noetl-s1`,
+`noetl-s2` all PASS: J 13 / 12 ancillas / K 6 (125 qubits), error_1 11.46, error_2 19.31 mHa,
+E_gap 4.0865, gauge accepted (Lambda 381.01), lambda_eff 55.654, T 35,600, Q 495, score
+980,727,467.53, **3.4215x** (local; was 1.8471x). `submission_sha256`
+cf686021a932a032a7eef1fe017ad898c4581dc35b0c2210c9defb26f8b16612 (polished table sha256
+836cda94...; steps D-F bit-exact from the recorded step-C state, A-C a recipe). Geometric mean
+with the current main invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #53): 7.3936x (local
+calculation = cbrt(11.0899 x 10.6517 x 3.4215); main: 6.0202x with 1.8471x).
 
 ## Original invsqrt generator (merged to main in PR #38)
 
