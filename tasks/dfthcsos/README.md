@@ -526,69 +526,6 @@ and is still about 5x faster than fp64. Two CPU runs of the same LM also differ 
 the early steps (MS-A2 vs the Spark's CPU), so bitwise identity is not expected. A CPU `lm_fit`
 checkpoint resumes on the GPU and a GPU checkpoint resumes on the CPU (checked both ways).
 
-### Shape sweep driver (`scripts/dfthcsos_gpu_sweep.py`)
-
-One compact shape end to end, every LM call on the GPU, each stage resumable from the files in
-`--out` (outside the repository: everything there is derived from competition data):
-
-* `init`: merge-before-drop init of `--shape` from `--src` (`--max-size`, `--eig-per-dir`;
-  `--init-noise`/`--seed` perturb the merged unit vectors for multistart), rank-C core weights,
-  weight-only GPU LM.
-* `fit`: GPU LM phases `--phases mu:max_steps,...` in chunks; a phase ends at `max_steps`, on an
-  LM stall, or on a plateau (`--plateau WINDOW:REL`), but not before `--min-phase-steps` (err2
-  rises for a while when a penalty `mu` starts). The plateau samples are checkpointed, so a
-  resumed phase ends exactly where an uninterrupted one does. Then `--polish-steps` fp64-CG
-  steps at the last `mu`.
-* `lmq`: the LM progressive row quantizer at `--brot` with its LM routed to the GPU (frozen
-  rows), then weight-only fp64 steps on the grid -> `grid_b<brot>.npz`.
-* `polish`: hard-grid word descent of the LMQ grid with GPU weight refits ->
-  `grid_b<brot>_pol.npz`.
-* `table`: `scripts/dfthcsos_compact_table.py` (official `evaluate` + cost prediction) on each
-  grid present. It needs the official verifier (`kickmix`, x86 only), so on the aarch64 Spark
-  run this stage on MS-A2.
-
-`lmq` and `polish` need research APIs that are not on main (`dfthcsos_compact.lm_quantize` and
-`vqcc/dfthcsos_polish.py` from the b8 research branch). Run them in a research tree that has
-them; on main the driver stops before doing any work and names the missing API.
-
-### b8 recipe found by the GPU sweep
-
-Run q1 (verified):
-
-1. Shape (16,129,44), merge init from the C30 65-group seed.
-2. GPU LM, fp32 CG, 5000 steps at mu 0: err2 7.58 mHa.
-3. 3000 steps at mu 1e-7: err2 6.976 mHa, lam_h2 235.4.
-4. LMQ at b8, aware 2, 40 x 20 GPU LM steps, mu 1e-7: grid err2 17.849 mHa.
-5. Compact table, official `evaluate`: e1 11.214, e2 17.849 mHa, Lambda 353.06.
-6. `generate.py --factorization ... --brot 8 --batch-size auto --ancillas auto --gauge global`:
-   **official PASS** at 3 salts, `official_full`, score 910,784,205.32 = **3.6843x**,
-   lambda_eff 51.6845, T 35,600, Q 495, gauged Lambda 328.42, E_gap 4.0924, J13 anc12 K6.
-
-Run q2 (verified): q1 plus a third GPU LM phase at mu 5e-7.
-
-1. Steps 1-3 of q1, then the mu 5e-7 phase; its checkpoint at step 2550 of that phase
-   (err2 6.708 mHa, lam_h2 ~165) goes to LMQ.
-2. LMQ at b8, aware 2, 40 x 20 GPU LM steps, mu 5e-7: grid err2 16.782 mHa, lam_h2 163.8.
-3. Compact table, official `evaluate`: e1 11.620, e2 16.782 mHa, Lambda 310.19,
-   lambda_eff 50.21 (predicted 3.7925x).
-4. `generate.py --factorization ... --brot 8 --batch-size auto --ancillas auto --gauge global`:
-   **official PASS** at 3 salts, `official_full`, score 875,851,148.57 = **3.8312x**,
-   lambda_eff 49.7021, T 35,600, Q 495, gauged Lambda 303.99, E_gap 4.0907, J13 anc12 K6.
-
-Each penalty step (mu 0 -> 1e-7 -> 5e-7) traded continuous headroom for Lambda: q0 (no
-penalty) 3.29x, q1 3.68x, q2 3.83x.
-
-Findings:
-
-* **Small R is infeasible at b8.** Quantization noise adds in quadrature to the continuous fit
-  error: about 18.6 mHa at R16, 22.5 at R12, 32 at R8. Rank floors:
-  (8,*,40) 11.74, (8,*,44) 7.36, (6,*,60) 6.68, (10,*,44) 2.58,
-  (16,*,44) 0.34 mHa.
-* **Spend headroom on Lambda, not on hard-grid polish.** A better continuous fit is best used
-  to raise the LCU penalty `mu` (lower Lambda). The hard-grid polish lowers err2 but not
-  Lambda.
-* Wall time: the GPU phases take about 0.55-0.9 s per step with 2-3 jobs sharing the GB10.
-
 ## Next ideas
 
 * **Group dropping hurts** at the current shape: dropping 1 group raises the no-refit err2 from

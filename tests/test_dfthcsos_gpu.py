@@ -11,6 +11,7 @@ False.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -699,6 +700,28 @@ class SweepDriverTests(unittest.TestCase):
             tree = run.official_tree()
             self.assertEqual(tree.dtype, np.int64)
             np.testing.assert_array_equal(tree, edges)
+
+    def test_table_cmd_options_known_to_compact_table(self):
+        """Every option the table stage passes is one ``dfthcsos_compact_table.py --help`` lists
+        (data-free: the script is only asked for its help text)."""
+        import re
+
+        mod = _sweep_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            args = mod.argparse.Namespace(out=str(Path(tmp) / "run"), shape="2,3,2",
+                                          data_dir=str(Path(tmp) / "data"), brot=8)
+            run = mod.Run(args)
+            f, t, r = (run.out / n for n in ("grid_b8_fac.npz", "table_b8.npz", "table_b8.json"))
+            cmd = run._table_cmd(f, t, r)
+        self.assertEqual(Path(cmd[1]).name, "dfthcsos_compact_table.py")
+        opts = [c for c in cmd[2:] if c.startswith("--")]
+        self.assertEqual(opts, ["--brot", "--out", "--report", "--data-dir"])
+        help_text = subprocess.run(
+            [sys.executable, cmd[1], "--help"], capture_output=True, text=True, check=True,
+            cwd=ROOT, env=dict(os.environ, PYTHONPATH=str(ROOT))).stdout
+        listed = set(re.findall(r"--[a-z][a-z0-9-]*", help_text))
+        for opt in opts:
+            self.assertIn(opt, listed)
 
     def test_out_inside_repo_refused(self):
         mod = _sweep_module()

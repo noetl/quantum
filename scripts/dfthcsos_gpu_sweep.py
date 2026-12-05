@@ -20,16 +20,40 @@ resumable from the files in ``--out``):
 ``lmq``    the LM progressive row quantizer of the compact module at ``--brot`` with its
            ``lm_fit`` routed to :func:`vqcc.dfthcsos_gpu.lm_fit_gpu` (frozen rows), then
            ``--lmq-wfinal`` float64 weight-only GPU steps on the grid -> ``grid_b<brot>.npz``.
-``polish`` hard-grid word descent of the LMQ grid (``vqcc/dfthcsos_polish.py`` must be in
-           the research tree) with the weight refits on the GPU -> ``grid_b<brot>_pol.npz``.
-``table``  ``scripts/dfthcsos_compact_table.py`` on each grid factorization (CPU:
+``table``  ``scripts/dfthcsos_compact_table.py`` on the grid factorization (CPU:
            ``build_table`` + official ``evaluate`` + exact-loader cost prediction)
-           -> ``table_<tag>.npz`` / ``.json``.  The official verifier needs ``kickmix``
-           (x86 only): on an aarch64 GPU host run it on another machine.
+           -> ``table_b<brot>.npz`` / ``.json``.
 
 Progress and per-stage numbers (err2, ``lam_h2``, wall time) go to ``<out>/sweep.log`` and
 ``<out>/results.json``.  ``--out`` must be outside any repository: every file there is
 derived from competition data.
+
+``polish`` (between ``lmq`` and ``table``): hard-grid word descent of the LMQ grid
+(``vqcc/dfthcsos_polish.py`` must be in the research tree) with the weight refits on the GPU
+-> ``grid_b<brot>_pol.npz``.  ``table`` runs on each grid present (``grid_b<brot>.npz``,
+``grid_b<brot>_pol.npz``) -> ``table_<tag>.npz`` / ``.json``; the official verifier needs
+``kickmix`` (x86 only), so on an aarch64 GPU host run that stage on another machine.
+
+Example: the b8 recipe found by this sweep (q1 3.6843x, q2 3.8312x official PASS).  One long
+fit of shape (16,129,44) from the C30 65-group seed (run ``16_129_44_L``); q1 takes
+``fit_1.npz`` (end of the mu 1e-7 phase, err2 6.976 mHa), q2 the phase-2 checkpoint at step
+2550 (mu 5e-7, err2 6.708 mHa).  ``$SEED`` is the C30 65-group seed npz (``--src`` is
+required by every invocation), ``$RUNS`` a directory outside the repository::
+
+    python scripts/dfthcsos_gpu_sweep.py --shape 16,129,44 --src $SEED \\
+        --out $RUNS/16_129_44_L --stages fit --phases 0:5000,1e-7:3000,5e-7:10000 \\
+        --plateau 400:0.002 --min-phase-steps 600
+    # q1: LMQ b8 (40 x 20 GPU LM steps, aware 2) + polish at mu 1e-7 on the phase-1 fit
+    python scripts/dfthcsos_gpu_sweep.py --shape 16,129,44 --src $SEED --out $RUNS/q1 \\
+        --stages lmq,polish --lmq-from $RUNS/16_129_44_L/fit_1.npz --lmq-mu 1e-7
+    # q2: the same at mu 5e-7 on the phase-2 step-2550 checkpoint
+    python scripts/dfthcsos_gpu_sweep.py --shape 16,129,44 --src $SEED --out $RUNS/q2 \\
+        --stages lmq,polish --lmq-from <phase-2 step-2550 fit npz> --lmq-mu 5e-7
+    # on an x86 host, per run (q1 shown): the tables, then the official circuit
+    python scripts/dfthcsos_gpu_sweep.py --shape 16,129,44 --src $SEED --out $RUNS/q1 \\
+        --stages table
+    python tasks/dfthcsos/generate.py --factorization $RUNS/q1/table_<tag>.npz --brot 8 \\
+        --batch-size auto --ancillas auto --gauge global
 
     python scripts/dfthcsos_gpu_sweep.py --shape 8,129,44 --src comp_R65_C30.npz \\
         --out ~/projects/quantum-gpu/runs/sweep/8_129_44 --stages init,fit,lmq
@@ -418,12 +442,16 @@ class Run:
                 continue
             self._record_table(f"table_{tag}", tpath, rpath)
 
-    def _run_table(self, fpath, tpath, rpath):
+    def _table_cmd(self, fpath, tpath, rpath):
+        """The ``dfthcsos_compact_table.py`` command line for one grid factorization."""
         a = self.args
+        return [sys.executable, str(ROOT / "scripts" / "dfthcsos_compact_table.py"),
+                str(fpath), "--brot", str(a.brot), "--out", str(tpath), "--report",
+                str(rpath), "--data-dir", a.data_dir]
+
+    def _run_table(self, fpath, tpath, rpath):
         t0 = time.time()
-        cmd = [sys.executable, str(ROOT / "scripts" / "dfthcsos_compact_table.py"),
-               str(fpath), "--brot", str(a.brot), "--out", str(tpath), "--report",
-               str(rpath), "--data-dir", a.data_dir, "--one-body", a.one_body]
+        cmd = self._table_cmd(fpath, tpath, rpath)
         self.log("table: " + " ".join(cmd))
         with open(Path(tpath).with_suffix(".log"), "a") as lf:
             subprocess.run(cmd, check=True, stdout=lf, stderr=subprocess.STDOUT,
@@ -531,7 +559,6 @@ def main(argv=None) -> int:
     ap.add_argument("--aware", type=int, default=2)
     ap.add_argument("--polish-rounds", type=int, default=0)
     ap.add_argument("--polish-frac", type=float, default=0.05)
-    ap.add_argument("--one-body", default="4,6")
     ap.add_argument("--gp-rounds", type=int, default=8, help="hard-grid polish rounds")
     ap.add_argument("--gp-radius", type=int, default=1)
     ap.add_argument("--gp-refit", type=int, default=20, help="weight-only GPU LM per round")
