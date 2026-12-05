@@ -199,6 +199,70 @@ def reverse_round(f: Field, st: State, S, r: int, o: SlotFreeOptions) -> None:
         raise Dirty(f"reverse round {r}: A erasure")
 
 
+def exact_depth(t: int) -> int:
+    """The smallest stack depth that is exact for EVERY promised input (<= t errors): ``t - 1``.
+
+    Proof.  Exact windows and width make every round a valid BM step, so ``L`` runs through the
+    linear complexities of the syndrome prefixes; ``L`` never decreases and ends at
+    ``nu <= t`` (n = 2t syndromes of nu <= t errors).  Push rounds are the rounds with
+    ``D = r - 2L <= -2``.  A replace at round r with ``D_old = r - 2L`` jumps the length by
+    ``dL = r + 1 - 2L = D_old + 1`` and leaves ``D = -D_old - 1 = -dL`` at round r + 1; a push
+    round never replaces (``f = A != 0 and not s``) and adds 1 to ``D``, so the jump is followed
+    by exactly ``dL - 1`` push rounds (fewer if the rounds run out) and a tie replace (dL = 0)
+    by none.  Total push rounds <= sum over positive jumps of (dL - 1) <= nu - 1 <= t - 1.  The
+    stack never pops in the forward pass, so push k evicts push k - depth; depth t - 1 never
+    evicts.  Tight: :func:`max_jump_error` (S_0 .. S_{t-2} = 0) jumps 0 -> t at round t - 1 and
+    then pushes in all t - 1 rounds t .. 2t - 2; whenever its first pushed alpha is nonzero (the
+    generic case) depth t - 2 evicts it (``tests/test_dqi_slotfree_model.py``,
+    ``scripts/dqi_stack_bound.py``).  n = 70: 34."""
+
+    return max(1, t - 1)
+
+
+def exact_options(t: int) -> SlotFreeOptions:
+    """The exact slot-free decoder: depth ``t - 1``, full windows, exact D width."""
+
+    return SlotFreeOptions(depth=exact_depth(t), dslack=None, sslack=None, dbits=None)
+
+
+def push_trace(f: Field, S) -> list:
+    """``[(r, alpha != 0)]`` for every push round of the exact decoder (no overflow possible)."""
+
+    info = []
+    bm_forward(f, S, exact_options(f.p.t), info)
+    return [(r, dl != 0) for r, dl, _, s in info if s]
+
+
+def required_depth(f: Field, S) -> int:
+    """Smallest depth whose forward pass evicts only zero entries (exact windows and width).
+
+    Push k evicts push k - depth, so every push before the last ``depth`` ones must carry
+    ``alpha = 0``: the answer is the number of push rounds from the first nonzero one on
+    (0 if none; the circuit needs depth >= 1 anyway)."""
+
+    tr = push_trace(f, S)
+    first = next((k for k, (_, nz) in enumerate(tr) if nz), len(tr))
+    return len(tr) - first
+
+
+def max_jump_error(f: Field, positions) -> dict:
+    """An error on ``w = len(positions)`` positions with ``S_0 = ... = S_{w-2} = 0``.
+
+    ``S_i = sum_j v_j X_j^(i+1)``; with ``u_j = v_j X_j = 1 / prod_{k != j} (X_j + X_k)`` (the
+    Vandermonde kernel) ``sum_j u_j X_j^i = 0`` for ``i < w - 1`` and ``= 1`` for ``i = w - 1``.
+    BM sees w - 1 zero discrepancies, jumps 0 -> w at round w - 1 and then has w - 1 push rounds."""
+
+    xs = [f.exp[j % f.p.order] for j in positions]
+    out = {}
+    for j, x in zip(positions, xs):
+        den = 1
+        for y in xs:
+            if y != x:
+                den = f.mul(den, x ^ y)
+        out[j] = f.inv(f.mul(den, x))
+    return out
+
+
 def bm_forward(f: Field, S, o: SlotFreeOptions = SlotFreeOptions(), info=None) -> State:
     st = initial_state(f.p, o)
     for r in range(f.p.n):

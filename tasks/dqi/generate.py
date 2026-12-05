@@ -64,10 +64,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--inverse", choices=("auto", "codex", "kickmix"), default="auto")
     ap.add_argument("--bm", choices=("auto", "bennett", "slotfree"), default="auto",
                     help="BM family (DqiParams.bm); auto = the current default")
-    ap.add_argument("--bm-depth", type=int, default=None,
-                    help="slot-free push-stack depth (DqiParams.bm_depth)")
+    ap.add_argument("--bm-depth", default=None,
+                    help="slot-free push-stack depth (DqiParams.bm_depth; 'exact' = t - 1, the "
+                         "depth that never overflows: 34 for n = 70)")
     ap.add_argument("--bm-dbits", default=None,
                     help="slot-free D-register width (DqiParams.bm_dbits; 'exact' = no wrap)")
+    ap.add_argument("--bm-exact", action="store_true",
+                    help="the exact slot-free decoder (DqiParams(**SLOTFREE_EXACT)): depth t - 1, "
+                         "full windows, exact D width; overrides --bm/--bm-depth/--bm-dbits")
     ap.add_argument("--batch-size", type=int)
     ap.add_argument("--max-workers", type=int)
     ap.add_argument("--kickmix", choices=("official", "installed"), default="official",
@@ -107,13 +111,15 @@ def main(argv: list[str] | None = None) -> int:
         _, env = launch_env(root, script, False)
         kickmix_file, _ = probe_kickmix(root, env, root)
 
-    from vqcc.dqi_circuit import DqiParams, build_dqi_circuit, canonical_fingerprint
+    from vqcc.dqi_circuit import SLOTFREE_EXACT, DqiParams, build_dqi_circuit, canonical_fingerprint
 
     bm_kw = {"bm": args.bm} if args.bm != "auto" else {}
     if args.bm_depth is not None:
-        bm_kw["bm_depth"] = args.bm_depth
+        bm_kw["bm_depth"] = None if args.bm_depth == "exact" else int(args.bm_depth)
     if args.bm_dbits is not None:
         bm_kw["bm_dbits"] = None if args.bm_dbits == "exact" else int(args.bm_dbits)
+    if args.bm_exact:
+        bm_kw = dict(SLOTFREE_EXACT)
     params = DqiParams(m=args.m, n=args.n, degree=args.degree, inverse=args.inverse, **bm_kw)
     reduced = args.num_shots is not None
     salts = args.salts.split(",")

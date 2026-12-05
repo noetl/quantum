@@ -61,9 +61,10 @@ class DqiParams:
     # slot and swap flag as garbage | "slotfree": round-4 slot-free BM (signed counter D,
     # tie -> replace, a ``bm_depth``-entry push stack; vqcc/dqi_slotfree_model.py)
     bm: str = "auto"
-    # slot-free options (approximations measured in scripts/dqi_slotfree_rates.py; None = exact
-    # window): stack depth, d-sum window slack, swap window slack
-    bm_depth: int = 1
+    # slot-free options (approximations measured in scripts/dqi_slotfree_rates.py; None = exact):
+    # stack depth (None = t - 1, the exact bound; dqi_slotfree_model.exact_depth), d-sum window
+    # slack, swap window slack, D width.  The exact decoder is ``DqiParams(**SLOTFREE_EXACT)``.
+    bm_depth: int | None = 1
     bm_dslack: int | None = 1
     bm_sslack: int | None = 0
     bm_dbits: int | None = 7  # D register width; None = exact (7 wraps only for <= 3 errors)
@@ -80,9 +81,12 @@ class DqiParams:
     def slotfree_options(self):
         from vqcc.dqi_slotfree_model import SlotFreeOptions
 
-        if self.bm_depth < 1:
+        from vqcc.dqi_slotfree_model import exact_depth
+
+        depth = exact_depth(self.t) if self.bm_depth is None else self.bm_depth
+        if depth < 1:
             raise ValueError("bm_depth must be >= 1")
-        return SlotFreeOptions(depth=self.bm_depth, dslack=self.bm_dslack, sslack=self.bm_sslack,
+        return SlotFreeOptions(depth=depth, dslack=self.bm_dslack, sslack=self.bm_sslack,
                                dbits=self.bm_dbits)
 
     @property
@@ -159,7 +163,7 @@ class DqiParams:
                 "omega_inverse": ("copy_recompute" if codex and self.inverse_streamed_impl
                                   else self.omega_inverse_impl),
                 "bm_bound": self.bm_bound_impl, "bm": self.bm_impl,
-                **({"bm_depth": self.bm_depth, "bm_dslack": self.bm_dslack,
+                **({"bm_depth": self.slotfree_options.depth, "bm_dslack": self.bm_dslack,
                     "bm_sslack": self.bm_sslack, "bm_dbits": self.bm_dbits} if self.bm_impl == "slotfree" else {})}
 
     @property
@@ -186,6 +190,11 @@ ROUND3B_B2 = dict(inverse_streamed="off", bm="bennett")
 
 ROUND3B = dict(bm="bennett")
 """``DqiParams(**ROUND3B)``: round 3b final (main 806d75f: Q 2,676, T 637,226, 4.4959x)."""
+
+SLOTFREE_EXACT = dict(bm="slotfree", bm_depth=None, bm_dslack=None, bm_sslack=None, bm_dbits=None)
+"""``DqiParams(**SLOTFREE_EXACT)``: the slot-free BM with no approximation (stack depth t - 1 =
+34, full windows, 8-bit D): exact for every promised input (Q 2,167, T 790,214 for n = 70;
+static counts)."""
 
 
 class _Inverse:
@@ -469,7 +478,7 @@ class _Builder:
             lam = [self.alloc(d) for _ in range(W)]
             bt = [self.alloc(d) for _ in range(W)]
             dreg = self.alloc(DBITS)
-            stack = [self.alloc(d) for _ in range(p.bm_depth)]
+            stack = [self.alloc(d) for _ in range(p.slotfree_options.depth)]
             b.x(lam[0][0])
             b.x(bt[1 % W][0])
             b.x(dreg[DBITS - 1])  # Dreg = DOFF <=> D = 0
