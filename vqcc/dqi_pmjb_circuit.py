@@ -13,11 +13,14 @@ One op = one primitive of ``vqcc.dqi_circuit._Builder``:
 
 Physical validity: the only measurements are X-basis HMRs of measurement-based uncomputation
 (a register whose value is a known function of live registers, with the phase fix-up) and
-the HMR of every released scratch register, which is |0> by construction (no fix-up; the
-model executor checks each release, and a dirty release would show up as a random phase in
-the shot-by-shot checks).  Every reset therefore follows an HMR.  Classical control reads only
-the E_j input bits and HMR outcomes (phase fix-ups).  No syndrome-dependent data is measured
-in the Z basis.
+the HMR of every released scratch register, which is |0> on every model-clean row (no
+fix-up; the model executor checks each release).  On a model-dirty row (an approximation
+failure) the released register is nonzero; its fix-up-free HMR then randomises the phase, and
+the mirrored half does not restore the syndrome / ancilla registers: a value error, which
+the verifier counts as such, never as a phase error (tests/test_dqi_pmjb.py: every dirty shot,
+several HMR seeds).  Every reset
+follows an HMR.  Classical control reads only the E_j input bits and HMR outcomes (phase
+fix-ups).  No syndrome-dependent data is measured in the Z basis to branch on it.
 """
 
 from __future__ import annotations
@@ -83,10 +86,10 @@ class Emitter:
             elif k == "al":
                 R[op[1]] = B.alloc(1 if prog.sizes.get(op[1], 12) == 1 else d)
             elif k == "fr":
-                # the register is |0> by construction (the model checks every free); HMR it
-                # before release: on |0> the outcome has no effect (no fix-up), and it makes any
-                # junk visible as a random phase in the shot checks instead of being hidden by
-                # the next allocation's reset
+                # the register is |0> on every model-clean row (the model checks every free);
+                # HMR it before release: on |0> the outcome has no effect (no fix-up).  On a
+                # dirty row (approximation failure) it is nonzero: the HMR randomises the phase
+                # of a shot that is a value error anyway
                 qs = R.pop(op[1])
                 bits = b.alloc_bits(len(qs))
                 b.hmr(qs, bits)

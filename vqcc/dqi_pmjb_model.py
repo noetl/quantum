@@ -6,13 +6,23 @@ long series inversion per chunk.  Everything is a static program (shot independe
 reversible ops on named registers, so the same op list is
 
 * run on a numpy batch of shots (``Exec``): exact word-level model, MBU legality and
-  zero-at-free checks per shot (a violation marks the shot dirty = failed);
+  zero-at-free checks per shot (a violation marks the shot dirty = failed: a value error);
 * counted (``cost``): exact Toffoli per stage and peak live qubits;
 * emitted as a kickmix circuit (``vqcc/dqi_pmjb_circuit.py``).
 
-The reverse pass is the op list reversed with compute/delete roles swapped; it is the exact
-inverse on every input tape, valid or not (all ops are XOR-type or swaps whose controls
-and operands are not their target).
+The reverse pass is the op list reversed with compute/delete roles swapped.  Every op is
+XOR-type or a swap whose controls and operands are not its target, so the mirror undoes each
+op exactly; the program as a whole is the exact inverse of the forward pass on every
+MODEL-CLEAN row (every deletion and release found its register at zero).  It is not on a
+dirty row: a deletion / release check that fails (``Exec._chk0`` and the zero-test / AND
+deletions) is an approximation failure (overflow: a second growth's parking, a gap pattern the
+chunk does not support); the executor marks the row dirty and zeroes the register, and the
+circuit releases that register with an uncorrected HMR (no phase fix-up: the register is
+|0> on every clean row).  On such a row the circuit does not restore the syndrome / ancilla
+registers (a verifier value error; the raw phase is then measurement-dependent but never
+counted as a phase error).
+``tests/test_dqi_pmjb.py`` checks both: exact round trip on clean rows, and the known dirty
+shots under several HMR seeds (value error every time, classified phase 0).
 
 Series view (z-domain): the stored active series at even position b is T(z) = sum W[b+i] z^i.
 A block with o leading zero markers (o = 0 regular, 1 gap) maps
@@ -143,6 +153,17 @@ INV = {"mk": "dl", "dl": "mk", "iv": "id", "id": "iv", "zt": "zd", "zd": "zt", "
        "ad": "ab", "al": "fr", "fr": "al"}
 
 
+def concat(*progs: Prog) -> Prog:
+    """One program running ``progs`` in order (e.g. the forward J stage + continuants, whose
+    peak ``cost`` then counts the J stage's live growth bits during the continuants)."""
+
+    out = Prog()
+    for p in progs:
+        out.ops += p.ops
+        out.sizes.update(p.sizes)
+    return out
+
+
 def reverse_ops(ops):
     out = []
     for op in reversed(ops):
@@ -269,7 +290,15 @@ MUL_T, CMUL_T, INV_T, MINV_T, ZT_T, W = 42, 54, 66, 69, 11, 12
 def cost(prog: Prog, ops=None, base_q=840):
     """(per-stage StageCost dict, peak qubits, stage at peak).  Inverses: compute 66 (69
     masked) and deletion again 66/69 (copy trick: the 30-qubit workspace is not held).
-    Controlled product = fresh product (42) + controlled XOR (12), MBU delete: 54."""
+    Controlled product = fresh product (42) + controlled XOR (12), MBU delete: 54.
+
+    Peak: live registers + the op's emitted transient (``vqcc/dqi_pmjb_circuit.Emitter``,
+    measured per op signature on fresh builders): product 1 (the rolling AND ancilla),
+    controlled product 12 (fresh product) + max(1, k - 1) (k-literal control: k - 1 chain
+    ANDs while the product is copied), streamed inverse 31 (34 masked, + k - 1 for a k-literal
+    mask), zero test 11 (tree), controlled CNOT / swap k - 1, AND chain / ``xb`` / ``xw`` on
+    k literals k - 2.  A one-literal control is the live bit itself (no qubit).
+    ``tests/test_dqi_pmjb.py`` asserts the forward peak equals the emitted circuit's."""
 
     st = {}
     cur = StageCost()
@@ -292,7 +321,7 @@ def cost(prog: Prog, ops=None, base_q=840):
             if op[4]:
                 cur.ctrl_products += 1
                 cur.toffoli += CMUL_T + len(op[4]) - 1
-                tr = W + 1 + len(op[4]) - 1
+                tr = W + max(1, len(op[4]) - 1)
             else:
                 cur.products += 1
                 cur.toffoli += MUL_T
@@ -304,7 +333,7 @@ def cost(prog: Prog, ops=None, base_q=840):
         elif k in ("iv", "id", "ix"):
             cur.inverses += 1
             cur.toffoli += MINV_T if op[3] else INV_T
-            tr = 33 + 1 + len(op[3])
+            tr = 34 + len(op[3]) - 1 if op[3] else 31
         elif k in ("zt", "zd"):        # tree computed, flag copied, tree deleted (both ways)
             cur.zero_tests += 1
             cur.toffoli += ZT_T
@@ -312,6 +341,7 @@ def cost(prog: Prog, ops=None, base_q=840):
         elif k == "cx" and op[3]:
             cur.cnots_ctrl += 1
             cur.toffoli += W + len(op[3]) - 1
+            tr = len(op[3]) - 1
         elif k == "sw" and op[3]:
             cur.cswaps += 1
             cur.toffoli += W + len(op[3]) - 1
@@ -320,10 +350,12 @@ def cost(prog: Prog, ops=None, base_q=840):
             n = max(len(op[2]) - 1, 0)
             cur.ands += n
             cur.toffoli += n
+            tr = max(len(op[2]) - 2, 0)
         elif k == "ad":                 # chains of > 2 literals are recomputed
             n = max(len(op[2]) - 2, 0)
             cur.ands += n
             cur.toffoli += n
+            tr = n
         if live + tr > peak:
             peak, at = live + tr, name
     return st, peak, at
@@ -591,7 +623,45 @@ def tape(i):
     return f"T{i}"
 
 
+def check_block_size(n: int, m) -> None:
+    """Raise ``ValueError`` unless ``m`` is a supported J-stage block size for an ``n``-word
+    tape: an int with ``m >= 2`` (the chunk decisions read level ``m - 2``), at least one chunk
+    (``chunk_bases``), and a long enough LAST chunk: ``n - b_last >= 3m + 2``.  The bound is
+    empirical.  A sweep over m = 2..32 at n = 70 (3,000 verifier shots + 500 random tapes each)
+    found build failures where ``n - b_last < 3m`` (m = 8, 15, 16, 24..32) and silent clean J
+    mismatches where ``n - b_last == 3m`` (m = 10, 14).  Dense small-field checks (2^20
+    GF(4)/GF(8) tapes each, rows with a supported pattern and <= 1 growth) found violations at
+    ``3m + 1`` (n = 16, m = 5; m = 23 at n = 70 passed 3,000 shots only because such patterns are
+    rare on GF(4096)) and none at ``3m + 2`` (n = 14, m = 4; n = 17, m = 5) or more.  For
+    n = 70 the accepted sizes are 2..7, 9, 11..13, 17..22.  Without the check ``m <= 0`` never
+    advances ``chunk_bases`` (a hang)."""
+
+    if isinstance(m, bool) or not isinstance(m, (int, np.integer)):
+        raise ValueError(f"pmjb block size must be an int, got {m!r}")
+    if m < 2:
+        raise ValueError(f"pmjb block size m={m} out of range: need m >= 2")
+    bases, _ = chunk_bases(n, m)
+    if not bases:
+        raise ValueError(f"pmjb block size m={m} too large for n={n}: no chunk fits")
+    if n - bases[-1] < 3 * m + 2:
+        raise ValueError(f"pmjb block size m={m} unsupported for n={n}: the last chunk (base "
+                         f"{bases[-1]}) has {n - bases[-1]} < 3m + 2 = {3 * m + 2} words")
+
+
+def supported_block_sizes(n: int) -> list[int]:
+    out = []
+    for m in range(2, n // 2 + 1):
+        try:
+            check_block_size(n, m)
+        except ValueError:
+            continue
+        out.append(m)
+    return out
+
+
 def chunk_bases(n, m, slack=2):
+    if m < 1:
+        raise ValueError(f"chunk_bases needs m >= 1, got {m}")
     out, b = [], 0
     while b + 2 * m + 4 + slack <= n:
         out.append(b)
@@ -603,6 +673,7 @@ def build_j_stage(gf: GF, n: int = 70, m: int = 4, unrotate: bool = True):
     """Forward J stage program.  Leaves the growth bits G_k and gp live (uncomputed by the
     mirrored reverse pass).  Returns (prog, info)."""
 
+    check_block_size(n, m)
     P = Prog()
     gp = "gp"
     P.alloc(gp, 1)
