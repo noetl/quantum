@@ -10,7 +10,19 @@
     python tasks/dfthcsos/generate.py --words codex --brot 11 --batch-size auto --ancillas auto
     python tasks/dfthcsos/generate.py --words-npz ~/scratch/vqcc-runs/dfthcsos/words/b11.npz \\
         --brot 11 --batch-size auto --ancillas auto
+    python tasks/dfthcsos/generate.py --factorization ~/scratch/dfth6/e3/m16_b8.npz \\
+        --brot 8 --batch-size auto --ancillas auto       # any (R, B, C); words or U to quantize
     python tasks/dfthcsos/generate.py --kickmix installed --shots-per-address 4   # dev run
+
+``--factorization PATH`` takes an arbitrary-shape factorization npz (``W``/``H2_I`` or research
+``w``/``Woff``, ``tree_edges``, and ``words``/``angle_words`` or ``U`` to quantize with
+``vqcc.dfthcsos_words.build_table``).  The selection width and address count follow the shape,
+the heuristic is the official ``SpinFreeData_V1`` at that shape (``vqcc/dfthcsos_plan.heuristic``)
+and ``--planner exact`` (its default) searches every ``J`` (small ``J`` / many files included)
+with the exact loader model; ``--address-order optimize`` (its default) permutes the verifier-
+legal row order (one-body rows; groups and atoms with ``W``/``H2_I``; ``vqcc/dfthcsos_assign.py``)
+when the exact model says it is cheaper.  The ``--words`` paths keep their old defaults
+(calibrated planner, given row order), so their output is unchanged.
 
 ``--words codex`` tables (incl. ``--c-truncate``) then get a global per-group orthogonal column
 gauge of ``W``/``H2_I`` (``--gauge global``, the default; ``vqcc/dfthcsos_gauge.py``): it lowers
@@ -238,6 +250,21 @@ def _apply_gauge(weights: dict, words, tree_edges, brot: int, verifier_root: Pat
         return weights, entry
 
 
+def _permute_weights(weights: dict, ao) -> dict:
+    """Submission arrays with the groups / atoms of an address order (``U`` too, if present)."""
+
+    import numpy as np
+
+    out = dict(weights)
+    gp = [int(g) for g in ao.group_perm]
+    for key in ("W", "U"):
+        if key in weights and np.ndim(weights[key]) == 3:
+            a = np.asarray(weights[key])
+            out[key] = np.stack([a[g][np.asarray(ao.within[i])] for i, g in enumerate(gp)])
+    out["H2_I"] = np.asarray(weights["H2_I"])[gp]
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         return _main(argv)
@@ -275,12 +302,26 @@ def _main(argv: list[str] | None = None) -> int:
                     help="prebuilt table npz (words (76+R*B, 75), tree_edges, W (R,B,C), H2_I "
                          "(R,C), brot; any shape) from outside the repo; replaces --words, its "
                          "brot must equal --brot")
+    ap.add_argument("--factorization", dest="factorization", metavar="PATH",
+                    help="arbitrary-shape factorization npz from outside the repo (W/H2_I or "
+                         "w/Woff, tree_edges, words/angle_words or U to quantize; "
+                         "vqcc.dfthcsos_baseline_words.load_factorization_npz); replaces --words")
+    ap.add_argument("--planner", choices=("auto", "calibrated", "exact"), default="auto",
+                    help="auto (J, anc) planner: calibrated dense model + exact re-rank of the "
+                         "top --exact-top, or exact (every J priced by the counting model; "
+                         "vqcc.dfthcsos_plan.table_exact). auto: exact for --factorization, "
+                         "calibrated otherwise")
+    ap.add_argument("--address-order", choices=("auto", "given", "optimize"), default="auto",
+                    dest="address_order",
+                    help="row order: given, or optimize (verifier-legal permutation of one-body "
+                         "rows, groups and atoms, kept only if the exact loader model is cheaper; "
+                         "vqcc.dfthcsos_assign). auto: optimize for --factorization, else given")
     ap.add_argument("--ancillas", "--max-anc", default=None, dest="max_anc",
                     help="ancilla budget of every loader (default: what the 128-qubit cap "
                          "allows), or 'auto': the model's best budget for the chosen J")
-    ap.add_argument("--exact-top", type=int, default=4, dest="exact_top",
-                    help="auto plan: re-price the best N calibrated (J, ancilla) candidates with "
-                         "the exact loader counting model on the real table (default 4)")
+    ap.add_argument("--exact-top", type=int, default=None, dest="exact_top",
+                    help="auto plan: re-price the best N (J, ancilla) candidates with the exact "
+                         "loader counting model on the real table (default 4 calibrated, 6 exact)")
     ap.add_argument("--shots-per-address", type=int, default=DEFAULT_SHOTS,
                     dest="shots_per_address", help="verifier shots (non-default = dev run)")
     ap.add_argument("--kickmix", choices=("official", "installed"), default="official",
@@ -288,9 +329,10 @@ def _main(argv: list[str] | None = None) -> int:
                          "Kaggle scores with); installed: this interpreter's (dev run)")
     ap.add_argument("--timeout", type=int, default=3600, help="seconds per verifier run")
     ap.add_argument("--overwrite", action="store_true", help="replace an existing --out")
-    ap.add_argument("--gauge", choices=("global", "off"), default="global",
-                    help="global per-group orthogonal column gauge of W/H2_I for --words codex "
-                         "tables (kept only if lambda_eff drops; words/circuits unchanged)")
+    ap.add_argument("--gauge", choices=("auto", "global", "off"), default="auto",
+                    help="global per-group orthogonal column gauge of W/H2_I (kept only if "
+                         "lambda_eff drops; words/circuits unchanged). auto: global for --words "
+                         "codex tables, off otherwise; global applies it to any table/shape")
     ap.add_argument("--gauge-starts", type=int, default=GAUGE_STARTS, dest="gauge_starts",
                     help=f"optimizer starts per group for --gauge global (default {GAUGE_STARTS})")
     args = ap.parse_args(argv)
@@ -304,7 +346,19 @@ def _main(argv: list[str] | None = None) -> int:
               "Nothing was written.")
         return 2
     if args.profile is None:
-        args.profile = "thorough" if args.c_truncate is not None else "balanced"
+        args.profile = ("thorough" if args.c_truncate is not None or args.factorization is not None
+                        else "balanced")
+    if args.factorization is not None and (args.words_npz is not None or args.words == "codex"
+                                           or args.c_truncate is not None):
+        print("dfthcsos: refused. --factorization replaces --words codex / --words-npz / "
+              "--c-truncate; pass only one. Nothing was written.")
+        return 2
+    fac_path = args.factorization is not None
+    planner = args.planner if args.planner != "auto" else ("exact" if fac_path else "calibrated")
+    address_order = (args.address_order if args.address_order != "auto"
+                     else ("optimize" if fac_path else "given"))
+    if args.exact_top is None:
+        args.exact_top = 6 if planner == "exact" else 4
     if args.c_truncate is not None:
         if args.words != "codex" or args.words_npz is not None:
             print("dfthcsos: refused. --c-truncate needs --words codex (and no --words-npz). "
@@ -431,18 +485,21 @@ def _main(argv: list[str] | None = None) -> int:
 
     try:
         table = provider.get_table(root, args.brot, args.words, args.profile, args.words_npz,
-                                  args.c_truncate, args.c_refit_iters)
+                                  args.c_truncate, args.c_refit_iters,
+                                  factorization=args.factorization)
     except (ValueError, NotImplementedError, OSError, KeyError) as exc:
         print(f"dfthcsos: refused. {exc}. Nothing was written.")
         return 2
     _restore_blas_threads()
     words, tree_edges, weights = table["words"], table["tree_edges"], table["weights"]
     words = np.asarray(words, dtype=np.int64)
-    if args.gauge == "off":
+    gauge_mode = args.gauge
+    if gauge_mode == "auto":
+        gauge_mode = "global" if table["info"].get("method") == "codex" else "off"
+    if gauge_mode == "off":
         gauge_entry = {"mode": "off", "accepted": False}
-    elif table["info"].get("method") != "codex":
-        gauge_entry = {"mode": "global", "accepted": False,
-                       "reason": "only --words codex tables are gauged"}
+        if args.gauge == "auto":
+            gauge_entry["reason"] = "--gauge auto gauges only --words codex tables"
     else:
         print(f"dfthcsos: global column gauge ({args.gauge_starts} starts per group) ...",
               flush=True)
@@ -470,10 +527,16 @@ def _main(argv: list[str] | None = None) -> int:
                     raise ValueError("the official costs_prepare.py is needed under --data-dir "
                                      f"for shape {shape_rbc}")
                 heur = plan_model.legacy_heuristic(args.brot)
-            j_auto, anc_auto, predicted = plan_model.choose(
-                args.brot, words.shape[0], j=None if auto_j else args.batch_size,
-                anc=None if auto_anc else args.max_anc, heur=heur, words=words,
-                exact_top=args.exact_top)
+            chooser = plan_model.choose_exact if planner == "exact" else None
+            if chooser is not None:
+                j_auto, anc_auto, predicted = chooser(
+                    args.brot, words, heur=heur, j=None if auto_j else args.batch_size,
+                    anc=None if auto_anc else args.max_anc, exact_top=args.exact_top)
+            else:
+                j_auto, anc_auto, predicted = plan_model.choose(
+                    args.brot, words.shape[0], j=None if auto_j else args.batch_size,
+                    anc=None if auto_anc else args.max_anc, heur=heur, words=words,
+                    exact_top=args.exact_top)
         except ValueError as exc:
             print(f"dfthcsos: refused. {exc}. Nothing was written.")
             return 2
@@ -493,6 +556,35 @@ def _main(argv: list[str] | None = None) -> int:
         print(f"dfthcsos: refused. selection {sel_bits} + J*brot {persistent} leaves no room "
               f"under the {QUBIT_CAP}-qubit cap. Nothing was written.")
         return 2
+    order_entry: dict = {"mode": address_order}
+    if address_order == "optimize":
+        from vqcc import dfthcsos_assign as assign  # noqa: E402
+
+        r_, b_ = int(shape_rbc[0]), int(shape_rbc[1])
+        ao = assign.order_addresses(words, r_, b_, args.batch_size)
+        words2, _, _ = assign.apply_address_order(words, weights["W"], weights["H2_I"], ao)
+        try:
+            base_m = qrom.model_family(words, args.batch_size, args.brot, max_anc=max_anc)
+            alt_m = qrom.model_family(words2, args.batch_size, args.brot, max_anc=max_anc)
+        except ValueError as exc:
+            print(f"dfthcsos: refused. {exc}. Nothing was written.")
+            return 2
+        keep = alt_m["toffoli_one_pass"] < base_m["toffoli_one_pass"] - 1e-9
+        order_entry.update(given_toffoli_one_pass=base_m["toffoli_one_pass"],
+                           ordered_toffoli_one_pass=alt_m["toffoli_one_pass"],
+                           kept="ordered" if keep else "given")
+        if keep:
+            words = words2
+            weights = _permute_weights(weights, ao)
+            order_entry["group_perm"] = [int(g) for g in ao.group_perm]
+            submitted_fp = {
+                "factorization_sha256": provider.factorization_info(
+                    weights["W"], weights["H2_I"])["factorization_sha256"],
+                "weights_sha256": provider.table_fingerprint(
+                    words, tree_edges, weights["W"], weights["H2_I"])["weights_sha256"]}
+        print(f"dfthcsos: address order {order_entry['kept']} (one pass "
+              f"{base_m['toffoli_one_pass']:,.1f} given, {alt_m['toffoli_one_pass']:,.1f} "
+              "ordered)", flush=True)
     try:
         circuits, plans = qrom.family_from_words(words, args.batch_size, args.brot,
                                                  max_anc=max_anc, return_plans=True)
@@ -580,10 +672,12 @@ def _main(argv: list[str] | None = None) -> int:
             "table_metrics": table["info"].get("metrics"),
             "gauge": gauge_entry,
             "plan": {"heuristic": heur, "J": args.batch_size, "max_anc": max_anc,
-                     "auto_j": auto_j, "auto_anc": auto_anc},
+                     "auto_j": auto_j, "auto_anc": auto_anc, "planner": planner},
+            "address_order": order_entry,
             "auto_prediction": predicted[:8] if predicted else None,
             "params": {"brot": args.brot, "batch_size": args.batch_size,
-                       "words": "words-npz" if args.words_npz is not None else args.words,
+                       "words": ("factorization" if fac_path else
+                                 "words-npz" if args.words_npz is not None else args.words),
                        "max_anc": max_anc, "selection_bits": sel_bits,
                        "circuits": len(circuits)},
             "loaders": [{"kept_levels": list(p.kept), "model_toffoli": p.toffoli,

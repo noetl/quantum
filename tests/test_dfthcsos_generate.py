@@ -469,6 +469,106 @@ class GeneratorTests(unittest.TestCase):
             self.assertIn("differ", text)
             self.assertFalse((tmp / "q").exists())
 
+    def test_factorization_with_words_plans_exactly_and_orders_addresses(self):
+        table = self._table(brot=10, seed=7)
+        table["words"][76:][np.random.default_rng(1).random((6, 75)) < 0.7] = 0
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            path = tmp / "fac.npz"
+            np.savez(path, angle_words=table["words"], tree_edges=table["tree_edges"],
+                     W=table["W"], H2_I=table["H2_I"], U=np.zeros((2, 3, 76), np.float32),
+                     H1_I=np.float32(0.0), brot=np.int64(10))
+            code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
+                                    "--factorization", str(path), "--brot", "10",
+                                    "--batch-size", "auto", "--ancillas", "auto",
+                                    "--salts", ""])
+            self.assertEqual(code, 0, text)
+            report = json.loads((tmp / "o" / "d.dev.report.json").read_text())
+            self.assertEqual(report["params"]["words"], "factorization")
+            self.assertEqual(report["words_table"]["method"], "factorization")
+            self.assertEqual(report["words_table"]["factorization_source"], "words")
+            self.assertEqual(report["plan"]["planner"], "exact")
+            self.assertTrue(report["auto_prediction"][0]["exact"])
+            self.assertEqual(report["params"]["batch_size"], report["auto_prediction"][0]["J"])
+            self.assertEqual(report["address_order"]["mode"], "optimize")
+            self.assertIn(report["address_order"]["kept"], ("given", "ordered"))
+            self.assertEqual(report["gauge"]["mode"], "off")  # auto: only codex is gauged
+            self.assertEqual(report["shape_RBC"], [2, 3, 4])
+            k = -(-75 // report["params"]["batch_size"])
+            self.assertEqual(report["params"]["circuits"], k)
+            self.assertTrue((tmp / "o" / "d.dev" / f"angle_k_{k - 1}.kmb").is_file())
+            # the submitted W rows follow the address order: same multiset of rows
+            with np.load(tmp / "o" / "d.dev" / "submission.npz") as z:
+                self.assertEqual(sorted(map(tuple, z["W"].reshape(-1, 4).tolist())),
+                                 sorted(map(tuple, table["W"].reshape(-1, 4).tolist())))
+            # given order and the calibrated planner on request
+            code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "p" / "d"),
+                                 "--factorization", str(path), "--brot", "10",
+                                 "--batch-size", "5", "--address-order", "given",
+                                 "--salts", ""])
+            self.assertEqual(code, 0)
+            report = json.loads((tmp / "p" / "d.dev.report.json").read_text())
+            self.assertEqual(report["address_order"], {"mode": "given"})
+            with np.load(tmp / "p" / "d.dev" / "submission.npz") as z:
+                np.testing.assert_array_equal(z["W"], table["W"])
+            # exclusive with --words-npz / --words codex
+            code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "q" / "d"),
+                                    "--factorization", str(path), "--words-npz", str(path),
+                                    "--brot", "10"])
+            self.assertEqual(code, 2)
+            self.assertIn("--factorization", text)
+            self.assertFalse((tmp / "q").exists())
+
+    def test_factorization_without_words_is_quantized(self):
+        table = self._table(brot=9, seed=8)
+        rng = np.random.default_rng(2)
+        u = rng.normal(size=(2, 3, 76))
+        w = rng.normal(size=(2, 3, 4))
+        woff = rng.normal(size=(2, 4))
+        calls = []
+        stub = types.ModuleType("vqcc.dfthcsos_words")
+
+        def build_table(data_dir, brot, profile, factorization=None, tree_edges=None):
+            calls.append((brot, profile, factorization, tree_edges))
+            return table
+
+        stub.build_table = build_table
+        import vqcc
+        saved = sys.modules.get("vqcc.dfthcsos_words", False)
+        sys.modules["vqcc.dfthcsos_words"] = stub
+        vqcc.dfthcsos_words = stub
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+                path = tmp / "state.npz"
+                np.savez(path, U=u, w=w, Woff=woff)  # research coordinates, no words, no tree
+                code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
+                                        "--factorization", str(path), "--brot", "9",
+                                        "--batch-size", "8", "--salts", ""])
+                self.assertEqual(code, 0, text)
+                brot, profile, fac, tree = calls[0]
+                self.assertEqual((brot, profile, tree), (9, "thorough", None))
+                np.testing.assert_allclose(fac["Woff"], woff)
+                np.testing.assert_allclose(fac["w"], w)
+                report = json.loads((tmp / "o" / "d.dev.report.json").read_text())
+                self.assertEqual(report["words_table"]["factorization_source"], "quantized")
+                self.assertEqual(report["words_table"]["profile"], "thorough")
+                bad = tmp / "bad.npz"
+                np.savez(bad, w=w, Woff=woff)  # nothing to quantize
+                code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "p" / "d"),
+                                        "--factorization", str(bad), "--brot", "9"])
+                self.assertEqual(code, 2)
+                self.assertIn("neither words nor U", text)
+        finally:
+            if saved is False:
+                sys.modules.pop("vqcc.dfthcsos_words", None)
+            else:
+                sys.modules["vqcc.dfthcsos_words"] = saved
+            if hasattr(vqcc, "dfthcsos_words"):
+                del vqcc.dfthcsos_words
+
     def test_auto_batch_and_ancillas(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

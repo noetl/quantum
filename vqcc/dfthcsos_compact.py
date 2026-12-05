@@ -816,16 +816,19 @@ def order_rows(words, n_one: int, r: int, b: int, batch_size: int):
     """
 
     act = file_activity(words, batch_size).T  # (L, K)
+    # rank of every row's activity bitmask (bit k = file k) in reflected Gray order: the inverse
+    # Gray code, compared most significant file first; done bitwise so any K works (no int64)
+    inv = np.bitwise_xor.accumulate(act[:, ::-1].astype(np.int8), axis=1)[:, ::-1]
+    rank = np.empty(len(act), dtype=np.int64)
+    srt = (np.lexsort(tuple(inv[:, k] for k in range(inv.shape[1]))) if inv.shape[1]
+           else np.arange(len(act)))
+    uniq = np.ones(len(srt), dtype=bool)
+    if len(srt) > 1:
+        uniq[1:] = np.any(inv[srt[1:]] != inv[srt[:-1]], axis=1)
+    rank[srt] = np.cumsum(uniq) - 1  # equal bitmasks share a rank
 
     def key(rows):
-        bits = act[rows].astype(np.int64)
-        vals = (bits * (1 << np.arange(bits.shape[1]))[None, :]).sum(1)
-        gray_inv = vals.copy()  # rank in reflected Gray order = inverse Gray code
-        shift = vals >> 1
-        while np.any(shift):
-            gray_inv ^= shift
-            shift >>= 1
-        return gray_inv
+        return rank[rows]
 
     one = np.arange(n_one)
     one = one[np.lexsort((one, key(one)))]
@@ -836,7 +839,7 @@ def order_rows(words, n_one: int, r: int, b: int, batch_size: int):
         kk = key(rows)
         o = np.lexsort((np.arange(b), kk))
         within.append(o)
-        gkeys.append((int(np.median(kk)), g))
+        gkeys.append((float(np.median(kk)), g))
     group_perm = [g for _, g in sorted(gkeys)]
     perm = list(one)
     for g in group_perm:

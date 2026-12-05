@@ -188,3 +188,93 @@ def format_table(rows: list[dict], limit: int = 8) -> str:
         lines.append(f"{r['J']:3d} {r['anc']:4d} {r['K']:2d} {r['qubits']:7d} "
                      f"{r['T']:13,.1f} {r['Q']:13d} {r['product']:12.4e}")
     return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------------------------
+# Exact planner for arbitrary shapes (sparse / compact tables, small J, many files)
+# --------------------------------------------------------------------------------------------
+
+
+def _floor_estimate(words, j: int, brot: int, anc: int) -> tuple[float, int, bool]:
+    """Cheap per-J estimate: every holder level kept (one counting walk per file, both default
+    XOR-difference sets).  Returns ``(Toffolis one pass, peak ancillas, fits)``; when the peak
+    exceeds ``anc`` the Toffolis are scaled by the calibrated dense penalty of that budget."""
+
+    from vqcc import dfthcsos_qrom as qrom
+
+    n = qrom.selection_bits(len(words))
+    total, peak = 0.0, 0
+    for table in qrom.delta_tables(words, j):
+        vals = qrom.pack_rows(table, brot)
+        best = None
+        for d in (None, frozenset(range(1, n))):
+            t, a = qrom.count_loader(vals, len(vals), n, range(2, n), anc, d)
+            if best is None or t < best[0]:
+                best = (t, a)
+        total += best[0]
+        peak = max(peak, best[1])
+    fits = peak <= anc
+    if not fits:
+        top = max(TOFFOLI_BY_ANCILLA)
+        a = max(MIN_ANCILLA, min(anc, top))
+        total *= TOFFOLI_BY_ANCILLA[a] / TOFFOLI_BY_ANCILLA[top]
+    return total, peak, fits
+
+
+def table_exact(brot: int, words, *, heur: dict | None = None, j: int | None = None,
+                anc: int | None = None, exact_top: int = 6) -> list[dict]:
+    """Planner for any table: every feasible ``J`` (``1 .. 75``), ancilla budget ``anc`` or, by
+    default, ``min(cap room, heuristic temporary)`` (ancillas below the heuristic's temporary
+    workspace cost no qubits in ``Q_total``).  Stage 1 prices each ``J`` with
+    :func:`_floor_estimate`; stage 2 re-prices the ``exact_top`` best with the exact counting
+    model (``model_family``, the plans the circuits are built from) and charges the ancillas the
+    loaders actually use.  Rows: ``J, anc, K, qubits, T, Q, product, exact, ancilla_used``,
+    best first (ties: fewer ancillas, then smaller J)."""
+
+    from vqcc import dfthcsos_qrom as qrom
+
+    import numpy as np
+
+    words = np.asarray(words, dtype=np.int64)
+    heur = heur or legacy_heuristic(brot)
+    sel = selection_bits(len(words))
+    rows = []
+    for jj in ([j] if j is not None else range(1, NUM_ANGLES + 1)):
+        room = QUBIT_CAP - sel - jj * brot
+        a = anc if anc is not None else min(room, max(int(heur["temporary"]), MIN_ANCILLA))
+        if jj < 1 or a < MIN_ANCILLA or a > room:
+            continue
+        one, peak, fits = _floor_estimate(words, jj, brot, a)
+        used = min(peak, a)
+        t_total = 2 * one + heur["T"]
+        q_total = heur["persistent"] + jj * brot + max(heur["temporary"], used)
+        rows.append({"J": jj, "anc": a, "K": math.ceil(NUM_ANGLES / jj),
+                     "qubits": sel + jj * brot + used, "T": t_total, "Q": q_total,
+                     "product": t_total * q_total, "exact": False, "ancilla_used": used})
+    rows.sort(key=lambda r: (r["product"], r["anc"], r["J"]))
+    head = []
+    for r in rows[:max(0, exact_top)]:
+        try:
+            fam = qrom.model_family(words, r["J"], brot, max_anc=r["anc"])
+        except ValueError:
+            continue
+        used = int(fam["ancilla"])
+        t_total = 2 * float(fam["toffoli_one_pass"]) + heur["T"]
+        q_total = heur["persistent"] + r["J"] * brot + max(heur["temporary"], used)
+        head.append(dict(r, T=t_total, Q=q_total, product=t_total * q_total, exact=True,
+                         ancilla_used=used, qubits=sel + r["J"] * brot + used,
+                         toffoli_per_circuit=[float(t) for t in fam["toffoli_per_circuit"]]))
+    head.sort(key=lambda r: (r["product"], r["anc"], r["J"]))
+    return head + rows[max(0, exact_top):]
+
+
+def choose_exact(brot: int, words, *, heur: dict | None = None, j: int | None = None,
+                 anc: int | None = None, exact_top: int = 6) -> tuple[int, int, list[dict]]:
+    """``(J, anc, rows)`` of :func:`table_exact`; raises ``ValueError`` if nothing fits."""
+
+    rows = table_exact(brot, words, heur=heur, j=j, anc=anc, exact_top=exact_top)
+    if not rows or not rows[0].get("exact", False):
+        raise ValueError(f"no (J, ancilla) fits {QUBIT_CAP} qubits at brot {brot} with an exact "
+                         f"loader plan (J={j or 'auto'}, ancillas={anc or 'auto'}; "
+                         f"{selection_bits(len(words))} selection bits)")
+    return rows[0]["J"], rows[0]["anc"], rows
