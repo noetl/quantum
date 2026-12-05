@@ -28,14 +28,14 @@ PASS): brot 8, J 13, ancilla budget 13, K 6, 124 angle qubits; error_1 10.861 mH
 log: Lambda_h2 277.05 -> 276.38), lambda_eff 48.4549; T_total 31,666 (angles 22,440 +
 heuristic 9,226), Q_total 495 (persistent 191, temporary 304, as on the CPU path); **score
 759,514,674.61 = 4.4181x** the reference (before: 3.9490x with the R=16 table Lm5, PR #58;
-3.8312x with q2, PR #56; CPU path 3.4215x). Not yet submitted to Kaggle: Kaggle submission 5
-(ref 59396549, main fa23328, public 7.68938) used the q2 table, 3.8312x; Lm5 was not submitted
-either. Floors: Lambda > 49, E_gap > 3.914898, error_2 < 20 mHa. **error_2 has only 0.54 mHa of
+3.8312x with q2, PR #56; CPU path 3.4215x). Not yet submitted to Kaggle: Kaggle submission 6
+(ref 59399693, main c027669, public 7.76736) used the Lm5 table, 3.9490x; submission 5 (ref
+59396549, main fa23328, public 7.68938) used the q2 table, 3.8312x. Floors: Lambda > 49, E_gap > 3.914898, error_2 < 20 mHa. **error_2 has only 0.54 mHa of
 margin** (19.463 against 20), against 3.9 mHa for Lm5 and 0.69 on the CPU path: the table
 passes, but there is little room left at this shape.
 Geometric mean with the current main invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #53):
 **8.0512x** (local calculation = cbrt(11.0899 x 10.6517 x 4.4181); before: 7.7555x with Lm5
-3.9490x, PR #58, current main `c027669`; 7.6776x with q2 3.8312x, the main headline from PR #56
+3.9490x, PR #58, main `c027669`, submitted as Kaggle submission 6 (public 7.76736); 7.6776x with q2 3.8312x, the main headline from PR #56
 until PR #58, submitted as Kaggle submission 5; 7.3936x with the
 CPU path 3.4215x).
 
