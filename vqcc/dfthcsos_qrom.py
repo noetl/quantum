@@ -797,10 +797,13 @@ def plan_loader(table, brot: int, sel_bits: int, max_anc: int | None = None,
     Candidate levels are ``2 .. sel_bits - 1`` (level 1 is a bare literal and the leaf level is
     loaded by ``_fan_pair`` without a holder).  ``max_anc=None`` keeps every level (the fewest
     Toffolis).  Otherwise a local search (add, drop or swap one level while the peak fits) runs
-    from a few seeds: a cheapest-drop descent to ``max_anc`` levels and the deepest ``r``
-    levels with or without one shallow level; ``exhaustive=True`` tries every subset (slow, for
-    tests/offline use) and returns at once: it skips the XOR-difference search and its plan has
-    ``diff=None`` (``default_diff``), whatever ``search_diff`` says.  Otherwise, with
+    from a few seeds: a cheapest-drop descent to ``max_anc`` levels, the deepest ``r`` levels
+    with or without one shallow level, and holders at every second or third level counted up
+    from the bottom; the local search runs from the 4 cheapest fitting seeds and stops once a
+    plan reaches the unlimited-budget cost of keeping every level.  Every kept set is priced with the better (fitting first) of two
+    XOR-difference sets, ``default_diff`` and "every split level"; the plan records the one
+    used.  ``exhaustive=True`` tries every subset (slow, for tests/offline use) and returns at
+    once, skipping the XOR-difference search whatever ``search_diff`` says.  Otherwise, with
     ``search_diff`` the XOR-difference split levels are then improved from the better of
     ``default_diff`` and "every level" by toggling one level at a time, while it fits and helps,
     for at most 4 toggles (a cap on planning time; the result need not be a local optimum).
@@ -812,9 +815,20 @@ def plan_loader(table, brot: int, sel_bits: int, max_anc: int | None = None,
     levels = tuple(range(2, n))
     memo: dict[frozenset, tuple[float, int]] = {}
 
+    all_diff = frozenset(range(1, n))
+    chosen: dict[frozenset, frozenset | None] = {}  # kept -> diff its cost was priced with
+
     def cost(kept: frozenset):
+        # each kept set is priced with the better (fitting first) of ``default_diff`` and
+        # "every split level in XOR-difference form"
         if kept not in memo:
-            memo[kept] = count_loader(vals, num_addresses, n, kept, max_anc)
+            best_d = None
+            for d in ((None,) if default_diff(n, kept) == all_diff else (None, all_diff)):
+                t, a = count_loader(vals, num_addresses, n, kept, max_anc, d)
+                rank = (max_anc is not None and a > max_anc, t, a)
+                if best_d is None or rank < best_d[0]:
+                    best_d = (rank, (t, a), d)
+            memo[kept], chosen[kept] = best_d[1], best_d[2]
         return memo[kept]
 
     def fits(kept: frozenset) -> bool:
@@ -834,7 +848,9 @@ def plan_loader(table, brot: int, sel_bits: int, max_anc: int | None = None,
         if best is None:
             raise ValueError(f"no loader fits in {max_anc} ancillas")
         (t, a), kept = best
-        return LoaderPlan(tuple(sorted(kept)), t, a, max_anc)
+        d = chosen[kept]
+        return LoaderPlan(tuple(sorted(kept)), t, a, max_anc,
+                          None if d is None else tuple(sorted(d)))
 
     cap = len(levels) if max_anc is None else max_anc
     seeds = [full]
@@ -850,12 +866,44 @@ def plan_loader(table, brot: int, sel_bits: int, max_anc: int | None = None,
             seeds += [bottom | {lv} for lv in levels if lv not in bottom and r < max_anc]
             if r < max_anc and any(fits(sd) for sd in seeds):
                 break
+        # holders at every second / third level counted up from the bottom (extend / shrink
+        # transitions make a gap of two levels free when the deeper holders are idle)
+        for step in (2, 3):
+            for top in (n - 1, n - 2):
+                spaced = [lv for lv in range(top, 1, -step)][:max_anc]
+                for r in range(max_anc, 0, -1):  # shorter prefixes too, in case none fits
+                    sd = frozenset(spaced[:r]) & full
+                    if sd:
+                        seeds.append(sd)
+                    if fits(sd):
+                        break
+        if not any(fits(sd) for sd in seeds):
+            # tight budgets: holder chains from the bottom with gaps of two or three levels
+            def chains(top):
+                out, stack = [], [(top,)]
+                while stack:
+                    ch = stack.pop()
+                    out.append(ch)  # every prefix: the top end of a chain may not fit
+                    if len(ch) == max_anc:
+                        continue
+                    stack += [ch + (ch[-1] - g,) for g in (3, 2) if ch[-1] - g >= 2]
+                return out
+            for top in (n - 1, n - 2):
+                seeds += [frozenset(ch) & full for ch in chains(top) if frozenset(ch) & full]
+    # the unlimited-budget cost of keeping every level: nothing below it is expected, so the
+    # search stops once a fitting plan reaches it (a cap on planning time)
+    floor = (None if fits(full) else
+             min(count_loader(vals, num_addresses, n, full, None, d)[0]
+                 for d in (None, all_diff)))
     best = None
-    for seed in dict.fromkeys(seeds):
-        if not fits(seed):
-            continue
+    ordered = sorted((sd for sd in dict.fromkeys(seeds) if fits(sd)),
+                     key=lambda k: (cost(k), sorted(k)))[:4]  # the 4 cheapest seeds
+    for seed in ordered:
+        if best is not None and floor is not None and cost(best)[0] <= floor + 1e-9:
+            break
         cur = seed
-        while True:  # local search: add, drop or swap one level while it fits and helps
+        while floor is None or cost(cur)[0] > floor + 1e-9:  # local search: add, drop or
+            # swap one level while it fits and helps
             moves = [cur | {lv} for lv in levels if lv not in cur]
             moves += [cur - {lv} for lv in cur]
             moves += [(cur - {a}) | {b} for a in cur for b in levels if b not in cur]
@@ -871,7 +919,9 @@ def plan_loader(table, brot: int, sel_bits: int, max_anc: int | None = None,
     kept = best
     if not search_diff:
         t, a = cost(kept)
-        return LoaderPlan(tuple(sorted(kept)), t, a, max_anc)
+        d = chosen[kept]
+        return LoaderPlan(tuple(sorted(kept)), t, a, max_anc,
+                          None if d is None else tuple(sorted(d)))
     # then the XOR-difference split levels: toggle one level while it fits and helps
     dmemo: dict[frozenset, tuple[float, int]] = {}
 

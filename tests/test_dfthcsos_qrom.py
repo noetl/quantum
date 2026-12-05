@@ -263,7 +263,10 @@ class LoaderTests(unittest.TestCase):
         table = rng.integers(0, 1 << 10, size=(3976, 11), dtype=np.int64)
         plan = q.plan_loader(table, 10, 12, 6)
         self.assertLessEqual(plan.ancilla, 6)
-        self.assertLess(plan.toffoli, 4100)
+        self.assertLessEqual(plan.toffoli, 3970)
+        plan4 = q.plan_loader(table, 10, 12, 4)  # gapped holders make 4 ancillas feasible
+        self.assertLessEqual(plan4.ancilla, 4)
+        self.assertLessEqual(plan4.toffoli, 4030)
 
     def test_bad_inputs(self):
         with self.assertRaises(ValueError):

@@ -214,6 +214,14 @@ loader: ancillas 11: 3,974 -> 3,963; 10: 3,984.5 -> 3,963; 9: 4,011 -> 3,964.5; 
 3,971.5; 7: 4,270 -> 3,994; **6: 4,704 -> 4,039**; 5: 5,820 -> 4,193.5; fewer than 5 is
 infeasible with this scheme. (The 1.0512x / 1.1994x / 1.2932x runs used the "before" loader.)
 
+Round 4 (extend / shrink holder transitions: a lingering holder moves to a node with one
+literal more by `AND(holder, l)` into an idle ancilla, one Toffoli, and to a node with one
+literal fewer by a fresh AND plus a free `CZ` clear of the old holder; the planner prices every
+kept set with both XOR-difference starts and seeds holders at every second / third level):
+ancillas 6 .. 11: 3,963 (6: **4,039 -> 3,963**, plan kept [3, 5, 7, 9, 10, 11]); 5: 4,193.5 ->
+3,965.5; 4 (new): 4,017; fewer than 4 is infeasible. Model numbers only: the official generate /
+verifier run of the headline is the reviewer's.
+
 `vqcc/dfthcsos_baseline_words.py` provides the words (`get_words(data_dir, brot, method)`),
 `vqcc/dfthcsos_submission.py` writes the directory and computes the verifier's
 `submission_sha256` (cross-checked against the verifier's JSON before anything is written).
@@ -303,7 +311,8 @@ kickmix, fixture data or unpinned verifier files make the output a `*.dev` direc
 
 * **brot 9** (J 11 or 12) needs error_2 < 20 mHa from the current 27.3 mHa: a stronger quantizer
   or refit (the `thorough` profile, a better search) is the lever.
-* A floor below 5 ancillas, and closing the remaining gap at 6 ancillas (4,039 vs 3,963 at 11).
+* Done in round 4 (model): the 6-ancilla loader at the 11-ancilla floor (4,039 -> 3,963) and a
+  4-ancilla loader (4,017).
 * Done in round 3: **J 11 with 6 ancillas at brot 10** (`12 + 11*10 + 6 = 128`, K 7), the
   1.4131x headline.
 * Lower `lambda_eff` with a better factorization / weight refit (the other factor).

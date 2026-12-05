@@ -7,7 +7,7 @@ planner minimises ``T_total * Q_total`` with
 * ``Q_total = 90 + J * brot + 544`` (the verifier charges ``max(544, angles_temp)``; the angle
   ancillas only matter through the 128-qubit cap ``sel + J*brot + anc <= 128``);
 * ``T_circuit(anc)``: Toffolis per ANGLE_k of our budgeted loader, measured on the real
-  3,976-address baseline tables (``vqcc/dfthcsos_qrom.py``); fewer than 5 ancillas is infeasible;
+  3,976-address baseline tables (``vqcc/dfthcsos_qrom.py``); fewer than 4 ancillas is infeasible;
 * ``heuristic(brot) = 13,757 + 300 * (brot - 12)`` (846 + 9,461 + Givens), the two measured points
   being brot 12 and 13.
 
@@ -34,12 +34,12 @@ from pathlib import Path
 QUBIT_CAP = 128
 NUM_ANGLES = 75
 BASE_QUBITS = 90 + 544  # Q_total = BASE_QUBITS + J * brot
-MIN_ANCILLA = 5
+MIN_ANCILLA = 4
 #: measured Toffolis per circuit (one pass) by ancilla budget, 3,976 addresses, 12 selection bits
 #: (random 10-bit tables, J = 10 and 11, identical over seeds; holder-free leaf level, holder
-#: transitions and XOR-difference splits of ``vqcc/dfthcsos_qrom.py``)
-TOFFOLI_BY_ANCILLA = {5: 4193.5, 6: 4039.0, 7: 3994.0, 8: 3971.5, 9: 3964.5, 10: 3963.0,
-                      11: 3963.0}
+#: transitions incl. extend / shrink, and XOR-difference splits of ``vqcc/dfthcsos_qrom.py``)
+TOFFOLI_BY_ANCILLA = {4: 4017.0, 5: 3965.5, 6: 3963.0, 7: 3963.0, 8: 3963.0, 9: 3963.0,
+                      10: 3963.0, 11: 3963.0}
 REF_ADDRESSES = 3976
 HEURISTIC_T_BROT12 = 13757.0
 HEURISTIC_T_PER_BIT = 300.0
