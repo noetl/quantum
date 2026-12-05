@@ -336,3 +336,82 @@ def best_address_order(words, w, h2_i, batch_size: int, brot: int, max_anc: int 
     if keep:
         return w2, ww2, h2, entry
     return np.asarray(words), w, np.asarray(h2_i), entry
+
+
+# --------------------------------------------------------------------------------------------
+# Co-design helpers: star order before quantization, full cost prediction
+# --------------------------------------------------------------------------------------------
+
+
+def estimated_words(u, brot: int, order, n_one: int = NUM_ONE_BODY) -> np.ndarray:
+    """Nearest-rounded table of the two-body rows of ``u`` (``R x B x N``) on the star tree with
+    child order ``order[1:]`` (``order[0]`` = root 0), one-body rows set dense (all ones: they
+    are eigenvectors of ``h1_prime`` and not known before quantization).  For support estimates
+    only (``order_slots``), not for submission."""
+
+    from vqcc.dfthcsos_baseline_words import angles_to_words, vectors_to_angles
+    from vqcc.dfthcsos_compact import sign_gauge_root
+
+    u = np.asarray(u, dtype=np.float64)
+    rows = sign_gauge_root(u.reshape(-1, u.shape[-1]))
+    rows = rows / np.linalg.norm(rows, axis=1, keepdims=True)
+    tree = np.asarray([(0, int(c)) for c in list(order)[1:]], dtype=np.int64)
+    two = angles_to_words(vectors_to_angles(rows, tree), brot)
+    return np.vstack([np.ones((n_one, two.shape[1]), dtype=np.int64), two])
+
+
+def star_assign_order(u, brot: int, batch_size: int, *, start_order=None,
+                      rounds: int = 2) -> tuple[list[int], dict]:
+    """Star child order (root first) whose column grouping minimises ``sum_k m_k`` of the
+    nearest-rounded support of ``u`` at ``batch_size``.  The zero pattern on a star tree does not
+    depend on the order, but rounding to zero does a little, so the support is re-estimated on
+    the new order for ``rounds`` rounds.  Returns ``(order, info)``."""
+
+    n = np.shape(u)[-1]
+    order = list(range(n)) if start_order is None else [int(x) for x in start_order]
+    info: dict = {"J": int(batch_size), "rounds": []}
+    for _ in range(max(1, rounds)):
+        words = estimated_words(u, brot, order)
+        res = order_slots(words != 0, batch_size)
+        kids = order[1:]
+        new = [0] + [kids[t] for t in res.order]
+        info["rounds"].append({"sum_m_before": res.cost_before[0], "sum_m_after": res.cost_after[0],
+                               "m_after": res.m_after, "moves": res.moves})
+        if new == order:
+            break
+        order = new
+    return order, info
+
+
+def predict_full(words, w, h2_i, brot: int, heur: dict, lambda_eff: float, *,
+                 exact_top: int = 6, address_order: bool = True,
+                 reference_score: float = 3_355_599_588.3155) -> dict:
+    """E1 + E2 cost prediction of a table: exact planner over every ``J``, then (optionally) the
+    verifier-legal address order at the chosen ``J`` (kept if cheaper), exact per-file model.
+
+    Returns ``{J, anc, K, T, Q, score, ratio, files: [{m, runs, distinct, toffoli}], address_order,
+    plan_rows}``; ``score = lambda_eff * T * Q`` as the verifier computes it."""
+
+    from vqcc import dfthcsos_plan as plan
+
+    rows = plan.table_exact(brot, words, heur=heur, exact_top=exact_top)
+    if not rows or not rows[0].get("exact"):
+        raise ValueError("no feasible (J, anc) for this table")
+    best = rows[0]
+    j, anc = best["J"], best["anc"]
+    entry = {"kept": "given"}
+    if address_order:
+        words, w, h2_i, entry = best_address_order(words, w, h2_i, j, brot, max_anc=anc)
+    pr = price(words, j, brot, max_anc=anc)
+    used = int(pr["ancilla"])
+    t_total = 2 * float(pr["toffoli_one_pass"]) + float(heur["T"])
+    q_total = int(heur["persistent"]) + j * brot + max(int(heur["temporary"]), used)
+    score = float(lambda_eff) * t_total * q_total
+    return {"J": j, "anc": anc, "K": best["K"], "ancilla_used": used,
+            "qubits": plan.selection_bits(len(words)) + j * brot + used,
+            "T": t_total, "Q": q_total, "lambda_eff": float(lambda_eff), "score": score,
+            "ratio": reference_score / score, "files": pr["files"], "sum_m": pr["sum_m"],
+            "toffoli_one_pass": pr["toffoli_one_pass"], "address_order": entry,
+            "heuristic": heur,
+            "plan_rows": [{k: v for k, v in r.items() if k != "toffoli_per_circuit"}
+                          for r in rows[:8]]}

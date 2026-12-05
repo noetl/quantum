@@ -195,5 +195,54 @@ class ExactPlannerTests(unittest.TestCase):
             plan.choose_exact(8, words, heur=heur, j=15, anc=8)  # 9 + 120 + 8 > 128
 
 
+class CoDesignTests(unittest.TestCase):
+    def _sparse_u(self, r=4, b=20, seed=0, families=5):
+        """Rows supported on one of ``families`` hidden orbital sets (plus the root)."""
+
+        rng = np.random.default_rng(seed)
+        fam_of_orb = rng.permutation(np.arange(1, 76) % families)
+        u = np.zeros((r, b, 76))
+        for g in range(r):
+            for bb in range(b):
+                f = rng.integers(families)
+                orbs = 1 + np.flatnonzero(fam_of_orb == f)
+                u[g, bb, orbs] = np.sign(rng.normal(size=len(orbs))) * (0.2 + rng.random(len(orbs)))
+                u[g, bb, 0] = 1.0
+        return u, fam_of_orb
+
+    def test_estimated_words_support(self):
+        u, _ = self._sparse_u()
+        est = asg.estimated_words(u, 8, list(range(76)))
+        self.assertEqual(est.shape, (76 + 80, 75))
+        self.assertTrue(np.all(est[:76] != 0))
+        np.testing.assert_array_equal(est[76:] != 0, u.reshape(-1, 76)[:, 1:] != 0)
+
+    def test_star_assign_order_groups_orbital_families(self):
+        u, fam = self._sparse_u()
+        order, info = asg.star_assign_order(u, 8, 15)
+        self.assertEqual(order[0], 0)
+        self.assertEqual(sorted(order), list(range(76)))
+        first, last = info["rounds"][0], info["rounds"][-1]
+        self.assertLess(last["sum_m_after"], first["sum_m_before"])
+        kids = order[1:]
+        for k in range(5):
+            self.assertEqual(len({int(fam[o - 1]) for o in kids[15 * k:15 * k + 15]}), 1)
+
+    def test_predict_full_matches_exact_price(self):
+        rng = np.random.default_rng(5)
+        r, b, c = 3, 40, 4
+        words = rng.integers(0, 256, size=(76 + r * b, 75))
+        words[76:][rng.random((r * b, 75)) < 0.85] = 0
+        w = rng.normal(size=(r, b, c))
+        h = rng.normal(size=(r, c))
+        heur = {"T": 500.0, "persistent": 40, "temporary": 30}
+        full = asg.predict_full(words, w, h, 8, heur, 50.0, exact_top=3)
+        self.assertAlmostEqual(full["T"], 2 * sum(f["toffoli"] for f in full["files"]) + 500.0)
+        self.assertEqual(full["Q"], 40 + full["J"] * 8 + max(30, full["ancilla_used"]))
+        self.assertAlmostEqual(full["score"], 50.0 * full["T"] * full["Q"])
+        self.assertEqual(len(full["files"]), -(-75 // full["J"]))
+        self.assertIn(full["address_order"]["kept"], ("given", "ordered"))
+
+
 if __name__ == "__main__":
     unittest.main()
