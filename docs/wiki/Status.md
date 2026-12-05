@@ -38,7 +38,7 @@ is the number comparable to the Track A and B rows above, not a Kaggle measureme
 
 ## Submission status
 
-- **Account `kadyapam` (team kadyapam): 11 submissions, 2026-10-23 to 2026-12-05 UTC, best public score 21.37712 (Kaggle, 2026-10-27, fused public notebook).** 8 in October 2026 from public notebooks, made by Dimitri with a separate approach, outside this repository (their messages credit other teams' public circuits). 3 in December 2026 from this repository's original generators, listed in [Kaggle submissions](#kaggle-submissions) below.
+- **Account `kadyapam` (team kadyapam): 12 submissions, 2026-10-23 to 2026-12-05 UTC, best public score 21.37712 (Kaggle, 2026-10-27, fused public notebook).** 8 in October 2026 from public notebooks, made by Dimitri with a separate approach, outside this repository (their messages credit other teams' public circuits). 4 in December 2026 from this repository's original generators, listed in [Kaggle submissions](#kaggle-submissions) below.
 - **The Track A and Track B packages from this repository have not been submitted.** Original-generator submissions are in [Kaggle submissions](#kaggle-submissions) below. The Track A package (≈ 1.0013) is held, because it would not change the account's position. The Track B package is staged for the owner's decision.
 - A public notebook is needed only for the Milestone and Longest Leader prizes, not to submit.
 
@@ -52,7 +52,8 @@ official verifiers run on our machines; the public score is Kaggle's.
 | :-- | :-- | :-- | :-- | :-- | :-- |
 | 1 | 59333805 | `9b4142f` | — | — | 2.92390 |
 | 2 | 59366385 | `806d75f` | — | — | 4.12838 |
-| **3** | 59381997 | `6710670` | 11.0899x / 9.5070x / 1.8471x | **5.7964x** | 5.80839 |
+| 3 | 59381997 | `6710670` | 11.0899x / 9.5070x / 1.8471x | 5.7964x | 5.80839 |
+| **4** | 59386615 | `4eb05c6` | 11.0899x / 10.6517x / 1.8471x | **6.0202x** | 6.02943 |
 
 **Submission 3** (main `6710670`, after PRs #48, #49, #50):
 
@@ -62,6 +63,15 @@ official verifiers run on our machines; the public score is Kaggle's.
 - dfthcsos **1.8471x** (score 1,816,668,149.27), `submission_sha256` `fa19ec77a57b7899ec2425b76fac7a8b72d1330768b2835ea3b6d8c1c59d2d0f`. The input factorization table is kept outside the repo (sha256 `a08dad7dd7d7b19affb790d5b4ffaceb4a592e975a5db200d23ac283ffcf3c67`).
 - `submission.zip` sha256 `bf6d1fc59451c2f92c27881c486ddabdd073395505d17fe5d4a23966151aa29e`, 18,199,190 bytes, 10 entries (not in the repo).
 - Local geomean **5.7964x** (5.7963x elsewhere on this page is the same value rounded from the 4-decimal ratios). Kaggle ref 59381997, public score 5.80839.
+
+**Submission 4** (main `4eb05c6`, after PR #53, dqi round 5):
+
+- Built on MS-A2 from main `4eb05c6`; official verifier at salts `""`, `noetl-s1`, `noetl-s2`: all PASS, `official_full` for every task.
+- invsqrt **11.0899x**, same circuit as submission 3, `invsqrt.kmb` sha256 `096b972509146552b6a843c070838cc4fa6af6dd76595651ab00b71c48f96d7b`.
+- dqi **10.6517x** (round 5, block-Moebius PMJ; worst-salt score 2,294,428,734,636.88, Q 1,084, T 1,631,621), `dqi.kmb` sha256 `bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`.
+- dfthcsos **1.8471x**, same circuit as submission 3, `submission_sha256` `fa19ec77a57b7899ec2425b76fac7a8b72d1330768b2835ea3b6d8c1c59d2d0f`. The input factorization table is kept outside the repo (sha256 `a08dad7dd7d7b19affb790d5b4ffaceb4a592e975a5db200d23ac283ffcf3c67`).
+- `submission.zip` sha256 `26ba72afffdf78b807dbea1e2b5c9658a9cee78792595534b68ad1943d2d00ee`, 30,309,312 bytes, 10 entries (not in the repo).
+- Local geomean **6.0202x**. Submitted 2026-12-05 10:29 UTC, Kaggle ref 59386615, public score 6.02943.
 
 ## Track A details (our optimizer)
 

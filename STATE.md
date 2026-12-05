@@ -133,7 +133,7 @@ conservative mask-free rate) = 1.75e-6 value (dirty) + 2.75e-6 clean wrong decod
 verifier phase error with probability 1/2; expected verifier errors 0.32 per 102,400-shot run
 (0.18 value + 0.14 phase).  Reversibility and zero-release hold on model-clean shots; a dirty
 shot is a value error.  Circuit sha256
-`bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`. Round 5 not submitted.
+`bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`. This `dqi.kmb` was submitted in Kaggle submission 4 (ref 59386615, see "Submission status" below).
 `DqiParams(**ROUND4)` rebuilds round 4.  Geometric mean with invsqrt 11.0899x (PR #48) and dfthcsos
 1.8471x (PR #50): **6.0202x** (local calculation; main: 5.7963x).
 
@@ -237,22 +237,23 @@ tolerance 0.9027 (0.9026934), reaction depth 799, **11.0899x** better than the r
 `tasks/invsqrt/README.md`. The generators now publish atomically (`publish_pair`), and the
 canonical fingerprint parser handles conditional bit writers. The ratios above are local
 official-verifier runs. The round 3 circuit (`096b9725...`) was submitted as `invsqrt.kmb` in
-Kaggle submission 3 (ref 59381997, see "Submission status" below). It is original-generator
+Kaggle submissions 3 and 4 (refs 59381997, 59386615, see "Submission status" below). It is original-generator
 work, not the Track A package.
 
 ## Submission status
 
-- **Account `kadyapam` (team kadyapam) has 11 submissions (2026-10-23 to
+- **Account `kadyapam` (team kadyapam) has 12 submissions (2026-10-23 to
   2026-12-05 UTC), best public leaderboard score 21.37712 (Kaggle, 2026-10-27,
   fused public notebook).**
   - 8 in October 2026, from public notebooks. They were made by Dimitri
     with a separate approach, outside this repository. Their messages credit
     other teams' public circuits (mrmeows, SomeJoint, heliosli and others).
     Nothing in this repo produced them, and the repo cannot reproduce them.
-  - 3 in December 2026, the original-generator packages (`tasks/*/generate.py`)
+  - 4 in December 2026, the original-generator packages (`tasks/*/generate.py`)
     from this repository: 59333805 (2026-12-04 05:28 UTC, main `9b4142f`,
     public 2.92390), 59366385 (2026-12-04 23:59 UTC, main `806d75f`, public
-    4.12838), 59381997 (2026-12-05 08:13 UTC, main `6710670`, public 5.80839).
+    4.12838), 59381997 (2026-12-05 08:13 UTC, main `6710670`, public 5.80839),
+    59386615 (2026-12-05 10:29 UTC, main `4eb05c6`, public 6.02943).
     Detail: [Status, Kaggle submissions](docs/wiki/Status.md#kaggle-submissions).
 - **The Track A and Track B packages have not been submitted.**
   - The Track A invsqrt-only package (≈ 1.0013) was staged and held. It

@@ -5,8 +5,11 @@ the team hub: Date, Run, Description, Local, LB, Notes. The hub's
 `progress.json` uses the field names `date`, `run_id`, `description`,
 `local_score`, `lb_score`, and `notes` for the same cells.
 
-No submissions yet. Leaderboard position unknown. Do not invent a Local or LB
-value. Leave the cell as `—` until a verifier run or the Kaggle leaderboard
+The experiments table in this file is empty: no runs have been logged here yet.
+This does not describe the Kaggle account. The repository has 4 Kaggle
+submissions (best public score 6.02943); the account best is 21.37712. See
+[Status, Kaggle submissions](wiki/Status.md#kaggle-submissions). Do not invent
+a Local or LB value. Leave the cell as `—` until a verifier run or the Kaggle leaderboard
 returns a number.
 
 Playbook runs write `runs/<id>/provenance.json` instead of appending a row
