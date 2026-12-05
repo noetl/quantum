@@ -1,4 +1,8 @@
-"""Round 5 pmjb decoder (``DqiParams(decoder="pmjb")``): options, op-program model and circuit.
+"""pmjb decoder (``DqiParams(decoder="pmjb")``, rounds 5 and 6): options, op-program model and circuit.
+
+Round 6 (the default, ``pmjb_rev=6``, ``pmjb_qcap=1048``) lowers the peak qubits with the same
+values on every row as round 5 (``DqiParams(**ROUND5)``, rebuilt byte-identically): checked
+row by row against the round-5 op program (``PmjbModel.test_rev6_equals_rev5_row_by_row``).
 
 Weight distribution: ``weight_probs(Params())`` (the verifier's w_k^2) derived at run time when
 ``VQCC_DATA_DIR`` holds the verifier, else ``SYNTHETIC_WEIGHT_PROBS`` (our own formula, no verifier
@@ -40,7 +44,11 @@ from tests.dqi_pmjb_fixtures import CASES  # noqa: E402
 from vqcc.dqi_decoder_model import Field, Params, chien_fast, omega, random_error, syndromes  # noqa: E402
 from vqcc.dqi_pmj_model import GF, j_forward, sigma_omega_from_tape  # noqa: E402
 from vqcc.dqi_pmjb_model import (Exec, build_continuants2, build_j_stage, check_block_size,  # noqa: E402
-                                 chunk_bases, concat, cost, reverse_ops, run_tape, tape)
+                                 chunk_bases, concat, cost, lower_peaks, reverse_ops, run_tape,
+                                 tape)
+
+DEFAULT_QCAP = 1048     # DqiParams().pmjb_qcap (checked in PmjbParams)
+ROUND5_SHA = "bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69"
 
 _CACHE: dict = {}
 _VERIFIER = (Path(os.environ["VQCC_DATA_DIR"]) / "verifiers" / "dqi" / "verify_submission_dqi.py"
@@ -72,13 +80,19 @@ def shot_weight_probs() -> np.ndarray:
 
 
 def setup_model():
+    """The default circuit's op programs (round 6: rev 6 + the qcap rewrite) as PJ / PC, and
+    round 5's as PJ5 / PC5 (same register names for G, Lambda, Omega)."""
     if "f" not in _CACHE:
         p = Params()
         f = Field(p)
         gf = GF(f)
-        PJ, info = build_j_stage(gf, p.n, 5)
-        PC, lam, om, _ = build_continuants2(p.n)
-        _CACHE.update(p=p, f=f, gf=gf, PJ=PJ, info=info, PC=PC, lam=lam, om=om)
+        PJ, info = build_j_stage(gf, p.n, 5, rev=6)
+        PC, lam, om, _ = build_continuants2(p.n, rev=6)
+        lower_peaks([PJ, PC], DEFAULT_QCAP)
+        PJ5, info5 = build_j_stage(gf, p.n, 5)
+        PC5, lam5, om5, _ = build_continuants2(p.n)
+        assert (info5["G"], lam5, om5) == (info["G"], lam, om)
+        _CACHE.update(p=p, f=f, gf=gf, PJ=PJ, info=info, PC=PC, lam=lam, om=om, PJ5=PJ5, PC5=PC5)
     return _CACHE
 
 
@@ -102,14 +116,14 @@ def error_phase(e: dict, row) -> bool:
     return bool(sum(bin(v & int(row[j])).count("1") for j, v in e.items()) & 1)
 
 
-def model_run(c, S):
+def model_run(c, S, rev=6):
     """-> (Lambda [N, t+1], Omega [N, t], dirty [N], growths [N]) of the forward programs."""
     ex = Exec(c["gf"], S.shape[0])
     for i in range(S.shape[1]):
         ex.word(tape(i), S[:, i])
-    ex.run(c["PJ"])
+    ex.run(c["PJ"] if rev == 6 else c["PJ5"])
     grown = np.stack([ex.R[g] for g in c["info"]["G"]], axis=1).sum(axis=1)
-    ex.run(c["PC"])
+    ex.run(c["PC"] if rev == 6 else c["PC5"])
     L = np.stack([ex.R[r] for r in c["lam"]], axis=1)
     O = np.stack([ex.R[r] for r in c["om"]], axis=1)
     return L, O, ex.dirty.copy(), grown
@@ -141,8 +155,8 @@ class PmjbBlockSize(unittest.TestCase):
         Rt = np.random.default_rng(24).integers(0, 1 << p.degree, size=(100, p.n))
         ref, _ = j_forward(gf, S, 1)
         ref_r, _ = j_forward(gf, Rt, 1)
-        for m in self.N70:
-            PJ, info = build_j_stage(gf, p.n, m)
+        for m, rev in [(m, rev) for m in self.N70 for rev in (5, 6)]:
+            PJ, info = build_j_stage(gf, p.n, m, rev=rev)
             for X, rf in ((S, ref), (Rt, ref_r)):
                 W, ex = run_tape(gf, PJ, X)
                 grow = np.stack([ex.R[g] for g in info["G"]], axis=1).sum(axis=1)
@@ -203,7 +217,7 @@ class _CoverExec(Exec):
                     self.seen[stem] = self.seen.get(stem, np.zeros(self.B, bool)) | v
 
 
-def small_field_check(deg, n, m, S, errors=None):
+def small_field_check(deg, n, m, S, errors=None, rev=6):
     """Run the J stage (+ continuants and the mirror) on a small field GF(2^deg) and return the
     claim violations and the case coverage.  Claim: every row whose cap-1 J tape has no inner
     null level and no adjacent gap blocks, and that grows at most once, is model-clean with the
@@ -215,8 +229,8 @@ def small_field_check(deg, n, m, S, errors=None):
     f = Field(p)
     gf = GF(f)
     t = p.t
-    PJ, info = build_j_stage(gf, n, m)
-    PC, lam, om, _ = build_continuants2(n)
+    PJ, info = build_j_stage(gf, n, m, rev=rev)
+    PC, lam, om, _ = build_continuants2(n, rev=rev)
     ex = _CoverExec(gf, len(S))
     for i in range(n):
         ex.word(tape(i), S[:, i])
@@ -341,10 +355,16 @@ class PmjbParams(unittest.TestCase):
         from vqcc.dqi_circuit import BM_ONLY, DqiParams
 
         v = DqiParams(pmjb_m=4).variant()
-        self.assertEqual((v["decoder"], v["pmjb_m"]), ("pmjb", 4))
+        self.assertEqual((v["decoder"], v["pmjb_m"], v["pmjb_rev"], v["pmjb_qcap"]),
+                         ("pmjb", 4, 6, DEFAULT_QCAP))
+        self.assertEqual(DqiParams().pmjb_qcap, DEFAULT_QCAP)
+        from vqcc.dqi_circuit import ROUND5
+        v = DqiParams(**ROUND5).variant()
+        self.assertEqual((v["pmjb_rev"], v["pmjb_qcap"]), (5, None))
         self.assertFalse(set(BM_ONLY) & set(v))
         v = DqiParams(decoder="bm").variant()
         self.assertEqual((v["bm"], v["bm_depth"], v["bm_dbits"]), ("slotfree", 1, 7))
+        self.assertFalse({"pmjb_m", "pmjb_rev", "pmjb_qcap"} & set(v))
 
     def test_rejected(self):
         from vqcc.dqi_circuit import DqiParams
@@ -354,7 +374,10 @@ class PmjbParams(unittest.TestCase):
                dict(decoder="bm", pmjb_m=4), dict(bm_depth=None, pmjb_m=4),
                dict(m=15, n=6, degree=4, pmjb_m=3), dict(m=15, n=6, degree=4, decoder="pmjb"),
                dict(pmjb_m=0), dict(pmjb_m=-1), dict(pmjb_m=1), dict(pmjb_m=33),
-               dict(decoder="pmjb", pmjb_m=0), dict(decoder="bogus")]
+               dict(decoder="pmjb", pmjb_m=0), dict(decoder="bogus"),
+               dict(pmjb_rev=4), dict(pmjb_rev=True), dict(pmjb_rev=5, pmjb_qcap=1048),
+               dict(pmjb_qcap="1048"), dict(pmjb_qcap=True), dict(decoder="bm", pmjb_rev=5),
+               dict(decoder="bm", pmjb_qcap=None), dict(bm_depth=None, pmjb_qcap=1040)]
         for kw in bad:
             with self.assertRaises(ValueError, msg=kw):
                 DqiParams(**kw)
@@ -437,13 +460,68 @@ class PmjbModel(unittest.TestCase):
 
     def test_stage_costs_and_peak(self):
         c = setup_model()
-        st, peak, _ = cost(c["PJ"])
-        self.assertEqual(sum(s.toffoli for s in st.values()), 502_442)
+        tof = lambda P, ops=None: sum(s.toffoli for s in cost(P, ops)[0].values())  # noqa: E731
+        # round 5
+        st, peak, _ = cost(c["PJ5"])
+        self.assertEqual(tof(c["PJ5"]), 502_442)
         self.assertEqual(peak, 1084)
-        st, _, _ = cost(c["PC"])
-        self.assertEqual(sum(s.toffoli for s in st.values()), 164_265)
+        self.assertEqual(tof(c["PC5"]), 164_265)
         # the continuants run with the J stage's growth bits live: count both together
-        self.assertEqual(cost(concat(c["PJ"], c["PC"]))[1], 1084)
+        self.assertEqual(cost(concat(c["PJ5"], c["PC5"]))[1], 1084)
+        # round 6 (rev 6 + qcap 1048): the mirrored passes cost differently (mk <-> dl)
+        self.assertEqual(tof(c["PJ"]), 509_276)
+        self.assertEqual(tof(c["PJ"], reverse_ops(c["PJ"].ops)), 509_276)
+        self.assertEqual((tof(c["PC"]), tof(c["PC"], reverse_ops(c["PC"].ops))), (130_665, 127_732))
+        self.assertEqual(cost(concat(c["PJ"], c["PC"]))[1], 1048)
+
+    def test_rev6_equals_rev5_row_by_row(self):
+        """Round 6 changes no value: dirty flags (after J, after the continuants, after the
+        mirror), J tape, growth bits, Lambda, Omega and the round trip equal round 5's on
+        verifier shots, random tapes, the measured failures and every GF(4) n = 10 tape."""
+        c = setup_model()
+        f, p, gf = c["f"], c["p"], c["gf"]
+        rng = np.random.default_rng(41)
+        _, S1 = verifier_errors(f, p, rng, 3000)
+        S2 = rng.integers(0, 1 << p.degree, size=(500, p.n), dtype=np.int64)
+        S3 = np.concatenate([case(f, k)[1] for k in CASES])
+
+        def run(PJ, PC, gf_, n, S, G, lam, om):
+            ex = Exec(gf_, len(S))
+            for i in range(n):
+                ex.word(tape(i), S[:, i])
+            ex.run(PJ)
+            out = [ex.dirty.copy(), np.stack([ex.R[tape(i)] for i in range(n)], 1),
+                   np.stack([ex.R[g] for g in G], 1)]
+            ex.run(PC)
+            out += [ex.dirty.copy(), np.stack([ex.R[r] for r in lam], 1),
+                    np.stack([ex.R[r] for r in om], 1)]
+            ex.run(PC, reverse_ops(PC.ops))
+            ex.run(PJ, reverse_ops(PJ.ops))
+            return out + [ex.dirty.copy(), np.stack([ex.R[tape(i)] for i in range(n)], 1)]
+
+        def same(a, b, S):
+            for k in (0, 3, 6):                       # dirty flags
+                self.assertTrue(np.array_equal(a[k], b[k]), k)
+            cl = ~a[3]
+            for k in (1, 2, 4, 5):                    # values on clean rows
+                self.assertTrue(np.array_equal(a[k][cl], b[k][cl]), k)
+            self.assertTrue(np.array_equal(b[7][~b[6]], S[~b[6]]))
+            return int(a[6].sum())
+
+        for S in (S1, S2, S3):
+            a = run(c["PJ5"], c["PC5"], gf, p.n, S, c["info"]["G"], c["lam"], c["om"])
+            b = run(c["PJ"], c["PC"], gf, p.n, S, c["info"]["G"], c["lam"], c["om"])
+            same(a, b, S)
+        import itertools
+        ps = Params(m=3, n=10, degree=2)
+        g4 = GF(Field(ps))
+        S = np.array(list(itertools.product(range(4), repeat=10)), dtype=np.int64)
+        res = []
+        for rev in (5, 6):
+            PJ, info = build_j_stage(g4, 10, 2, rev=rev)
+            PC, lam, om, _ = build_continuants2(10, rev=rev)
+            res.append(run(PJ, PC, g4, 10, S, info["G"], lam, om))
+        self.assertGreater(same(res[0], res[1], S), 100_000)    # dirty rows agree too
 
 
 class RatesScript(unittest.TestCase):
@@ -512,10 +590,26 @@ class PmjbCircuit(unittest.TestCase):
         cls.circuit = build_dqi_circuit(DqiParams(decoder="pmjb"))
 
     def test_counts(self):
-        self.assertEqual(self.circuit.num_qubits, 1084)
-        # J 502,442 + continuants 164,265 + Chien 4095 x 80 + continuants reverse 134,872 + J 502,442
-        self.assertEqual(self.circuit.operation_statistics().num_toffoli_like, 1_631_621)
+        self.assertEqual(self.circuit.num_qubits, 1048)
+        # J 509,276 + continuants 130,665 + Chien 4095 x 80 + continuants reverse 127,732 + J 509,276
+        self.assertEqual(self.circuit.operation_statistics().num_toffoli_like, 1_604_549)
         self.assertNotIn("Z_POW", str(self.circuit.operation_statistics()))
+
+    def test_round5_preset_is_byte_identical(self):
+        """``DqiParams(**ROUND5)`` writes the round-5 .kmb (main 06b0f90) byte for byte."""
+        import hashlib
+        from vqcc.dqi_circuit import ROUND5, DqiParams, build_dqi_circuit
+        circuit = build_dqi_circuit(DqiParams(**ROUND5))
+        self.assertEqual(circuit.num_qubits, 1084)
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like, 1_631_621)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "r5.kmb")
+            circuit.to_file(path, format="kmb")
+            h = hashlib.sha256()
+            with open(path, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 24), b""):
+                    h.update(chunk)
+        self.assertEqual(h.hexdigest(), ROUND5_SHA)
 
     def test_model_peak_equals_emitted_peak(self):
         from vqcc.dqi_circuit import DqiParams, build_dqi_circuit

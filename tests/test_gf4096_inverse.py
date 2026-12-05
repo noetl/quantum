@@ -296,5 +296,75 @@ class GF4096InverseReadableAndMaskedStreamedTests(GF4096InverseReadableAndMasked
     STREAMED = True
 
 
+@unittest.skipIf(km is None, "kickmix is not installed")
+class XorGFInverseTests(unittest.TestCase):
+    """dqi round 6 ``xor_gf_inverse``: target ^= 1/x (masked), x restored, every input x every
+    target pattern; fused (19 / 22 extra qubits, 66 / 69 Toffoli) and lean (16, 72 / 78)."""
+
+    def _run(self, masked: bool, lean: bool):
+        from vqcc import gf4096_inverse as gi
+
+        field = km.GF2Field(12)
+        b = km.CircuitBuilder()
+        x = b.create_quantum_register(12, "x")
+        flag = b.create_quantum_register(1, "flag")
+        tgt = b.create_quantum_register(12, "t")
+        base = b.num_allocated_qubits
+        gi.xor_gf_inverse(b, x, tgt, field, mask=flag[0] if masked else None, lean=lean)
+        circuit = b.finish_circuit()
+        self.assertEqual(b.num_allocated_qubits, base)
+        extra = gi.LEAN_EXTRA_QUBITS if lean else (
+            gi.FUSED_EXTRA_QUBITS + 1 + (gi.MASK_EXTRA if masked else 0))
+        self.assertEqual(circuit.num_qubits - base, extra)
+        tof = (78 if masked else 72) if lean else (69 if masked else 66)
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like, tof)
+
+        values = np.tile(np.arange(4096, dtype=np.int64), 2)
+        flags = np.repeat(np.array([0, 1]), 4096)
+        rng = np.random.default_rng(5)
+        tv = rng.integers(0, 4096, size=len(values))
+        w = np.arange(12)[:, None]
+        sim = km.Simulator(batch_size=len(values), seed=9)
+        sim.use_same_registers_as(circuit)
+        sim.write_across_shots(x, ((values[None, :] >> w) & 1).astype(np.bool_))
+        sim.write_across_shots(flag, flags[None, :].astype(np.bool_))
+        sim.write_across_shots(tgt, ((tv[None, :] >> w) & 1).astype(np.bool_))
+        sim.do(circuit)
+        weights = (1 << np.arange(12, dtype=np.int64))[:, None]
+        rd = lambda r: (sim.read_across_shots(r).astype(np.int64) * weights).sum(axis=0)  # noqa: E731
+        inv = np.array([field.invert(int(v)) if v else 0 for v in values])
+        expect = tv ^ (np.where(flags == 1, inv, 0) if masked else inv)
+        self.assertTrue(np.array_equal(rd(x), values), "x not restored")
+        self.assertTrue(np.array_equal(rd(tgt), expect), "wrong target")
+        self.assertFalse(sim.read_phase_flipped_across_shots().any(), "phase garbage")
+        self.assertIsNone(re.search(r"(?m)^M(?: |$)", str(circuit)))
+
+    def test_fused(self):
+        self._run(masked=False, lean=False)
+
+    def test_fused_masked(self):
+        self._run(masked=True, lean=False)
+
+    def test_lean(self):
+        self._run(masked=False, lean=True)
+
+    def test_lean_masked(self):
+        self._run(masked=True, lean=True)
+
+    def test_argument_checks(self):
+        from vqcc import gf4096_inverse as gi
+
+        field = km.GF2Field(12)
+        b = km.CircuitBuilder()
+        x = b.create_quantum_register(12, "x")
+        t = b.create_quantum_register(12, "t")
+        with self.assertRaises(ValueError):
+            gi.xor_gf_inverse(b, x, x, field)
+        with self.assertRaises(ValueError):
+            gi.xor_gf_inverse(b, x, t, field, mask=t[0])
+        with self.assertRaises(ValueError):
+            gi.xor_gf_inverse(b, x, t, field, mask=x[2])
+
+
 if __name__ == "__main__":
     unittest.main()

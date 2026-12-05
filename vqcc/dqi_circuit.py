@@ -80,6 +80,13 @@ class DqiParams:
     # block size of the pmjb J stage (pmjb only; n = 70: 2..7, 9, 11..13, 17..22, see
     # ``vqcc.dqi_pmjb_model.check_block_size``)
     pmjb_m: int = 5
+    # pmjb op-program revision (pmjb only): 6 (round 6: peak-lowered, same decoding on every
+    # row) | 5 (round 5, ``DqiParams(**ROUND5)``)
+    pmjb_rev: int = 6
+    # pmjb water level (rev 6 only): ops whose live qubits + transient exceed it use the
+    # low-qubit controlled product / lean inverse (``vqcc.dqi_pmjb_model.lower_peaks``);
+    # None = never.  1048 is the best Q^2 T of the round-6 sweep (Q 1,048)
+    pmjb_qcap: int | None = 1048
 
     def __post_init__(self):
         """Reject option combinations that would be silently ignored: a BM-only option (see
@@ -100,9 +107,18 @@ class DqiParams:
             from vqcc.dqi_pmjb_model import check_block_size
 
             check_block_size(self.n, self.pmjb_m)
-        elif self.pmjb_m != BM_FREE_PMJB_M:
-            raise ValueError(f"pmjb_m={self.pmjb_m!r} is a pmjb option, but the decoder resolves "
-                             "to 'bm'")
+            if self.pmjb_rev not in (5, 6) or isinstance(self.pmjb_rev, bool):
+                raise ValueError(f"pmjb_rev must be 5 or 6, got {self.pmjb_rev!r}")
+            if self.pmjb_qcap is not None:
+                if isinstance(self.pmjb_qcap, bool) or not isinstance(self.pmjb_qcap, int):
+                    raise ValueError(f"pmjb_qcap must be an int or None, got {self.pmjb_qcap!r}")
+                if self.pmjb_rev != 6:
+                    raise ValueError("pmjb_qcap needs pmjb_rev=6")
+        else:
+            for k, v in PMJB_ONLY.items():
+                if getattr(self, k) != v:
+                    raise ValueError(f"{k}={getattr(self, k)!r} is a pmjb option, but the decoder "
+                                     "resolves to 'bm'")
         if self.bm == "bennett":
             sf = [k for k in SLOTFREE_ONLY if getattr(self, k) != BM_ONLY[k]]
             if sf:
@@ -217,6 +233,8 @@ class DqiParams:
                "multiplier": self.mul_impl, "chien": self.chien_impl}
         if self.decoder_impl == "pmjb":
             out["pmjb_m"] = self.pmjb_m
+            out["pmjb_rev"] = self.pmjb_rev
+            out["pmjb_qcap"] = self.pmjb_qcap
             return out
         out.update({"omega_inverse": ("copy_recompute" if codex and self.inverse_streamed_impl
                                       else self.omega_inverse_impl),
@@ -244,6 +262,9 @@ decoder under ``decoder="auto"`` and is rejected with ``decoder="pmjb"``."""
 SLOTFREE_ONLY = ("bm_depth", "bm_dslack", "bm_sslack", "bm_dbits")
 """BM options only the slot-free BM reads; rejected with ``bm="bennett"``."""
 BM_FREE_PMJB_M = 5  # the pmjb_m default; any other value needs a decoder that resolves to pmjb
+PMJB_ONLY = dict(pmjb_m=BM_FREE_PMJB_M, pmjb_rev=6, pmjb_qcap=1048)
+"""The pmjb-only options with their defaults; any other value is rejected when the decoder
+resolves to "bm" (a default cannot be told apart from "not given")."""
 
 
 ROUND2 = dict(multiplier="kickmix", chien="mu", omega_inverse="copy", bm_bound="full",
@@ -262,6 +283,9 @@ ROUND3B = dict(bm="bennett")
 
 # round 4 default (slot-free BM, depth-1 push stack): Q 1,770, T 676,398
 ROUND4 = dict(decoder="bm")
+ROUND5 = dict(pmjb_rev=5, pmjb_qcap=None)
+"""``DqiParams(**ROUND5)``: round 5 pmjb (main 06b0f90: Q 1,084, T 1,631,621, sha bb243cfa...),
+rebuilt byte-identically."""
 SLOTFREE_EXACT = dict(bm="slotfree", bm_depth=None, bm_dslack=None, bm_sslack=None, bm_dbits=None)
 """``DqiParams(**SLOTFREE_EXACT)``: the slot-free BM with no approximation (stack depth t - 1 =
 34, full windows, 8-bit D): exact for every promised input (Q 2,167, T 790,214 for n = 70;

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Full-instance pmjb decoder circuit vs its classical model, shot by shot (dqi round 5).
+"""Full-instance pmjb decoder circuit vs its classical model, shot by shot (dqi rounds 5-6).
 
     nice -n 10 python scripts/dqi_pmjb_full_check.py --shots 256 --random 256
 
-Builds ``DqiParams(decoder="pmjb")`` (m 4095, n 70, degree 12) and simulates it with kickmix
+Builds ``DqiParams(decoder="pmjb")`` (m 4095, n 70, degree 12; ``--round5``: ``ROUND5``) and simulates it with kickmix
 on (a) verifier-distributed errors (weights w_k^2) and (b) uniformly random syndrome tapes
 (outside the promise: every J/continuant branch, growth, gap, nulls, dirty paths).  Model per
 shot: the J-stage and continuant op programs on the numpy executor -> (Lambda, Omega, dirty).
@@ -31,10 +31,11 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import kickmix as km  # noqa: E402
 
-from vqcc.dqi_circuit import DqiParams, build_dqi_circuit  # noqa: E402
+from vqcc.dqi_circuit import ROUND5, DqiParams, build_dqi_circuit  # noqa: E402
 from vqcc.dqi_decoder_model import Field, Params, chien_fast, random_error, syndromes  # noqa: E402
 from vqcc.dqi_pmj_model import GF  # noqa: E402
-from vqcc.dqi_pmjb_model import Exec, build_continuants2, build_j_stage, tape  # noqa: E402
+from vqcc.dqi_pmjb_circuit import pmjb_programs  # noqa: E402
+from vqcc.dqi_pmjb_model import Exec, tape  # noqa: E402
 
 
 def error_phase(e: dict, row) -> bool:
@@ -81,6 +82,7 @@ def main():
     ap.add_argument("--random", type=int, default=128)
     ap.add_argument("--seed", type=int, default=31)
     ap.add_argument("--m", type=int, default=5)
+    ap.add_argument("--round5", action="store_true", help="DqiParams(**ROUND5)")
     ap.add_argument("--json")
     a = ap.parse_args()
     from dqi_slotfree_rates import weight_probs
@@ -88,11 +90,10 @@ def main():
     f = Field(p)
     gf = GF(f)
     t0 = time.time()
-    dp = DqiParams(decoder="pmjb", pmjb_m=a.m)
+    dp = DqiParams(decoder="pmjb", pmjb_m=a.m, **(ROUND5 if a.round5 else {}))
     circuit = build_dqi_circuit(dp)
     print(f"built: {circuit.num_qubits} qubits, {time.time() - t0:.0f}s", flush=True)
-    PJ, _ = build_j_stage(gf, p.n, a.m)
-    PC, lam_n, om_n, _ = build_continuants2(p.n)
+    PJ, PC, lam_n, om_n = pmjb_programs(dp, gf)
     rng = np.random.default_rng(a.seed)
     probs = weight_probs(p)
     errors = [random_error(f, rng, int(rng.choice(len(probs), p=probs))) for _ in range(a.shots)]
