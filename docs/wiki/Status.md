@@ -38,18 +38,19 @@ is the number comparable to the Track A and B rows above, not a Kaggle measureme
 
 ## Submission status
 
-- **Account `kadyapam`: 8 submissions, 2026-10-23 to 27, best public score 21.37712 (Kaggle).** Made by Dimitri with a separate approach, outside this repository. Their messages credit other teams' public circuits.
+- **Account `kadyapam` (team kadyapam): 11 submissions, 2026-10-26 to 2026-12-05 UTC, best public score 21.37712 (Kaggle, 2026-10-27, fused public notebook).** 8 in October 2026 from public notebooks, made by Dimitri with a separate approach, outside this repository (their messages credit other teams' public circuits). 3 in December 2026 from this repository's original generators, listed in [Kaggle submissions](#kaggle-submissions) below.
 - **The Track A and Track B packages from this repository have not been submitted.** Original-generator submissions are in [Kaggle submissions](#kaggle-submissions) below. The Track A package (≈ 1.0013) is held, because it would not change the account's position. The Track B package is staged for the owner's decision.
 - A public notebook is needed only for the Milestone and Longest Leader prizes, not to submit.
 
 ## Kaggle submissions
 
-Original-generator packages (the three `tasks/*/generate.py` circuits). Local ratios are the
+Original-generator packages (the three `tasks/*/generate.py` circuits), all submitted from the
+team account `kadyapam` (team kadyapam). Local ratios are the
 official verifiers run on our machines; the public score is Kaggle's.
 
-| # | Kaggle ref | main | Local per-task ratios (invsqrt / dqi / dfthcsos) | Local geomean | Public score (Kaggle) |
+| # | Kaggle ref (account `kadyapam`) | main | Local per-task ratios (invsqrt / dqi / dfthcsos) | Local geomean | Public score (Kaggle) |
 | :-- | :-- | :-- | :-- | :-- | :-- |
-| 1 | 59333805 | — | — | — | 2.92390 |
+| 1 | 59333805 | `9b4142f` | — | — | 2.92390 |
 | 2 | 59366385 | `806d75f` | — | — | 4.12838 |
 | **3** | 59381997 | `6710670` | 11.0899x / 9.5070x / 1.8471x | **5.7964x** | 5.80839 |
 
