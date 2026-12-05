@@ -160,6 +160,26 @@ words, error_1, error_2, E_gap unchanged). Official verifier on MS-A2, salts `""
 mean with invsqrt 11.075x and dqi 4.4959x: **4.1724x** (local calculation; was 4.1284x). With invsqrt
 11.0899x (round 3, PR #48): **4.1743x** (local calculation).
 
+**dfthcsos compact ([PR #50](https://github.com/noetl/quantum/pull/50), branch `feat/dfthcsos-compact-e2e`):** a compact `(R,B,C)` =
+(16,129,44) factorization instead of the baseline shape. `generate.py --factorization T.npz`
+takes any shape (exact planner over every J, verifier-legal address order, gauge at any shape;
+`vqcc/dfthcsos_assign.py` maps the verifier's freedoms). The fit: 65-group C-truncated seed ->
+merge into 16 groups (B 129) -> 350 Levenberg-Marquardt steps (continuous err2 12.83 mHa) ->
+quantized at brot 10 on the official tree (thorough). One command regenerates it:
+`scripts/dfthcsos_compact_pipeline.sh WORK_DIR` (about 2 h at 6 BLAS threads; recipe, expected
+values and the reproducibility caveats in `tasks/dfthcsos/README.md`: the table + generate
+steps are bit-exact from the verified checkpoint, the seed is not, and two fresh end-to-end runs
+both passed officially at 1.9491x and 1.7658x). Official verifier on
+MS-A2, salts `""`, `noetl-s1`, `noetl-s2` all PASS: L 2140 addresses, J 11 / 6 ancillas / K 7,
+2,127 Toffolis per (dense) file, error_1 5.13, error_2 19.68 mHa, E_gap 4.1156, gauge accepted
+(Lambda 432.92), lambda_eff 59.552, T 37,942 (= 2 * 7 * 2,127 + 8,164), Q 804, score
+1,816,668,149.27, **1.8471x** (local; was 1.4588x). `submission_sha256`
+fa19ec77a57b7899ec2425b76fac7a8b72d1330768b2835ea3b6d8c1c59d2d0f. lambda_eff is higher than the
+baseline shape's (59.6 vs 48.3), but T drops from 64,276 to 37,942. Geometric mean with invsqrt
+11.075x and dqi 4.4959x: **4.5139x** (local calculation; was 4.1724x). With invsqrt
+11.0899x (PR #48, merged) and dqi 9.5070x (PR #49, merged): **5.7963x** (local calculation = cbrt(11.0899 x
+9.5070 x 1.8471); main before this PR: 5.3578x).
+
 ## Original invsqrt generator (merged to main in PR #38)
 
 `tasks/invsqrt/generate.py` builds our own piecewise-minimax design (see
