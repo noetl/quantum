@@ -611,10 +611,14 @@ without a `mask`.
   `FitModel.fg` layout, so it can be dropped into SciPy L-BFGS-B.
 * `lm_fit_gpu` uses the same damping schedule, Jacobi preconditioner, tangent steps and
   checkpoint keys as the CPU `lm_fit` (`U, w, Woff, err2, history, lm_lam, lm_step, lm_U,
-  lm_w`), so a CPU checkpoint resumes on the GPU and vice versa. A `mask` key (the pruned zero
-  pattern that `python -m vqcc.dfthcsos_compact --prune-rounds` saves; `True` = free) is read
-  from `--init` with or without `--resume`, keeps those components at zero in all three
-  methods and is written back into every checkpoint (`--drop-mask` discards it).
+  lm_w`), so a CPU checkpoint resumes on the GPU and vice versa. A component mask (`True` =
+  free: the `mask` key that `python -m vqcc.dfthcsos_compact --prune-rounds` and every masked
+  CPU/GPU checkpoint save, or the `lm_mask` of an LM state; `vqcc.dfthcsos_lmstate.state_mask`,
+  the two must agree) is read from `--init` with or without `--resume`, keeps those components
+  at zero in all three methods and is written back into every checkpoint (`mask`; LM
+  checkpoints also as `lm_mask`; `--drop-mask` discards it). The CPU `python -m
+  vqcc.dfthcsos_compact --init resume` reads it the same way before its Adam/LM/L-BFGS phases
+  and pruning rounds, so masked checkpoints round-trip through both CLIs.
   `--cg-dtype fp32` runs only the Gauss-Newton product inside CG in float32; the CG vectors
   stay float64.
   `--lambda-penalty mu` adds the smooth Lambda proxy `mu/4 sum_rc (sum_b sqrt(w^2+eps))^2`.
@@ -624,7 +628,9 @@ without a `mask`.
 python scripts/dfthcsos_gpu_fit.py --init <run>/init.npz --shape 16,129,44 --method lm \
     --steps 350 --lm-cg 66 --cg-dtype fp32 --out <runs>/m16_gpu
 python scripts/dfthcsos_gpu_fit.py --init <runs>/m16_gpu/state.npz --resume --method lm \
-    --steps 100 --out <runs>/m16_gpu          # exact LM continuation (lm_* keys)
+    --steps 100 --lm-cg 66 --cg-dtype fp32 --out <runs>/m16_gpu   # exact LM continuation
+    # (lm_* keys; repeat --lm-cg and --cg-dtype: the CG budget is validated, the dtype changes
+    # the trajectory)
 python scripts/dfthcsos_gpu_bench.py --init <run>/init.npz --steps 20 --out bench.json
 ```
 
