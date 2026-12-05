@@ -190,6 +190,27 @@ class DfthcsosWordsTest(unittest.TestCase):
         self.assertTrue(np.isfinite(result.error_2))
         self.assertGreaterEqual(result.stages, 1)
 
+    def test_progressive_freeze_zero_keeps_sparse_star_words_zero(self) -> None:
+        from vqcc.dfthcsos_words import star_tree
+
+        rng = np.random.default_rng(20261204)
+        vectors = rng.normal(size=(2, 3, 5))
+        vectors[:, :, [2, 4]] = 0.0
+        vectors[..., 0] = np.abs(vectors[..., 0]) + 0.1
+        vectors /= np.linalg.norm(vectors, axis=2, keepdims=True)
+        weights = rng.normal(scale=0.15, size=(2, 3, 2))
+        factors = reconstruct_x(vectors, weights).reshape(-1, 5, 5)
+        tei = np.einsum("ipq,irs->pqrs", factors, factors, optimize=True)
+        tei += 1e-3 * rng.normal(size=tei.shape)  # not exactly representable: refits move angles
+        common = dict(stages=2, refit_iterations=3)
+        free = progressive_quantize_factorization(
+            vectors, weights, star_tree(5), 6, np.zeros((5, 5)), tei, **common)
+        frozen = progressive_quantize_factorization(
+            vectors, weights, star_tree(5), 6, np.zeros((5, 5)), tei, freeze_zero_tol=1e-12,
+            **common)
+        self.assertTrue(np.all(frozen.words[:, :, [1, 3]] == 0))
+        self.assertEqual(free.words.shape, frozen.words.shape)
+
     def test_column_gauge_preserves_reconstruction_and_lowers_lcu_norm(self) -> None:
         rng = np.random.default_rng(10101)
         vectors = rng.normal(size=(2, 4, 6))
