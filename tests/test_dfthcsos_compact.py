@@ -259,6 +259,37 @@ class GaussNewtonTests(unittest.TestCase):
         self.assertAlmostEqual(float(np.sum(dx * gx)), float(np.sum(gu * du) + np.sum(gw * dw)),
                                places=9)
 
+    def test_lm_lambda_penalty_lowers_weight_norm(self):
+        kw = dict(every=10, log=lambda *_: None)
+        _, w0, _, _ = cm.lm_fit(self.m, self.uh, self.w, 20, **kw)
+        _, w1, _, _ = cm.lm_fit(self.m, self.uh, self.w, 20, lambda_penalty=1e-1 * self.model.M2
+                                / max(float(np.sum(np.abs(self.w).sum(1) ** 2)), 1e-30), **kw)
+        lam = lambda w: float(np.sum(np.abs(w).sum(1) ** 2))
+        self.assertLess(lam(w1), lam(w0))
+
+    def test_lm_quantize_puts_rows_on_grid_and_refits(self):
+        tree = words_mod.star_tree(6)
+        gv, gw, words, e, rows = cm.lm_quantize(self.m, self.uh, self.w, tree, 6, stages=3,
+                                                steps=5, log=lambda *_: None, polish_rounds=2,
+                                                polish_frac=0.25)
+        np.testing.assert_allclose(
+            words_mod.words_to_vectors(words.reshape(-1, 5), tree, 6).reshape(gv.shape), gv,
+            atol=1e-12)
+        self.assertEqual(rows[2][1], 8)
+        self.assertLessEqual(rows[-1][3], rows[2][3] + 1e-9)
+        self.assertAlmostEqual(e, self.model.err_mha(gv, gw), places=9)
+        self.assertLess(rows[0][3], rows[0][2] - 1e-9)  # the refit must help
+
+    def test_aware_grid_not_worse_than_nearest(self):
+        tree = words_mod.star_tree(6)
+        v0, _ = cm.grid_vectors(self.uh, tree, 5)
+        v1, w1 = cm.grid_vectors(self.uh, tree, 5, aware=1)
+        uh = cm.sign_gauge_root(self.uh)
+        loss = lambda v: np.sum(1 - np.sum(v * uh, axis=2) ** 2)
+        self.assertLessEqual(loss(v1), loss(v0) + 1e-12)
+        np.testing.assert_allclose(words_mod.words_to_vectors(w1.reshape(-1, 5), tree, 5)
+                                   .reshape(v1.shape), v1, atol=1e-12)
+
     def test_lm_decreases_fast(self):
         e0 = self.model.err_mha(self.uh, self.w)
         u, w, e, hist = cm.lm_fit(self.m, self.uh, self.w, 30, every=10, log=lambda *_: None)
