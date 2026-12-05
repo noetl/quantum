@@ -37,7 +37,8 @@ lambda_eff is worse than at the baseline shape (59.55 vs 48.30), but T_total dro
 
 Every step is code in this repository. Outputs go to `WORK_DIR`, which must be outside the
 repository (they are derived from the licensed data). BLAS/OpenMP threads are pinned by
-`THREADS` (default 6), and finished steps are skipped on a restart. Expected values come from
+`THREADS` (default 6), and finished steps are skipped on a restart. Steps are recognised by
+file name only (no manifest), so use a fresh `WORK_DIR` for a clean reproduction. Expected values come from
 the verified run. Wall times are from MS-A2 at 6 threads, with the machine shared.
 
 | step | command (inside the script) | expected | wall |
@@ -65,7 +66,8 @@ branch's code.
 * **Steps 4 and 5 are bit-exact from the checkpoint.** Re-quantizing the verified run's
   step-350 checkpoint at this branch's head gives a byte-identical table (`words`, `tree_edges`,
   `W`, `H2_I`), and `generate.py` on it reproduces `submission_sha256` fa19ec77... (3 salts PASS,
-  MS-A2, 6 threads). `generate.py` pins BLAS threads for its table/gauge work.
+  MS-A2, 6 threads). The BLAS threads are pinned by the pipeline script (`THREADS`); `generate.py`
+  pins them itself only on the `--c-truncate` path.
 * **Steps 2 and 3 are bit-exact from the seed.** Starting from the verified run's own seed file,
   the merge init at this head is identical (`U`, `w`, `Woff` equal, w-only 758.4019 mHa), and LM
   step 10 gives 33.1818 mHa, as in the original log.
