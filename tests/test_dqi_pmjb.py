@@ -289,6 +289,14 @@ class PmjbParams(unittest.TestCase):
     """BM-only options select the BM decoder under decoder="auto" and are rejected with
     decoder="pmjb"; pmjb_m is validated and rejected where it would be ignored."""
 
+    def test_bennett_rejects_slotfree_options(self):
+        from vqcc.dqi_circuit import ROUND3B, SLOTFREE_ONLY, DqiParams
+
+        DqiParams(**ROUND3B)
+        for k in SLOTFREE_ONLY:
+            with self.assertRaises(ValueError):
+                DqiParams(bm="bennett", **{k: None})
+
     def test_auto(self):
         from vqcc.dqi_circuit import BM_ONLY, DqiParams
 

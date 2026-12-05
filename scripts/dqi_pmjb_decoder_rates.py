@@ -23,7 +23,7 @@ model shot by shot: tests/test_dqi_pmjb.py, scripts/dqi_pmjb_full_check.py):
 
 Reported per seed and pooled: decoder failures (dirty + wrong: a conservative, mask-free
 failure rate), value errors (dirty), classified phase errors (sampled) and the expected
-verifier errors per 102,400-shot run (value + phase/2), with exact (Clopper-Pearson) 95%
+verifier errors per 102,400-shot run (value + wrong/2), with exact (Clopper-Pearson) 95%
 intervals.  Causes: the cap-1 J reference itself fails (inherent), the J stage grew twice
 (cap 1 per shot), another J-stage mismatch, continuant failure.
 """

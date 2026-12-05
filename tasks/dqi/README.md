@@ -12,7 +12,7 @@ shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures 
 
 ## Result (official verifier, MS-A2, `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`)
 
-| | reference | round 2 | round 3a | round 3b (main) | round 4 | **round 5 (this branch)** |
+| | reference | round 2 | round 3a | round 3b (main 806d75f) | round 4 (main, PR #49) | **round 5 (this branch)** |
 | --- | --- | --- | --- | --- | --- | --- |
 | Q | 1,893 | 2,730 | 2,720 | 2,676 | 1,770 | **1,084** |
 | T (mean Toffoli per shot) | 5,725,109.13 | 916,412 | 728,147 | 637,226 | 676,398 | **1,631,621** (static: no data-dependent gate) |
@@ -51,8 +51,8 @@ in-place Chien inverse; T 916,412 -> 728,147, Q 2,730 -> 2,720 (see "Round 3" be
 Round 3b: BM update degree bound, 66-AND inverse, streamed inverse; T 728,147 -> 637,226,
 Q 2,720 -> 2,676 (see "Round 3b" below).  `DqiParams(**ROUND2)`, `DqiParams(**ROUND3A)` and
 `DqiParams(**ROUND3B_B2)` (`vqcc/dqi_circuit.py`) rebuild the earlier circuits exactly; round 4
-made the slot-free BM the default, and `DqiParams(**ROUND3B)` (= `bm="bennett"`) rebuilds main
-806d75f exactly (Q 2,676, T 637,226).
+made the slot-free BM the default, and `DqiParams(**ROUND3B)` (= `bm="bennett"`) rebuilds round 3b
+(main at commit 806d75f) exactly (Q 2,676, T 637,226).
 
 ## Originality
 

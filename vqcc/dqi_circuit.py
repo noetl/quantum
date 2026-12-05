@@ -83,8 +83,9 @@ class DqiParams:
 
     def __post_init__(self):
         """Reject option combinations that would be silently ignored: a BM-only option (see
-        ``BM_ONLY``) with ``decoder="pmjb"``, ``pmjb_m`` with a decoder that resolves to "bm", an
-        unsupported ``pmjb_m``.  With ``decoder="auto"`` a BM-only option selects the BM family."""
+        ``BM_ONLY``) with ``decoder="pmjb"``, a non-default ``pmjb_m`` with a decoder that resolves
+        to "bm" (the default 5 cannot be told apart from "not given"), slot-free-only options
+        (``SLOTFREE_ONLY``) with ``bm="bennett"``, an unsupported ``pmjb_m``.  With ``decoder="auto"`` a BM-only option selects the BM family."""
 
         if self.decoder not in ("auto", "bm", "pmjb"):
             raise ValueError(f"unknown decoder {self.decoder!r}")
@@ -102,6 +103,10 @@ class DqiParams:
         elif self.pmjb_m != BM_FREE_PMJB_M:
             raise ValueError(f"pmjb_m={self.pmjb_m!r} is a pmjb option, but the decoder resolves "
                              "to 'bm'")
+        if self.bm == "bennett":
+            sf = [k for k in SLOTFREE_ONLY if getattr(self, k) != BM_ONLY[k]]
+            if sf:
+                raise ValueError(f"bm='bennett' does not use the slot-free options {sf}")
 
     def bm_options_set(self) -> list[str]:
         """The BM-only options (``BM_ONLY``) given a non-default value."""
@@ -236,6 +241,8 @@ BM_ONLY = dict(bm="auto", bm_bound="auto", omega_inverse="auto", bm_depth=1, bm_
                bm_sslack=0, bm_dbits=7)
 """The options only the BM family reads, with their defaults.  Any other value selects the BM
 decoder under ``decoder="auto"`` and is rejected with ``decoder="pmjb"``."""
+SLOTFREE_ONLY = ("bm_depth", "bm_dslack", "bm_sslack", "bm_dbits")
+"""BM options only the slot-free BM reads; rejected with ``bm="bennett"``."""
 BM_FREE_PMJB_M = 5  # the pmjb_m default; any other value needs a decoder that resolves to pmjb
 
 
