@@ -87,5 +87,57 @@ class PolishTest(unittest.TestCase):
         self.assertTrue(all(e1 <= e0 + 1e-12 for e0, e1 in zip(errs, errs[1:])))
 
 
+    def test_sweep_resyncs_caches_and_reports_drift(self):
+        m, model, gn, tree, words, w, brot = _problem()
+        st = pol.GridState(gn, words, tree, brot, w)
+        info = pol.descent_sweep(st, radius=2)
+        fresh = pol.GridState(gn, st.words, tree, brot, w)
+        for key in ("uh", "k", "xp", "g", "y"):
+            np.testing.assert_array_equal(getattr(st, key), getattr(fresh, key), err_msg=key)
+            self.assertLess(info["cache_drift"][key], 1e-10)
+        self.assertEqual(st.f, fresh.f)
+        self.assertEqual(info["drift"], info["cache_drift"]["f"])
+
+    def test_multi_sweep_no_refit_matches_fresh_state(self):
+        m, model, gn, tree, words, w, brot = _problem(seed=11)
+        res = pol.hard_grid_descent(m, words, w, tree, brot, rounds=6, radius=2, refit_steps=0,
+                                    min_gain=0.0, log=lambda *_: None)
+        self.assertGreater(len(res["drift"]), 2)
+        fresh = pol.GridState(gn, res["words"], tree, brot, res["w"])
+        self.assertEqual(res["err2"], fresh.err2)
+        np.testing.assert_array_equal(res["U"], fresh.uh)
+        self.assertAlmostEqual(res["err2"], model.err_mha(fresh.uh, res["w"]), places=9)
+        for d in res["drift"]:
+            self.assertLess(abs(d["f"]), 1e-9 * max(1.0, fresh.f))
+            self.assertLess(max(d["xp"], d["g"], d["y"]), 1e-10)
+
+    def test_candidate_words_skip_fixed_positions(self):
+        cw, meta = pol.candidate_words([0, 5, 0, 7], 6, radius=2, fixed=[True, False, True, False])
+        self.assertEqual(len(cw), 8)
+        self.assertTrue(np.all(cw[:, [0, 2]] == 0))
+        self.assertEqual(sorted(set(meta[:, 0].tolist())), [1, 3])
+
+    def test_star_tree_intended_zero_words_never_move(self):
+        m, model, gn, _, words, w, brot = _problem(seed=5)
+        tree = wm.star_tree(5, [0, 3, 1, 4, 2])
+        words = words.copy()
+        zw = np.zeros(words.shape, bool)
+        zw[0, 0, [0, 2]] = zw[1, 2, 1] = zw[1, 1, 3] = True
+        words[zw] = 0
+        quiet = lambda *_: None  # noqa: E731
+        free = pol.hard_grid_descent(m, words, w, tree, brot, rounds=4, refit_steps=3, log=quiet)
+        self.assertTrue(np.any(free["words"][zw] != 0))  # unconstrained moves do touch them
+        res = pol.hard_grid_descent(m, words, w, tree, brot, rounds=4, refit_steps=3, log=quiet,
+                                    zero_words=zw)
+        self.assertTrue(np.all(res["words"][zw] == 0))
+        self.assertTrue(np.all(res["U"][0, 0, [3, 4]] == 0.0))  # star: zero word <=> component
+        self.assertLess(res["err2"], model.err_mha(pol.GridState(gn, words, tree, brot, w).uh, w))
+        bad = zw.copy()
+        bad[0, 1, 0] = True
+        words[0, 1, 0] = 3
+        with self.assertRaisesRegex(ValueError, "nonzero"):
+            pol.hard_grid_descent(m, words, w, tree, brot, rounds=1, log=quiet, zero_words=bad)
+
+
 if __name__ == "__main__":
     unittest.main()
