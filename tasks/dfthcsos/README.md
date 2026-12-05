@@ -291,7 +291,7 @@ for B >= 129), but it quantizes to error_2 of about 58 mHa.
 
 ## Baseline-word results (official verifier, MS-A2, `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`)
 
-Local runs; nothing was submitted to Kaggle. Words from the organisers' baseline factorization
+Local runs, not Kaggle scores. Words from the organisers' baseline factorization
 (`--words baseline12`, their 12-bit table) or its plain nearest rounding (`--words nearest`);
 only the circuits are ours.
 

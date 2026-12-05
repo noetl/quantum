@@ -1,6 +1,6 @@
 # VQCC state: the single source of truth
 
-**As of 2026-12-04 (UTC).** This file is the canonical snapshot. The wiki
+**As of 2026-12-05 (UTC).** This file is the canonical snapshot. The wiki
 [Status](https://github.com/noetl/quantum/wiki/Status) page, issues
 [#19](https://github.com/noetl/quantum/issues/19),
 [#9](https://github.com/noetl/quantum/issues/9) and
@@ -81,7 +81,7 @@ used, never `--seed`.
 `tasks/dqi/README.md`; classical model `vqcc/dqi_decoder_model.py`) and writes it only if the
 official verifier passes at every salt. PR #39 measured Q 3,150, T 873,098, score 1.0320e13, 2.368x (local). The in-place Omega
 improvement (PR #41, merged into main) measures, local official runs on the AMD box
-(not Kaggle; nothing submitted; `official_full: true`, 3 salts `""`, `noetl-s1`, `noetl-s2`,
+(not Kaggle scores; `official_full: true`, 3 salts `""`, `noetl-s1`, `noetl-s2`,
 102,400 shots each, 0 value / 0 phase errors): Q 2,730, T 916,412, eps+ 8.66e-4, R 1.19126,
 score 8,136,222,006,454.628, **3.0038x** the reference (24,439,466,758,900.453). Circuit sha256
 `c8d75a8da7e5e7d3f13ef44a3ae94c35dace4b3aeceda3a5fcc88d2eb5227ce0` (Omega in place in S, last swap flag f_69 dropped).
@@ -91,15 +91,15 @@ Round 3 ([PR #45](https://github.com/noetl/quantum/pull/45), merged): own 42-AND
 the zero flag.  Local official run on MS-A2 (`official_full: true`, 3 salts, 102,400 shots each,
 0 value / 0 phase errors): Q 2,720, T 728,147, eps+ 8.66e-4, R 1.19126, score
 6,417,466,368,792.71, **3.8083x** the reference. Circuit sha256
-`ab675bb715c0780312735c9e60fa008feff6180e36f6363fe4e23a5727fa5cc4`. Nothing submitted.
+`ab675bb715c0780312735c9e60fa008feff6180e36f6363fe4e23a5727fa5cc4`. Local run, not a Kaggle score.
 
 Round 3b (same PR #45, merged): BM update range `i <= ceil(r/2)` (promise-specific,
 asserted per step in the classical model), a 66-AND inverse (rank-15 GF(64) products) and a
 streamed inverse (30 semantic qubits + one rolling AND ancilla).  Local official run on MS-A2
 (`official_full: true`, 3 salts, 102,400 shots each, 0 value / 0 phase errors): Q 2,676,
 T 637,226, eps+ 8.66e-4, R 1.19126, score 5,435,912,212,891.75, **4.4959x** the reference.
-Circuit sha256 `7a359348a6963839fade2fe70ca380bab8b675b183205876a96970cda2fbca0a`. Nothing
-submitted.
+Circuit sha256 `7a359348a6963839fade2fe70ca380bab8b675b183205876a96970cda2fbca0a`. Submitted in
+Kaggle submission 2 (ref 59366385, main 806d75f, public score 4.12838).
 
 Round 4 (branch `feat/dqi-round4`, PR #49): slot-free Berlekamp-Massey (signed length
 counter `D = r - 2L`, tie -> replace, `Lam_0 * delta = 1` so no `b`, reverse-recoverable replace
@@ -114,16 +114,17 @@ The exact slot-free decoder needs stack depth t - 1 = 34 (proven and tight; dept
 Codex counterexample): `DqiParams(**SLOTFREE_EXACT)`, Q 2,167, T 790,214; one official run at
 the default salt: 0 / 0 errors, 5.53x (not a candidate; exact circuit sha256 `d2a92e3d...448a1`).
 Default (approximate) circuit sha256
-`21c6b04dc314e3bff960ea7966e8b1db1aa2e00fa4ef597fa6a957205c592db1`. Nothing submitted.
-`DqiParams(**ROUND3B)` rebuilds main.  Geometric mean with invsqrt 11.0899x (PR #48, merged) and dfthcsos
-1.4588x (PR #47, merged): **5.3578x** (local calculation; main before this PR: 4.1743x).
+`21c6b04dc314e3bff960ea7966e8b1db1aa2e00fa4ef597fa6a957205c592db1`. This `dqi.kmb` was submitted in Kaggle
+submission 3 (ref 59381997, public score 5.80839; see "Submission status" below).
+`DqiParams(**ROUND3B)` rebuilds the round 3b circuit (main `806d75f`; main now defaults to round 4).  Geometric mean with invsqrt 11.0899x (PR #48, merged) and dfthcsos
+1.4588x (PR #47, merged): **5.3578x** (local calculation; before PR #49: 4.1743x).
 
 ## Original dfthcsos generator (merged to main in PR #40)
 
 `tasks/dfthcsos/generate.py` builds our own `ANGLE_k` loaders (`vqcc/dfthcsos_qrom.py`: unary
 iteration with a tunable ancilla budget) on the organisers' baseline words and writes the family
 only if the official verifier passes at every salt (see `tasks/dfthcsos/README.md`). Official
-local runs on MS-A2 (not Kaggle; nothing submitted), `official_full: true`: J 8 reproduces the
+local runs on MS-A2 (not Kaggle scores), `official_full: true`: J 8 reproduces the
 reference (score 3,355,599,588.3); **J 9** (8 ancillas, 128 qubits, 9 circuits x 4,083.5
 Toffolis) T 87,260, Q 742, score 3,192,113,376.0, **1.051x** the reference
 (3,355,599,588.3155375); brot 13 `nearest` J 8 is 0.987x on the baseline words. With Codex's
@@ -178,7 +179,7 @@ fa19ec77a57b7899ec2425b76fac7a8b72d1330768b2835ea3b6d8c1c59d2d0f. lambda_eff is 
 baseline shape's (59.6 vs 48.3), but T drops from 64,276 to 37,942. Geometric mean with invsqrt
 11.075x and dqi 4.4959x: **4.5139x** (local calculation; was 4.1724x). With invsqrt
 11.0899x (PR #48, merged) and dqi 9.5070x (PR #49, merged): **5.7963x** (local calculation = cbrt(11.0899 x
-9.5070 x 1.8471); main before this PR: 5.3578x).
+9.5070 x 1.8471); before PR #50: 5.3578x).
 
 ## Original invsqrt generator (merged to main in PR #38)
 
@@ -194,7 +195,7 @@ numbers classical bits differently per platform (Mac `908a66d8...3f8980`, Linux
 artifact to use is the one `generate.py` writes on the AMD box (Linux `7711afb1`,
 `official_full: true`, PASS on `""`, `noetl-s1`, `noetl-s2`, 200,540,928 shots each).
 
-**Official local runs** (not Kaggle leaderboard scores; nothing was submitted): AMD box
+**Official local runs** (not Kaggle leaderboard scores): AMD box
 `kadyapam-MS-A2`, Python 3.13.18, the competition's `kickmix.so`, full default shots
 (200,540,928 per salt). Circuit `908a66d8` (Mac build): PASS on salts `""`, `noetl-s1`,
 `noetl-s2`, `alexey-check-a`, `alexey-check-b`. Linux build `7711afb1` via `generate.py`
@@ -216,18 +217,26 @@ tolerance 0.9027 (0.9026934), reaction depth 799, **11.0899x** better than the r
 `b5299c773ac65e02ff7dc65e0b2f0e7af3eab6071f684fa9376b86943218683c`. (History, PR #42 run: `rotation_eps`
 3.342660075237009e-13, `toffoli_equivalent` 1820.5737664548376, score 187519.09794484827, 11.075x.) The variants table is in
 `tasks/invsqrt/README.md`. The generators now publish atomically (`publish_pair`), and the
-canonical fingerprint parser handles conditional bit writers. Local only: nothing was
-submitted or pushed. It is original
-work (Track A).
+canonical fingerprint parser handles conditional bit writers. The ratios above are local
+official-verifier runs. The round 3 circuit (`096b9725...`) was submitted as `invsqrt.kmb` in
+Kaggle submission 3 (ref 59381997, see "Submission status" below). It is original-generator
+work, not the Track A package.
 
 ## Submission status
 
-- **Account `kadyapam` has 8 submissions (2026-10-23 to 2026-10-27), best
-  public leaderboard score 21.37712 (Kaggle).** They were made by Dimitri
-  with a separate approach, outside this repository. Their messages credit
-  other teams' public circuits (mrmeows, SomeJoint, heliosli and others).
-  Nothing in this repo produced them, and the repo cannot reproduce them.
-- **Nothing produced by this repository's pipelines has been submitted.**
+- **Account `kadyapam` (team kadyapam) has 11 submissions (2026-10-23 to
+  2026-12-05 UTC), best public leaderboard score 21.37712 (Kaggle, 2026-10-27,
+  fused public notebook).**
+  - 8 in October 2026, from public notebooks. They were made by Dimitri
+    with a separate approach, outside this repository. Their messages credit
+    other teams' public circuits (mrmeows, SomeJoint, heliosli and others).
+    Nothing in this repo produced them, and the repo cannot reproduce them.
+  - 3 in December 2026, the original-generator packages (`tasks/*/generate.py`)
+    from this repository: 59333805 (2026-12-04 05:28 UTC, main `9b4142f`,
+    public 2.92390), 59366385 (2026-12-04 23:59 UTC, main `806d75f`, public
+    4.12838), 59381997 (2026-12-05 08:13 UTC, main `6710670`, public 5.80839).
+    Detail: [Status, Kaggle submissions](docs/wiki/Status.md#kaggle-submissions).
+- **The Track A and Track B packages have not been submitted.**
   - The Track A invsqrt-only package (≈ 1.0013) was staged and held. It
     would not change the account's leaderboard position.
   - The Track B package is staged for the owner's decision. It ranks only
