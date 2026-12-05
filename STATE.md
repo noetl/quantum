@@ -206,7 +206,8 @@ pending).** Headline: GPU-fit table **Lm5**, **3.9490x** (local). Same (16,129,4
 loader; one GPU LM fit on the DGX Spark (PR #52 engine, GPU sweep driver
 `scripts/dfthcsos_gpu_sweep.py` merged in PR #55; fp32 CG, LCU-norm penalty phases
 `0:5000,1e-7:3000,5e-7:10000` run to the end + 100 fp64 polish steps: err2 5.933 mHa, lam_h2
-143.9; then one more phase `6e-6:1500`, stopped on plateau: err2 6.730), then LM row
+143.9; then one more phase `6e-6:1500`, stopped on plateau: err2 6.730, + 60 fp64 polish
+steps: 6.713), then LM row
 quantization at brot 8 on the GPU (40 x 20, aware 2, mu 6e-6, fp32 CG 44: err2 16.107 mHa),
 table + generate + official verifier on MS-A2, salts `""`, `noetl-s1`, `noetl-s2` all PASS:
 J 13 / 12 ancillas / K 6 (125 qubits), error_1 11.199, error_2 16.105 mHa (3.9 mHa margin),

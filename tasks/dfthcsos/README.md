@@ -50,7 +50,7 @@ Recipe (one GPU fit on the DGX Spark, then MS-A2 for the table, generate and ver
 | --- | --- | --- |
 | 1 init | merge init of shape (16,129,44) from the C30 65-group seed `comp_R65_C30.npz` (the CPU path's seed) | |
 | 2 fit (GPU) | run "16_L": LM, fp32 CG matvecs, LCU-norm penalty phases `0:5000,1e-7:3000,5e-7:10000` (mu:max_steps; plateau `400:0.002`, min 600 steps per phase), run to the end, then 100 fp64-CG polish steps | err2 5.933 mHa, lam_h2 143.9 (q2 was this run's phase-2 checkpoint at step 2550) |
-| 3 fit (GPU) | from that end state, one more phase `6e-6:1500` | stopped on plateau: err2 6.730 mHa, lam_h2 135.1 |
+| 3 fit (GPU) | from that end state, one more phase `6e-6:1500`, then 60 fp64-CG polish steps (the driver default) | stopped on plateau after 600 steps: err2 6.730 mHa, lam_h2 135.1; after the polish 6.713 mHa, lam_h2 134.9 |
 | 4 quantize (GPU) | LM quantization (`lmq` stage) at brot 8: 40 stages x 20 LM steps, error-aware snapping `aware 2`, mu 6e-6, fp32 CG 44 iterations | grid err2 16.107 mHa, lam_h2 134.6 (no polish) |
 | 5 table | compact table (`table` stage: `scripts/dfthcsos_compact_table.py`, official `evaluate`) | `table_b8.npz` (b6265cf2...) |
 | 6 generate | `python tasks/dfthcsos/generate.py --factorization table_b8.npz --brot 8 --batch-size auto --ancillas auto --gauge global --data-dir <data>` | J 13 / anc 12 / K 6, T 35,600, Q 495, score 849,737,398.19 (3 salts) |
@@ -67,7 +67,7 @@ python scripts/dfthcsos_gpu_sweep.py --shape 16,129,44 --src $SEED --out $RUNS/1
 # step 3: one more phase from that end state (the fit stage starts from <out>/init.npz)
 mkdir -p $RUNS/16_L_m6 && cp $RUNS/16_L/fit.npz $RUNS/16_L_m6/init.npz
 python scripts/dfthcsos_gpu_sweep.py --shape 16,129,44 --src $SEED --out $RUNS/16_L_m6 \
-    --stages fit --phases 6e-6:1500 --plateau 400:0.002 --polish-steps 0
+    --stages fit --phases 6e-6:1500 --plateau 400:0.002 --polish-steps 60
 # step 4: b8 LM quantization at mu 6e-6 (40 x 20, aware 2, fp32 CG 44)
 python scripts/dfthcsos_gpu_sweep.py --shape 16,129,44 --src $SEED --out $RUNS/Lm5 \
     --stages lmq --lmq-from $RUNS/16_L_m6/fit.npz --brot 8 --lmq-stages 40 --lmq-steps 20 \
@@ -93,7 +93,7 @@ Reproducibility, honestly:
   competition license). From that table, step 6 is deterministic: re-generating it at main
   fa23328 (this branch's code; the change is docs-only) on MS-A2 reproduces `submission_sha256`
   35dbea11... (official verifier PASS at the 3 salts, `official_full: true`, every hash
-  identical to the first run, made with dfth8 code at 502968b). <!-- REVERIFY-LM5 -->
+  identical to the first run, made with dfth8 code at 502968b).
 * Lineage: the LCU-norm penalty ladder on the same R=16 fit family, all official PASS at 3
   salts: q1 3.6843x (mu 1e-7), q2 3.8312x (mu 5e-7; in main, PR #56, `submission_sha256`
   f182514a..., table 42e932a7...), m2 3.9009x (mu 2e-6), m5 3.9424x (mu 6e-6 on the m2 fit),
