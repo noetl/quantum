@@ -179,6 +179,17 @@ def _cli():
     return cli
 
 
+def _gpu_cli_args(init, *extra):
+    """The parsed arguments ``scripts/dfthcsos_gpu_fit.py._prepare`` reads."""
+
+    ap = argparse.Namespace(init=str(init), shape=None, method="lm", resume=False,
+                            lm_restart=False, lambda_penalty=0.0, penalty_eps=1e-8,
+                            lm_cg=60, drop_mask=False)
+    for k, v in extra:
+        setattr(ap, k, v)
+    return ap
+
+
 class SelectionTests(unittest.TestCase):
     def test_select_lm_state(self):
         cfg = lms.lm_config(R, B, N, 0.0, 1e-8, 40, None, None)
@@ -197,12 +208,7 @@ class SelectionTests(unittest.TestCase):
             lms.select_lm_state(st, resume=True, restart=False, cfg=other)
 
     def _args(self, init, *extra):
-        ap = argparse.Namespace(init=str(init), shape=None, method="lm", resume=False,
-                                lm_restart=False, lambda_penalty=0.0, penalty_eps=1e-8,
-                                lm_cg=60, drop_mask=False)
-        for k, v in extra:
-            setattr(ap, k, v)
-        return ap
+        return _gpu_cli_args(init, *extra)
 
     def test_cli_prepare_selects_and_validates_without_torch(self):
         cli = _cli()
@@ -250,6 +256,166 @@ class SelectionTests(unittest.TestCase):
                     cli.main(["--init", str(Path(d) / "g.npz"), "--resume", "--method", "lm",
                               "--steps", "1", "--out", str(Path(d) / "out")])
             self.assertFalse((Path(d) / "out").exists())
+
+
+class StateMaskTests(unittest.TestCase):
+    def test_recovers_from_either_key(self):
+        mk = _mask()
+        cfg = lms.lm_config(R, B, N, 0.0, 1e-8, 40, None, mk)
+        self.assertIsNone(lms.state_mask({"U": 1}))
+        np.testing.assert_array_equal(lms.state_mask({"mask": mk}), mk)
+        np.testing.assert_array_equal(lms.state_mask(cfg, (R, B, N)), mk)  # lm_mask only
+        np.testing.assert_array_equal(lms.state_mask({**cfg, "mask": mk.astype(np.uint8)}), mk)
+        # an all-free lm_mask is "no mask"; a top-level all-free mask stays as given
+        self.assertIsNone(lms.state_mask(lms.lm_config(R, B, N, 0.0, 1e-8, 40, None, None)))
+        self.assertTrue(lms.state_mask({"mask": np.ones((R, B, N), bool)}).all())
+
+    def test_disagreement_and_shape_refused(self):
+        mk = _mask()
+        nomask = lms.lm_config(R, B, N, 0.0, 1e-8, 40, None, None)
+        with self.assertRaisesRegex(ValueError, "disagree"):
+            lms.state_mask({**nomask, "mask": mk})
+        other = mk.copy()
+        other[0, 0, 1] = False
+        with self.assertRaisesRegex(ValueError, "disagree"):
+            lms.state_mask({**lms.lm_config(R, B, N, 0.0, 1e-8, 40, None, other), "mask": mk})
+        with self.assertRaisesRegex(ValueError, "does not match U"):
+            lms.state_mask({"mask": mk}, (R, B, N + 1))
+
+
+def _cpu_masked_ckpt(path, m, u, w, mk, *, mu=1e-3, cg=60, steps=3, top=True):
+    """A masked checkpoint written by the CPU ``lm_fit`` itself; ``top=False`` strips the
+    top-level ``mask`` (CPU files from before it was written: ``lm_mask`` only)."""
+
+    cm.lm_fit(m, u, w, steps, cg_iters=cg, ckpt=path, every=1, lambda_penalty=mu, mask=mk,
+              **QUIET)
+    st = _load(path)
+    if not top:
+        st.pop("mask")
+        np.savez(path, **st)
+    return st
+
+
+def _cpu_args(out, *extra):
+    return cm._parser().parse_args(["--shape", f"{R},{B},{C}", "--init", "resume", "--out",
+                                    str(out), "--lbfgs-iters", "0", *extra])
+
+
+class MaskedCliRoundTripTests(unittest.TestCase):
+    """Masked checkpoints through the CLI command paths: a CPU ``lm_fit`` checkpoint into the
+    GPU CLI's ``_prepare`` and a GPU-style checkpoint into ``python -m vqcc.dfthcsos_compact
+    --init resume`` (its data-free ``_prepare_resume`` and ``main`` on a mocked target)."""
+
+    def setUp(self):
+        self.m, self.u, self.w = _problem()
+        self.mk = _mask()
+
+    def _gpu_args(self, *extra):
+        return _gpu_cli_args("cpu", ("resume", True), ("lambda_penalty", 1e-3), *extra)
+
+    def test_cpu_lm_fit_checkpoint_carries_both_mask_keys(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = _cpu_masked_ckpt(Path(d) / "c.npz", self.m, self.u, self.w, self.mk)
+        np.testing.assert_array_equal(st["mask"], self.mk)
+        np.testing.assert_array_equal(st["lm_mask"], self.mk)
+        self.assertEqual(st["mask"].dtype, np.bool_)
+        self.assertTrue(np.all(st["U"][~self.mk] == 0))
+
+    def test_masked_cpu_checkpoint_into_gpu_cli(self):
+        cli = _cli()
+        for top in (True, False):
+            with self.subTest(top_level_mask=top), tempfile.TemporaryDirectory() as d:
+                st = _cpu_masked_ckpt(Path(d) / "c.npz", self.m, self.u, self.w, self.mk,
+                                      top=top)
+                self.assertEqual("mask" in st, top)
+                *_, mask, lm = cli._prepare(st, self._gpu_args())
+                self.assertIs(lm, st)  # continues: lm_mask validated against the mask
+                np.testing.assert_array_equal(mask, self.mk)
+                *_, mask, lm = cli._prepare(st, self._gpu_args(("lm_restart", True)))
+                self.assertIsNone(lm)
+                np.testing.assert_array_equal(mask, self.mk)  # restart keeps it pinned
+                for meth in ("adam", "lbfgs"):
+                    *_, mask, _ = cli._prepare(st, self._gpu_args(("method", meth)))
+                    np.testing.assert_array_equal(mask, self.mk)
+                with self.assertRaisesRegex(SystemExit, "mask"):
+                    cli._prepare(st, self._gpu_args(("drop_mask", True)))
+                *_, mask, lm = cli._prepare(st, self._gpu_args(("drop_mask", True),
+                                                               ("lm_restart", True)))
+                self.assertIsNone(mask)
+                bad = {**st, "mask": np.ones_like(self.mk)}
+                with self.assertRaisesRegex(SystemExit, "disagree"):
+                    cli._prepare(bad, self._gpu_args())
+
+    def test_masked_gpu_checkpoint_into_cpu_cli_prepare(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = _gpu_style_ckpt(Path(d) / "state.npz", self.u * self.mk, self.w, mu=1e-3,
+                                 cg=60, mask=self.mk)
+            lm_args = ("--lm-steps", "2", "--lm-cg", "60", "--lambda-penalty", "1e-3")
+            got, mask, lm = cm._prepare_resume(_cpu_args(d, *lm_args), Path(d) / "state.npz")
+            np.testing.assert_array_equal(mask, self.mk)
+            self.assertEqual(set(lm), set(st))  # the file's LM state continues
+            _, mask, lm = cm._prepare_resume(_cpu_args(d, *lm_args, "--lm-restart"),
+                                             Path(d) / "state.npz")
+            self.assertIsNone(lm)
+            np.testing.assert_array_equal(mask, self.mk)
+            _, mask, lm = cm._prepare_resume(_cpu_args(d, *lm_args, "--adam-steps", "5"),
+                                             Path(d) / "state.npz")
+            self.assertIsNone(lm)  # an Adam phase runs first: new LM run, mask kept
+            np.testing.assert_array_equal(mask, self.mk)
+            for extra, word in ((("--lambda-penalty", "0"), "lambda_penalty"),
+                                (("--lm-cg", "40"), "cg_iters"),
+                                (("--drop-mask",), "mask")):
+                with self.assertRaisesRegex(SystemExit, word):
+                    cm._prepare_resume(_cpu_args(d, *lm_args, *extra), Path(d) / "state.npz")
+            _, mask, lm = cm._prepare_resume(_cpu_args(d, *lm_args, "--drop-mask",
+                                                       "--lm-restart"), Path(d) / "state.npz")
+            self.assertIsNone(mask)
+            # no LM phase: the mask is still loaded (prune rounds / L-BFGS start from it)
+            _, mask, lm = cm._prepare_resume(_cpu_args(d), Path(d) / "state.npz")
+            self.assertIsNone(lm)
+            np.testing.assert_array_equal(mask, self.mk)
+        _, mask, lm = cm._prepare_resume(cm._parser().parse_args(
+            ["--shape", "1,1,1", "--init", "df", "--out", "x"]), Path("/nonexistent"))
+        self.assertIsNone(mask)
+
+    def _main(self, d, *extra):
+        target = (None, None, self.m)
+        with mock.patch("vqcc.dfthcsos_fit.load_target", return_value=target) as lt:
+            with mock.patch("builtins.print"):
+                rc = cm.main(["--shape", f"{R},{B},{C}", "--init", "resume", "--out", str(d),
+                              "--lbfgs-iters", "0", *extra])
+        return rc, lt
+
+    def test_masked_gpu_checkpoint_through_cpu_cli_main(self):
+        lm_args = ("--lm-steps", "2", "--lm-cg", "60", "--lambda-penalty", "1e-3")
+        with tempfile.TemporaryDirectory() as d:
+            ck = Path(d) / "state.npz"
+            _gpu_style_ckpt(ck, self.u * self.mk, self.w, mu=1e-3, cg=60, mask=self.mk)
+            rc, _ = self._main(d, *lm_args)
+            self.assertEqual(rc, 0)
+            out = _load(ck)
+            self.assertEqual(int(out["lm_step"]), 7 + 2)  # continued, not refused
+            np.testing.assert_array_equal(out["mask"], self.mk)
+            np.testing.assert_array_equal(out["lm_mask"], self.mk)
+            self.assertTrue(np.all(out["U"][~self.mk] == 0))
+            # --lm-restart keeps the components pinned (new LM run, mask in its objective)
+            rc, _ = self._main(d, *lm_args, "--lm-restart")
+            out = _load(ck)
+            self.assertEqual(int(out["lm_step"]), 2)
+            np.testing.assert_array_equal(out["lm_mask"], self.mk)
+            np.testing.assert_array_equal(out["mask"], self.mk)
+            self.assertTrue(np.all(out["U"][~self.mk] == 0))
+            # and the CPU result goes back into the GPU CLI
+            *_, mask, lm = _cli()._prepare(out, self._gpu_args())
+            self.assertIs(lm, out)
+            np.testing.assert_array_equal(mask, self.mk)
+            # a mismatch fails before the target is loaded
+            lt_calls = mock.Mock()
+            with mock.patch("vqcc.dfthcsos_fit.load_target", lt_calls), \
+                    self.assertRaisesRegex(SystemExit, "lambda_penalty"):
+                cm.main(["--shape", f"{R},{B},{C}", "--init", "resume", "--out", d,
+                         "--lm-steps", "1", "--lm-cg", "60"])
+            lt_calls.assert_not_called()
 
 
 if __name__ == "__main__":
