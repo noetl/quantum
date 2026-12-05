@@ -28,10 +28,10 @@ submitted. Detail: [`STATE.md`](https://github.com/noetl/quantum/blob/main/STATE
 
 | Task | Local ratio vs reference | Where |
 | :-- | :-- | :-- |
-| invsqrt | **11.0899x** (score 187,267.06; 11.075x / 187,519.10 before this pass; 6.9384x after [PR #38](https://github.com/noetl/quantum/pull/38)) | branch `feat/invsqrt-round3-intervals` (this PR); 11.075x after [PR #42](https://github.com/noetl/quantum/pull/42) |
-| dfthcsos | **1.4131x** (score 2,374,605,821.22, `--c-truncate 30`, J 11 / 6 ancillas / K 7; 1.2932x after [PR #43](https://github.com/noetl/quantum/pull/43), 1.1994x after [PR #40](https://github.com/noetl/quantum/pull/40)) | [PR #46](https://github.com/noetl/quantum/pull/46), merged |
+| invsqrt | **11.0899x** (score 187,267.06; 11.075x / 187,519.10 after [PR #42](https://github.com/noetl/quantum/pull/42); 6.9384x after [PR #38](https://github.com/noetl/quantum/pull/38)) | [PR #48](https://github.com/noetl/quantum/pull/48) (this PR) |
+| dfthcsos | **1.4588x** (score 2,300,290,111.36, `--c-truncate 30`, `--gauge global`, J 11 / 6 ancillas / K 7, 3,963 Toffolis per file; 1.4131x after [PR #46](https://github.com/noetl/quantum/pull/46), 1.2932x after [PR #43](https://github.com/noetl/quantum/pull/43), 1.1994x after [PR #40](https://github.com/noetl/quantum/pull/40)) | [PR #47](https://github.com/noetl/quantum/pull/47), merged |
 | dqi | **4.4959x** (Q 2,676, T 637,226, score 5,435,912,212,891.75; 3.0038x after [PR #41](https://github.com/noetl/quantum/pull/41)) | [PR #45](https://github.com/noetl/quantum/pull/45), merged |
-| **Geometric mean** | **4.1302x** (local calculation = cbrt(11.0899 x 4.4959 x 1.4131)) | |
+| **Geometric mean** | **4.1743x** (local calculation = cbrt(11.0899 x 4.4959 x 1.4588)) | |
 
 The leaderboard score is the geometric mean of the three per-task ratios (per this page), so this
 is the number comparable to the Track A and B rows above, not a Kaggle measurement.

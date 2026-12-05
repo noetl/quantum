@@ -13,7 +13,7 @@ from vqcc import dfthcsos_plan as plan
 
 class AutoSelectionTests(unittest.TestCase):
     def test_expected_choices_per_brot(self):
-        expected = {12: (9, 8), 11: (10, 6), 10: (11, 6), 9: (11, 10)}
+        expected = {12: (9, 6), 11: (10, 6), 10: (11, 6), 9: (11, 6)}
         for brot, (j, anc) in expected.items():
             got_j, got_anc, rows = plan.choose(brot)
             self.assertEqual((got_j, got_anc), (j, anc), f"brot {brot}")
@@ -29,14 +29,15 @@ class AutoSelectionTests(unittest.TestCase):
 
     def test_cap_and_floor(self):
         self.assertIsNone(plan.predict(10, 8, 12))  # 12 + 120 > 128
-        self.assertIsNone(plan.predict(9, 4, 12))  # fewer than 5 ancillas
+        self.assertIsNone(plan.predict(9, 3, 12))  # fewer than 4 ancillas
+        self.assertIsNotNone(plan.predict(9, 4, 12))
         for rows in (plan.table(b) for b in (9, 10, 11, 12)):
             for r in rows:
                 self.assertLessEqual(r["qubits"], plan.QUBIT_CAP)
 
     def test_fixed_j_picks_best_ancilla_and_fixed_anc_picks_best_j(self):
-        self.assertEqual(plan.choose(12, j=8)[:2], (8, 10))  # 10 and 11 cost the same
-        self.assertEqual(plan.choose(12, j=9)[:2], (9, 8))
+        self.assertEqual(plan.choose(12, j=8)[:2], (8, 6))  # 6 .. 11 cost the same
+        self.assertEqual(plan.choose(12, j=9)[:2], (9, 6))
         j, anc, _ = plan.choose(12, anc=11)
         self.assertEqual((j, anc), (8, 11))
 

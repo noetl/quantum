@@ -46,9 +46,9 @@ the packaging gate. It is not an optimizer.
    [Circuit structure](Circuit-Structure).
 6. [Issue 3](https://github.com/noetl/quantum/issues/3). Original
    generators now exist for all three tasks (local ratios, nothing submitted):
-   invsqrt 11.0899x (round 3, local official run; 11.075x in PR #42, merged; 6.9384x in PR #38), dfthcsos 1.4131x (PR #46, merged; 1.2932x in PR #43, 1.1994x in PR #40), dqi 4.4959x (PR #45,
+   invsqrt 11.0899x (round 3, PR #48; 11.075x in PR #42, merged; 6.9384x in PR #38), dfthcsos 1.4588x (round 4, PR #47, merged; 1.4131x in PR #46, 1.2932x in PR #43, 1.1994x in PR #40), dqi 4.4959x (PR #45,
    merged; 3.0038x in PR #41), geometric mean
-   4.1302x. See `STATE.md` and `tasks/*/README.md`.
+   4.1743x. See `STATE.md` and `tasks/*/README.md`.
 
 ## Explicitly out of scope until someone asks
 
