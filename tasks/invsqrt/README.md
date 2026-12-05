@@ -167,7 +167,7 @@ Breakdown of the 1578 Toffolis (static; the verifier counts the mean executed pe
 
 `make_design()` evaluates the bit-exact fixed-point model over **all** 3,133,452 inputs
 (about a second). Worst `|error| / tol = 0.9027` (at x = 1,055,806); the minimum
-`tol - |error|` is `3.62e-12` turns, which fixes the rotation precision above. The
+`tol - |error|` is `5.1662e-12` turns (round 3: exact phase objective + joint rounding; `3.62e-12` before), which fixes the rotation precision above. The
 tests check that the circuit reproduces the model's phase exactly (as a rational) in the
 kickmix `Simulator` on edge cases, inputs that make each level's window borrow or carry,
 the extreme row sums, and random inputs, that scratch is clean and `x` restored.
@@ -184,6 +184,12 @@ and the `b_0` trim only run when refitting: `make_design(params, refit=True)`,
 `build_invsqrt_circuit(params, refit=True)`, the tuner (any parameters that do not match the
 file), or `python scripts/freeze_invsqrt_coeffs.py`, which rewrites the file and therefore
 changes the circuit hash.
+
+The float64 fit is bit-reproducible only in the environment recorded in the file's `frozen_env`
+(python, numpy, host/libc; `freeze_env()`). The tests therefore compare a refit with the frozen
+table exactly only when `VQCC_FREEZE_CHECK=1` is set (done on the MS-A2 box, whose environment
+is the recorded one; a different environment fails loudly); ordinary CI skips that test and the
+slow exhaustive refit check.
 
 ### Tuning
 
@@ -279,7 +285,7 @@ failures at every step (`PublishPairTests`).
 
 ### Next ideas (not done; gains are rough guesses, not measurements)
 
-Current: Q 103, C 1820.6 (Toffoli 1578 + T/4 242.5), Q x C = 187.5k. A 1% cut of Q or of C
+Current: Q 103, C 1818.127 (Toffoli 1578 + T/4 240.127), Q x C = 187,267.06. A 1% cut of Q or of C
 is worth about 1.9k of score.
 
 - **QROM restricted to reachable addresses: checked, no gain.** With the exhaustive model,
@@ -287,7 +293,7 @@ is worth about 1.9k of score.
   (`np.unique(X >> 13)` has 384 entries, min 128, max 511; the large `A` come from `x` in
   `[2**18, 2**20)` shifted by one bit-pair), so there is nothing to drop and the circuit is
   unchanged.
-- **Rotation cost**: the 34 rotations are 970 T = 242.5 Toffoli-eq. (13% of C). Each 2x of
+- **Rotation cost**: the 34 rotations are 959.5 T + 1 base T = 240.13 Toffoli-eq. (13% of C). Each 2x of
   margin is only 0.56 T x 34; a lower-rotation-count phase (fewer than F = 37 bits) needs a
   different accuracy budget: unexplored.
 - **Two-group table with unequal intervals** (about -44 Toffoli net by a rough estimate, but
