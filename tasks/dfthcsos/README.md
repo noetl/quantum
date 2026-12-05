@@ -16,7 +16,54 @@ heuristic(R, B, C, brot)` and `Q_total = 90 + J * brot + max(544, angles_temp)` 
 shape (`R, B, C = 65, 60, 60`). Constraints: every ANGLE_k has at most 128 qubits, `error_1,
 error_2 <= 20 mHa`, `Lambda > 49.0`, `E_gap > 3.914898`.
 
-## Headline result: 1.8471x the reference (compact factorization)
+## Headline result: 3.4215x the reference (compact factorization at brot 8)
+
+```
+DATA=/path/to/competition-data scripts/dfthcsos_compact_pipeline.sh WORK_DIR   # steps 1-3
+DATA=/path/to/competition-data scripts/dfthcsos_b8_pipeline.sh WORK_DIR
+```
+
+The same compact (16, 129, 44) shape with 8-bit angle words. Official verifier on MS-A2
+(`official_full: true`, salts `""`, `noetl-s1`, `noetl-s2` all PASS): brot 8, J 13, 12
+ancillas, K 6, 125 angle qubits; error_1 11.464 mHa, error_2 19.310 mHa, E_gap 4.08654, gauge
+Lambda_h2 385.28 -> 368.05 (accepted), Lambda 381.0095, lambda_eff 55.6536; T_total 35,600
+(angles 25,524 + heuristic 10,076), Q_total 495 (persistent 191, temporary 304); **score
+980,727,467.53 = 3.4215x** the reference (was 1,816,668,149.27 = 1.8471x at brot 10).
+`submission_sha256` cf686021a932a032a7eef1fe017ad898c4581dc35b0c2210c9defb26f8b16612,
+`submitted_weights_sha256` 37a3c989aae6a547d215a1e714fe5bef30c696008db16474f078e70866e0c654.
+
+What changed against brot 10: (1) the LM fit continues with an LCU-norm penalty (lower Lambda
+and lower quantization sensitivity); (2) the rows are snapped to the 8-bit grid progressively
+with LM refits of the rest (`vqcc.dfthcsos_compact.lm_quantize`, error-aware snapping) instead
+of `build_table`'s quantizer (brot 8: 58.2 -> 20.96 mHa); (3) a final **exact hard-grid
+polish** (`vqcc/dfthcsos_polish.py`): every +-1 LSB move of every angle word is priced exactly
+on the packed loss (= error_2^2; a word move changes the C rows of its group by a rank-one term,
+so the change needs only cached `Xp Xp^T` and `Xp Mp`), rows are visited in Gauss-Newton
+sensitivity order, the best improving move per row is kept, and the weights are refitted
+(weight-only LM) after each sweep. 8 rounds took error_2 from 20.96 to 19.31 mHa (12,140 word
+changes); `build_table` then refits W, the identity offsets and the one-body words, and
+`generate.py --gauge global` applies the column gauge. The planner, loader and gauge needed no
+change at brot 8.
+
+| step (`scripts/dfthcsos_b8_pipeline.sh`) | expected | wall |
+| --- | --- | --- |
+| A-C LM from the step-350 state: to step 450 (no penalty), 1020 (mu 1e-7), 1090 (mu 5e-7) | continuous err2 10.166 mHa, lam_h2 322 | ~3.5 h |
+| D `dfthcsos_compact_table.py --brot 8 --lm-quantize 20 --lm-steps 20 --aware 2 --lambda-penalty 5e-7 --one-body 4,6` | error_1 11.53, error_2 20.96 mHa (infeasible), Lambda 405.3 | ~50 min |
+| E `dfthcsos_grid_polish.py --rounds 8 --radius 1 --refit-steps 20` | error_1 11.46, error_2 **19.31** mHa, Lambda 398.25, E_gap 4.0865 | ~40 min |
+| F `generate.py --factorization T --brot 8 --batch-size auto --ancillas auto --gauge global` | J 13 / anc 12 / K 6, T 35,600, Q 495, score 980,727,467.53 | ~5 min |
+
+Provenance, honestly: steps A-C were research runs (dfth5 job) that were stopped and restarted
+by hand from copied checkpoints, with code before the coherent LM checkpoints, so the LM
+damping restarted at 1e-2 at steps 450 and 1020; the script resumes with the carried damping
+instead. A-C are therefore the recipe, not a bit-exact replay (the seed is not bit-exact
+either, see below). The verified step-C state (`m16p5_s1090.npz`, sha256 2dad9c58...),
+table D (f65b7537...) and table E (836cda94...) are kept on MS-A2 under `~/scratch/dfth8/`.
+**Steps D-F are bit-exact from the step-C state** (MS-A2, 6 threads, this branch): re-running
+D on `m16p5_s1090.npz` gives a byte-identical table (f65b7537..., grid file 1663442d...), E on
+it gives a byte-identical polished table (836cda94...), and `generate.py` on that reproduces
+`submission_sha256` cf686021... (3 salts PASS).
+
+## Previous headline: 1.8471x the reference (compact factorization, brot 10)
 
 ```
 DATA=/path/to/competition-data scripts/dfthcsos_compact_pipeline.sh ~/scratch/dfthcsos-compact
