@@ -1723,12 +1723,14 @@ def _build_factorization_table(
     brot: int,
     profile: str,
     factorization: str | Path | Mapping[str, npt.ArrayLike],
+    tree_edges: npt.ArrayLike | None = None,
 ) -> dict[str, Any]:
     """Compressed-factorization implementation behind :func:`build_table`."""
     started = time.perf_counter()
     brot = int(brot)
     settings = _compressed_profile_settings(profile, brot)
     baseline, _, _, _, tree = _build_inputs(data_dir)
+    explicit_tree = tree_edges is not None
     verifier_root = Path(data_dir).expanduser().resolve() / "verifiers"
     loaded_params = load_factorization_arrays(factorization)
     params = _complete_submission_arrays(loaded_params)
@@ -1739,6 +1741,11 @@ def _build_factorization_table(
     inputs = verifier.load_inputs(params)
     ideal = np.asarray(params["U"], dtype=np.float64)
     ideal /= np.linalg.norm(ideal, axis=2, keepdims=True)
+    if explicit_tree:
+        tree = validate_tree(tree_edges, ideal.shape[-1])
+        # Sign gauge (u and -u give the same projector): a non-negative root component makes
+        # an exactly zero component decode to a zero word on a star tree rooted at 0.
+        ideal = np.where(ideal[..., :1] < 0, -ideal, ideal)
     if ideal.shape[-1] != len(tree) + 1:
         raise ValueError(
             f"factorization has N={ideal.shape[-1]}, but the official tree has N={len(tree) + 1}"
@@ -2231,6 +2238,7 @@ def build_table(
     brot: int,
     profile: str = "balanced",
     factorization: str | Path | Mapping[str, npt.ArrayLike] | None = None,
+    tree_edges: npt.ArrayLike | None = None,
 ) -> dict[str, Any]:
     """Build a deterministic angle-word table for any ``(R, B, C)`` shape.
 
@@ -2239,10 +2247,17 @@ def build_table(
     ``U, w, Woff`` or submission coordinates ``U, W, H2_I``. The generic
     compressed-factorization optimizer is implemented separately so changes
     to it cannot perturb the published baseline table fingerprints.
+
+    ``tree_edges`` (factorization path only) replaces the official baseline
+    Givens tree, e.g. ``star_tree(N, order)``; the vectors are then sign
+    gauged to a non-negative root component.  ``None`` keeps the previous
+    behaviour (baseline tree, no gauge) byte for byte.
     """
     if factorization is None:
+        if tree_edges is not None:
+            raise ValueError("tree_edges requires a factorization")
         return _build_baseline_table(data_dir, brot, profile)
-    return _build_factorization_table(data_dir, brot, profile, factorization)
+    return _build_factorization_table(data_dir, brot, profile, factorization, tree_edges)
 
 
 __all__ = [
