@@ -57,6 +57,31 @@ class DqiParams:
     # one rolling AND ancilla; Omega: 1/Lam_0 copied out and recomputed once to erase the copy) |
     # "off": every AND target retained until deletion (round 3b B2)
     inverse_streamed: str = "auto"
+    # BM family: "auto" (= "bennett" for now) | "bennett": round-3 BM keeping every discrepancy
+    # slot and swap flag as garbage | "slotfree": round-4 slot-free BM (signed counter D,
+    # tie -> replace, a ``bm_depth``-entry push stack; vqcc/dqi_slotfree_model.py)
+    bm: str = "auto"
+    # slot-free options (approximations measured in scripts/dqi_slotfree_rates.py; None = exact
+    # window): stack depth, d-sum window slack, swap window slack
+    bm_depth: int = 1
+    bm_dslack: int | None = 1
+    bm_sslack: int | None = 0
+
+    @property
+    def bm_impl(self) -> str:
+        if self.bm == "auto":
+            return "bennett"
+        if self.bm not in ("bennett", "slotfree"):
+            raise ValueError(f"unknown bm {self.bm!r}")
+        return self.bm
+
+    @property
+    def slotfree_options(self):
+        from vqcc.dqi_slotfree_model import SlotFreeOptions
+
+        if self.bm_depth < 1:
+            raise ValueError("bm_depth must be >= 1")
+        return SlotFreeOptions(depth=self.bm_depth, dslack=self.bm_dslack, sslack=self.bm_sslack)
 
     @property
     def t(self) -> int:
@@ -131,7 +156,9 @@ class DqiParams:
                 "multiplier": self.mul_impl, "chien": self.chien_impl,
                 "omega_inverse": ("copy_recompute" if codex and self.inverse_streamed_impl
                                   else self.omega_inverse_impl),
-                "bm_bound": self.bm_bound_impl}
+                "bm_bound": self.bm_bound_impl, "bm": self.bm_impl,
+                **({"bm_depth": self.bm_depth, "bm_dslack": self.bm_dslack,
+                    "bm_sslack": self.bm_sslack} if self.bm_impl == "slotfree" else {})}
 
     @property
     def omega_inverse_impl(self) -> str:
@@ -179,16 +206,29 @@ class _Inverse:
             h = self._init(self.b, x, self.field, in_place=in_place, readable=readable, mask=mask,
                            gf64=self.gf64, streamed=self.streamed)
             return h.y, h
-        if readable or mask is not None:
-            raise ValueError("readable / mask need the codex inverse")
+        # kickmix inverse (small-field tests): always out of place, so ``readable`` holds; a mask
+        # is emulated with a Toffoli copy (y = mask AND 1/x), test-only.
         y, scaffold = self.b.init_gf2_inverse_with_scaffold(x, field=self.field)
-        return y, (y, scaffold)
+        if mask is None:
+            return y, (y, scaffold, None, None)
+        g = self.b.alloc_qubits(len(y))
+        self.b.reset(g)
+        for k in range(len(y)):
+            self.b.ccx(mask, y[k], g[k])
+        return g, (y, scaffold, g, mask)
 
     def delete(self, x, token):
         if self.impl == "codex":
             self._del(self.b, x, token, self.field)
         else:
-            y, scaffold = token
+            y, scaffold, g, mask = token
+            if g is not None:
+                for k in range(len(y)):
+                    self.b.ccx(mask, y[k], g[k])
+                bits = self.b.alloc_bits(len(g))
+                self.b.hmr(g, bits)  # g is exactly |0>: outcome-independent, no fix-up
+                self.b.free(bits)
+                self.b.free(g)
             self.b.del_gf2_inverse_with_scaffold(x, target=y, scaffold=scaffold, field=self.field)
             self.b.free(y)
             self.b.free(scaffold)
@@ -339,6 +379,8 @@ class _Builder:
             fn()
 
     def build(self) -> km.Circuit:
+        if self.p.bm_impl == "slotfree":
+            return self.build_slotfree()
         p, b = self.p, self.b
         t, n, d = p.t, p.n, p.degree
         W = t + 1
@@ -405,6 +447,250 @@ class _Builder:
         if self.stage("final"):
             return b.finish_circuit()
         return b.finish_circuit()
+
+    # -- slot-free BM (round 4) -------------------------------------------------------------
+    def build_slotfree(self) -> km.Circuit:
+        """Round 4: slot-free BM (A/E), then the unchanged B/C/D stages.  Live registers: S,
+        Lam (t+1 words), Bt (t+1 words, cyclic), Dreg (8 bits, D + 128), the push stack."""
+
+        from vqcc.dqi_slotfree_model import DBITS, DOFF
+
+        p, b = self.p, self.b
+        t, n, d = p.t, p.n, p.degree
+        W = t + 1
+        with b.mark("alloc"):
+            lam = [self.alloc(d) for _ in range(W)]
+            bt = [self.alloc(d) for _ in range(W)]
+            dreg = self.alloc(DBITS)
+            stack = [self.alloc(d) for _ in range(p.bm_depth)]
+            b.x(lam[0][0])
+            b.x(bt[1 % W][0])
+            b.x(dreg[DBITS - 1])  # Dreg = 128 <=> D = 0
+            assert DOFF == 1 << (DBITS - 1)
+        if self.stage("alloc"):
+            return b.finish_circuit()
+        for r in range(n):
+            with b.mark(f"bm_fwd_{r}"):
+                self.sf_round(r, lam, bt, dreg, stack, True)
+                bt = [bt[(k - 1) % W] for k in range(W)]
+        if self.stage("bm_forward"):
+            return b.finish_circuit()
+        with b.mark("omega"):
+            self.omega_inplace(lam, forward=True)
+        if self.stage("omega"):
+            return b.finish_circuit()
+        om = self.S[:t]
+        for j in range(p.m):
+            with b.mark("chien"):
+                self.chien_position(j, lam, om)
+        if self.stage("chien"):
+            return b.finish_circuit()
+        with b.mark("omega_del"):
+            self.omega_inplace(lam, forward=False)
+        if self.stage("omega_del"):
+            return b.finish_circuit()
+        for r in reversed(range(n)):
+            with b.mark(f"bm_rev_{r}"):
+                bt = [bt[(k + 1) % W] for k in range(W)]
+                self.sf_round(r, lam, bt, dreg, stack, False)
+        if self.stage("bm_reverse"):
+            return b.finish_circuit()
+        with b.mark("final"):
+            b.x(lam[0][0])
+            b.x(bt[1 % W][0])
+            b.x(dreg[DBITS - 1])
+        self.stage("final")
+        return b.finish_circuit()
+
+    def sf_free_zero(self, q):
+        """Free a qubit that was uncomputed to exactly |0> by a reversible circuit (comparator,
+        Toffoli): an X-basis HMR first (outcome-independent on |0>, no fix-up), so every R in the
+        circuit hits an HMR/R-cleaned qubit (op-stream provenance scan)."""
+
+        bit = self.b.alloc_bits(1)
+        self.b.hmr(km.array([q]), bit)
+        self.b.free(bit)
+        self.b.free(km.array([q]))
+
+    def sf_flag(self, A, s, f, compute: bool):
+        """``f (^)= (A != 0) and not s``: zero-test tree on A, one AND (``del_and`` to erase)."""
+
+        b = self.b
+        z, tree = self.zero_test_compute(A)  # z = (A == 0)
+        b.x(s)
+        if compute:
+            b.x(z)
+            b.init_and(z, s, f)
+            b.x(z)
+        else:
+            b.x(z)
+            b.del_and(z, s, f)
+            b.x(z)
+        b.x(s)
+        self.zero_test_delete(A, tree)
+
+    def sf_replace_flag(self, bt0, dreg, f):
+        """``f ^= (Bt_0 != 0) and (D <= 0)``: erases f after the D update (forward) / recomputes it
+        before undoing the D update (reverse).  See vqcc/dqi_slotfree_model.py for the proof."""
+
+        from vqcc.dqi_slotfree_model import DOFF
+
+        b = self.b
+        z, tree = self.zero_test_compute(bt0)
+        b.x(z)
+        b.flip_if_less_than(dreg, DOFF + 1, target=f, control=z)
+        b.x(z)
+        self.zero_test_delete(bt0, tree)
+
+    def sf_m(self, A, Y, f, M, compute: bool):
+        """``M = f ? Y : A`` = A ^ f (A ^ Y).  compute: CNOTs + 12 Toffoli into a fresh M; erase:
+        HMR M, then the phase fix-up (-1)^(m.M) as classically conditioned Z on A and CZ(f, A^Y)
+        (0 Toffoli)."""
+
+        b, d = self.b, self.p.degree
+        if compute:
+            for k in range(d):
+                b.cx(A[k], M[k])
+            for k in range(d):
+                b.cx(A[k], Y[k])
+            for k in range(d):
+                b.ccx(f, Y[k], M[k])
+            for k in range(d):
+                b.cx(A[k], Y[k])
+            return
+        bits = b.alloc_bits(d)
+        b.hmr(M, bits)
+        for k in range(d):
+            b.cx(A[k], Y[k])
+        for k in range(d):
+            b.push_condition(bits[k])
+            b.z(A[k])
+            b.cz(f, Y[k])
+            b.pop_condition()
+        for k in range(d):
+            b.cx(A[k], Y[k])
+        b.free(bits)
+
+    def sf_push(self, s, A, stack, forward: bool):
+        """Forward: if s, rotate the stack down by one and swap A into entry 0 (A becomes the old
+        last entry: 0 unless the stack overflows).  Reverse: the exact inverse (pop)."""
+
+        b = self.b
+        K = len(stack)
+        if forward:
+            for k in range(K - 1, 0, -1):
+                b.cswap(s, stack[k], stack[k - 1])
+            b.cswap(s, A, stack[0])
+        else:
+            b.cswap(s, A, stack[0])
+            for k in range(1, K):
+                b.cswap(s, stack[k], stack[k - 1])
+
+    def sf_dupdate(self, f, dreg, forward: bool):
+        """Replace: Dreg := NOT Dreg (D := -D-1); otherwise Dreg += 1 (reverse: the inverse)."""
+
+        b = self.b
+        if forward:
+            b.x(f)
+            b.iadd(1, target=dreg, control=f)
+            b.x(f)
+            for q in dreg:
+                b.cx(f, q)
+        else:
+            for q in dreg:
+                b.cx(f, q)
+            b.x(f)
+            b.iadd((1 << len(dreg)) - 1, target=dreg, control=f)
+            b.x(f)
+
+    def sf_round(self, r, lam, bt, dreg, stack, forward: bool):
+        """One slot-free BM round (forward) or its exact inverse (reverse); ``bt`` is the window
+        BEFORE the end-of-round shift.  Register-level model: vqcc.dqi_slotfree_model."""
+
+        from vqcc.dqi_slotfree_model import DOFF, dwin, swin, uwin
+
+        p, b = self.p, self.b
+        o = p.slotfree_options
+        t, d, S = p.t, p.degree, self.S
+        dpairs = [(lam[i], S[r - i]) for i in range(dwin(r, t, o) + 1)]
+        sw, up = swin(r, t, o), uwin(r, t)
+
+        def swap(f):
+            for i in range(sw + 1):
+                b.cswap(f, lam[i], bt[i])
+
+        def update(M):
+            for i in range(up + 1):
+                self.mul(M, bt[i], lam[i])
+
+        def erase_by_product(reg, x, y):
+            bits = b.alloc_bits(d)
+            b.hmr(reg, bits)
+            b.gf2_phase_by_product(x, y, mask=bits, field=self.field)
+            b.free(bits)
+            b.free(reg)
+
+        if forward:
+            dl = self.alloc(d)
+            self.mul_acc(dpairs, dl)
+            A = self.alloc(d)
+            self.mul(dl, lam[0], A)  # A = alpha = Delta * Lam_0
+            self.mbu_sum(dl, dpairs)
+            b.free(dl)
+            s = self.alloc(1)[0]
+            b.flip_if_less_than(dreg, DOFF - 1, target=s)  # s = (D <= -2): push round
+            f = self.alloc(1)[0]
+            self.sf_flag(A, s, f, True)  # f = (A != 0) and not s: replace
+            y, tok = self.inv.init(A, in_place=True, readable=True)
+            M = self.alloc(d)
+            self.sf_m(A, y, f, M, True)
+            swap(f)
+            update(M)
+            self.sf_m(A, y, f, M, False)
+            b.free(M)
+            self.inv.delete(A, tok)
+            self.sf_push(s, A, stack, True)
+            g, tok = self.inv.init(lam[0], in_place=True, mask=f)  # f ? 1/Lam_0 : 0
+            erase_by_product(A, bt[0], g)  # A == Bt_0 * g
+            self.inv.delete(lam[0], tok)
+            b.flip_if_less_than(dreg, DOFF - 1, target=s)
+            self.sf_free_zero(s)
+            self.sf_dupdate(f, dreg, True)
+            self.sf_replace_flag(bt[0], dreg, f)  # f is |0> again
+            self.sf_free_zero(f)
+            return
+
+        f = self.alloc(1)[0]
+        self.sf_replace_flag(bt[0], dreg, f)
+        self.sf_dupdate(f, dreg, False)
+        s = self.alloc(1)[0]
+        b.flip_if_less_than(dreg, DOFF - 1, target=s)
+        g, tok = self.inv.init(lam[0], in_place=True, mask=f)
+        A = self.alloc(d)
+        self.mul(bt[0], g, A)
+        self.inv.delete(lam[0], tok)
+        self.sf_push(s, A, stack, False)
+        y, tok = self.inv.init(A, in_place=True, readable=True)
+        M = self.alloc(d)
+        self.sf_m(A, y, f, M, True)
+        update(M)
+        swap(f)
+        self.sf_m(A, y, f, M, False)
+        b.free(M)
+        self.inv.delete(A, tok)
+        self.sf_flag(A, s, f, False)  # del_and: f is HMR-cleaned
+        b.free(km.array([f]))
+        b.flip_if_less_than(dreg, DOFF - 1, target=s)
+        self.sf_free_zero(s)
+        dl = self.alloc(d)
+        self.mul_acc(dpairs, dl)
+        bits = b.alloc_bits(d)
+        b.hmr(A, bits)
+        b.gf2_phase_by_product(dl, lam[0], mask=bits, field=self.field)  # A == Delta * Lam_0
+        b.free(bits)
+        b.free(A)
+        self.mbu_sum(dl, dpairs)
+        b.free(dl)
 
     # -- in-place Omega ------------------------------------------------------------------
     def rescale(self, sk, c, cinv, tmp):

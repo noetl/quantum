@@ -1,0 +1,222 @@
+"""Classical register-level model of the slot-free Berlekamp-Massey decoder (dqi round 4).
+
+Pure Python; it performs exactly what ``vqcc/dqi_circuit.py`` builds with
+``DqiParams(bm="slotfree")`` (same static windows, same cyclic ``Bt`` window, same stack), so the
+circuit can be checked against it and every approximation can be measured on many shots
+without a simulator.
+
+Why a new BM.  The round-3 decoder keeps every discrepancy ("slot", 840 qubits) and every swap
+flag (69) as garbage until the reverse pass.  Here the BM state is only ``(Lam, Bt, D, stack)``:
+
+* ``D = r - 2L`` (signed, stored offset by 128 in 8 bits: ``Dreg = D + 128``) replaces ``L``.
+* Tie -> REPLACE: a round with ``Delta != 0`` replaces (length change, ``B := Lam``) when
+  ``D >= -1`` instead of the textbook ``D >= 0``.  At ``D = -1`` (``2L = r + 1``) the new length
+  ``r + 1 - L`` equals ``L``, so both choices are valid BM runs; replacing keeps ``D`` in
+  ``{0, -1}`` on generic shots, so almost every nonzero round is a replace.  Replace:
+  ``D := -D - 1`` (= bitwise NOT of ``Dreg``); otherwise ``D := D + 1``.
+* No ``b`` (old discrepancy) register.  Invariant ``Lam_0 * delta = 1`` (``delta`` = discrepancy
+  of the last replace, 1 at the start): a replace multiplies the update by ``delta/Delta``, so
+  ``Lam_0`` becomes ``1/Delta``.  So ``alpha = Delta * Lam_0`` is the textbook ratio
+  ``Delta/delta``; the update is ``Lam += m * Bt`` with ``m = alpha`` (retain) or, after the
+  swap ``Lam <-> Bt``, ``m = 1/alpha`` (replace; the result is the textbook locator times
+  ``delta/Delta``, a nonzero scalar, so roots and Forney are unchanged).
+
+Per round ``r`` (forward), with the registers the circuit uses::
+
+    Dl  = sum_{i <= dwin(r)} Lam_i S_{r-i}         fresh; MBU-erased at once after A (bilinear)
+    A   = Dl * Lam_0                               fresh (alpha)
+    s   = (D <= -2)                                fresh qubit; = push flag
+    f   = (A != 0) and not s                       fresh qubit; replace flag
+    Y   = 1/A (inverse handle);  M = f ? Y : A     M uncomputed after the update
+    if f: swap(Lam_i, Bt_i), i <= swin(r)
+    Lam_i ^= M * Bt_i, i <= uwin(r)
+    if s: rotate the stack by one; swap(A, stack[0])           (push alpha; 0 on a zero round)
+    G   = f ? 1/Lam_0 : 0  (masked inverse);  now A == Bt_0 * G  -> A MBU-erased
+    s erased (comparator again);  D update;  f erased: f == (Bt_0 != 0) and (D_new <= 0)
+    Bt := x * Bt                                    cyclic relabel, no gates
+
+Why the erasures are exact (promise: syndromes of <= t errors, exact windows):
+
+* ``A == Bt_0 * G``.  Replace: ``Bt_0`` holds the old ``Lam_0`` and the new ``Lam_0`` is
+  ``m * Lam_0_old = Lam_0_old / A`` so ``Bt_0 * G = A``.  No replace: ``G = 0`` and ``A = 0``
+  (zero round) or ``A`` was pushed (``s`` round).  Holds algebraically; it fails only when the
+  stack overflows (the swap brings back an old nonzero entry).
+* ``f == (Bt_0 != 0) and (D_new <= 0)``.  Replace: ``D_old >= -1`` so ``D_new = -D_old-1 <= 0``
+  and ``Bt_0 = Lam_0_old != 0`` (``Lam_0 != 0`` always).  No replace: ``Bt_0`` is the old
+  ``Bt_0``, which is 0 because ``Bt`` was shifted at the end of the previous round, unless the
+  cyclic window wrapped; a wrap needs ``deg(x^k B) = r + 1 - L >= t + 1``, i.e.
+  ``D_old >= t - L >= 0`` and ``D_new >= 1``.
+* Reverse pass: ``f`` from the formula above, then ``D_old``, ``s``, ``G``, ``A = Bt_0 * G``
+  (product), pop, ``Y``, ``M``, the update and the swap undone, ``f`` and ``s`` uncomputed from
+  ``A`` and ``D_old``, ``Dl`` recomputed and ``A`` MBU-erased.  A retain round with
+  ``Delta != 0`` (only possible when ``D <= -2``, i.e. after a zero discrepancy before
+  convergence) loses ``alpha``; that is what the stack keeps.  A zero round with ``D <= -2``
+  pushes 0.
+
+Approximations (``SlotFreeOptions``), every one measured by ``scripts/dqi_slotfree_rates.py``:
+
+* ``depth``: stack entries (12 qubits each).  An overflow corrupts a shot (value error).
+* ``dslack``: d-sum window ``i <= ceil(r/2) + dslack`` instead of ``min(r, t)``; exact while
+  ``L_r <= ceil(r/2) + dslack`` (``L_r > (r+1)/2`` needs ``D_r <= -2``).
+* ``sslack``: swap window ``i <= ceil(r/2) + 1 + sslack`` instead of ``min(r+1, t)``; exact on
+  every shot whose replace rounds have ``D_r <= 1 + 2*sslack`` (generic shots: ``D_r in {0,-1}``).
+* The update window ``uwin(r) = ceil(r/2)`` is exact (replace: ``deg Lam_old <= L_r <= ceil(r/2)``
+  since ``2L_r <= r + 1``; retain with ``Delta != 0``: ``2L_r >= r + 2`` so ``deg Bt <= r + 1 - L_r
+  <= floor(r/2)``).
+``None`` for a slack means the exact (full) window.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+
+from vqcc.dqi_decoder_model import Field, Params
+
+DBITS = 8
+DOFF = 128  # Dreg = D + 128 (mod 256); replace = bitwise NOT, D <= -2 <=> Dreg < 127
+
+
+@dataclasses.dataclass(frozen=True)
+class SlotFreeOptions:
+    depth: int = 1
+    dslack: int | None = 1
+    sslack: int | None = 0
+
+
+def dwin(r: int, t: int, o: SlotFreeOptions) -> int:
+    top = min(r, t)
+    if o.dslack is None:
+        return top
+    return min(top, (r + 1) // 2 + o.dslack)
+
+
+def swin(r: int, t: int, o: SlotFreeOptions) -> int:
+    top = min(r + 1, t)
+    if o.sslack is None:
+        return top
+    return min(top, (r + 1) // 2 + 1 + o.sslack)
+
+
+def uwin(r: int, t: int) -> int:
+    return min((r + 1) // 2, t)
+
+
+class Dirty(Exception):
+    """An erasure identity failed: the circuit would leave an ancilla dirty (value error)."""
+
+
+@dataclasses.dataclass
+class State:
+    lam: list
+    bt: list
+    dreg: int
+    stack: list
+
+
+def initial_state(p: Params, o: SlotFreeOptions) -> State:
+    W = p.t + 1
+    lam = [0] * W
+    lam[0] = 1
+    bt = [0] * W
+    bt[1 % W] = 1
+    return State(lam, bt, DOFF, [0] * o.depth)
+
+
+def _disc(f: Field, lam, S, r, top):
+    d = 0
+    for i in range(top + 1):
+        d ^= f.mul(lam[i], S[r - i])
+    return d
+
+
+def forward_round(f: Field, st: State, S, r: int, o: SlotFreeOptions, info=None) -> None:
+    p = f.p
+    t, W = p.t, p.t + 1
+    lam, bt = st.lam, st.bt
+    dl = _disc(f, lam, S, r, dwin(r, t, o))
+    A = f.mul(dl, lam[0])
+    s = st.dreg < DOFF - 1
+    fl = (A != 0) and not s
+    M = f.inv(A) if fl else A
+    if fl:
+        for i in range(swin(r, t, o) + 1):
+            lam[i], bt[i] = bt[i], lam[i]
+    for i in range(uwin(r, t) + 1):
+        lam[i] ^= f.mul(M, bt[i])
+    if s:
+        st.stack = [st.stack[-1]] + st.stack[:-1]
+        A, st.stack[0] = st.stack[0], A
+    G = f.inv(lam[0]) if fl else 0
+    if A != f.mul(bt[0], G):
+        raise Dirty(f"round {r}: A erasure (stack overflow?)")
+    st.dreg = (~st.dreg & 0xFF) if fl else (st.dreg + 1) & 0xFF
+    if fl != (bt[0] != 0 and st.dreg < DOFF + 1):
+        raise Dirty(f"round {r}: replace-flag erasure")
+    st.bt = [bt[(k - 1) % W] for k in range(W)]
+    if info is not None:
+        info.append((r, dl, fl, s))
+
+
+def reverse_round(f: Field, st: State, S, r: int, o: SlotFreeOptions) -> None:
+    p = f.p
+    t, W = p.t, p.t + 1
+    st.bt = [st.bt[(k + 1) % W] for k in range(W)]
+    lam, bt = st.lam, st.bt
+    fl = bt[0] != 0 and st.dreg < DOFF + 1
+    st.dreg = (~st.dreg & 0xFF) if fl else (st.dreg - 1) & 0xFF
+    s = st.dreg < DOFF - 1
+    G = f.inv(lam[0]) if fl else 0
+    A = f.mul(bt[0], G)
+    if s:
+        A, st.stack[0] = st.stack[0], A
+        st.stack = st.stack[1:] + [st.stack[0]]
+    M = f.inv(A) if fl else A
+    for i in range(uwin(r, t) + 1):
+        lam[i] ^= f.mul(M, bt[i])
+    if fl:
+        for i in range(swin(r, t, o) + 1):
+            lam[i], bt[i] = bt[i], lam[i]
+    if fl != ((A != 0) and not s):
+        raise Dirty(f"reverse round {r}: flag uncompute")
+    dl = _disc(f, lam, S, r, dwin(r, t, o))
+    if A != f.mul(dl, lam[0]):
+        raise Dirty(f"reverse round {r}: A erasure")
+
+
+def bm_forward(f: Field, S, o: SlotFreeOptions = SlotFreeOptions(), info=None) -> State:
+    st = initial_state(f.p, o)
+    for r in range(f.p.n):
+        forward_round(f, st, S, r, o, info)
+    return st
+
+
+def bm_reverse(f: Field, st: State, S, o: SlotFreeOptions = SlotFreeOptions()) -> State:
+    for r in reversed(range(f.p.n)):
+        reverse_round(f, st, S, r, o)
+    return st
+
+
+def is_initial(p: Params, o: SlotFreeOptions, st: State) -> bool:
+    ini = initial_state(p, o)
+    return (st.lam, st.bt, st.dreg, st.stack) == (ini.lam, ini.bt, ini.dreg, ini.stack)
+
+
+def locator(f: Field, error: dict) -> list:
+    """Textbook locator prod_j (1 + X_j x), X_j = alpha^j, coefficients 0..t."""
+
+    poly = [1]
+    for j in error:
+        x = f.exp[j % f.p.order]
+        nxt = poly + [0]
+        for i in range(len(poly)):
+            nxt[i + 1] ^= f.mul(poly[i], x)
+        poly = nxt
+    return (poly + [0] * (f.p.t + 1))[: f.p.t + 1]
+
+
+def proportional(f: Field, a, b) -> bool:
+    """a == c * b for some nonzero c (both with a nonzero constant term)."""
+
+    if a[0] == 0 or b[0] == 0:
+        return False
+    return all(f.mul(x, b[0]) == f.mul(y, a[0]) for x, y in zip(a, b))
