@@ -198,7 +198,7 @@ ROUND3B = dict(bm="bennett")
 SLOTFREE_EXACT = dict(bm="slotfree", bm_depth=None, bm_dslack=None, bm_sslack=None, bm_dbits=None)
 """``DqiParams(**SLOTFREE_EXACT)``: the slot-free BM with no approximation (stack depth t - 1 =
 34, full windows, 8-bit D): exact for every promised input (Q 2,167, T 790,214 for n = 70;
-static counts)."""
+official default-salt run 0 / 0 errors, 5.53x)."""
 
 
 class _Inverse:

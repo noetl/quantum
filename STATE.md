@@ -111,8 +111,8 @@ The value errors are a documented approximation (push-stack depth 1; 3.2e-5 per 
 10^6 verifier-distributed shots).  "0 phase errors" is the verifier's classification: a phase
 error is counted only on value-clean shots, and a value-dirty shot can also carry a phase fault.
 The exact slot-free decoder needs stack depth t - 1 = 34 (proven and tight; depth 2 is NOT exact,
-Codex counterexample): `DqiParams(**SLOTFREE_EXACT)`, Q 2,167, T 790,214 (static), about 5.5x
-(estimate).  Circuit sha256
+Codex counterexample): `DqiParams(**SLOTFREE_EXACT)`, Q 2,167, T 790,214; one official run at
+the default salt: 0 / 0 errors, 5.53x (not a candidate).  Circuit sha256
 `21c6b04dc314e3bff960ea7966e8b1db1aa2e00fa4ef597fa6a957205c592db1`. Nothing submitted.
 `DqiParams(**ROUND3B)` rebuilds main.  Geometric mean with invsqrt 11.075x and dfthcsos
 1.4131x: **5.2989x** (local calculation).

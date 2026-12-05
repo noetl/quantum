@@ -356,8 +356,10 @@ depth 1 fails on 6,300), adversarial GF(32)/GF(64).  `scripts/dqi_stack_bound.py
 is exact for every promised input: **Q 2,167, T 790,214** (static counts; full windows and 8-bit
 D alone give Q 1,771 / T 734,774, and the 33 extra stack words add 396 qubits and 33 x 12 CSWAPs
 per push in each direction, +55,440 T).  Against the default worst salt that is
-(2,167/1,770)^2 x 790,214/676,398 / R(5)/R(0) = 1.72x worse, about **5.5x** the reference
-(estimate from the cost model).  `bm="bennett"` (round 3b, 4.4959x) is the other exact decoder.
+(2,167/1,770)^2 x 790,214/676,398 / R(5)/R(0) = 1.72x worse.  One official run (MS-A2,
+`generate.py --bm-exact --salts ""`, `official_full: true`, default salt only, 102,400 shots):
+Q 2,167, T 790,214, 0 value / 0 phase errors, score 4,420,478,382,905.79, **5.53x** the
+reference (circuit sha256 `d2a92e3d...448a1`; not a candidate).  `bm="bennett"` (round 3b, 4.4959x) is the other exact decoder.
 Neither is taken: the default's approximations cost 1-2% on R.
 
 **How failures show up.**  Every approximation failure we know of is a failed erasure identity
