@@ -450,6 +450,11 @@ def lbfgs_fit(m, u, w, iters: int, *, chunk: int = 500, mask=None, woff=None,
 
     Returns ``(U, w, err2_mHa, history)``; ``history`` rows are ``(iteration, err2, seconds)``.
     Stops early when a chunk improves err2 by less than ``min_rel_gain`` (relative).
+
+    Resume is a *warm restart*, not a continuation: the checkpoint holds the parameters (signs
+    normalized) and the history, but not SciPy's curvature pairs, so every chunk (and a run
+    resumed from ``ckpt``) starts L-BFGS-B with an empty memory.  A resumed run therefore
+    follows a different trajectory than an uninterrupted one (it is still deterministic).
     """
 
     from scipy.optimize import minimize
@@ -491,9 +496,20 @@ def lbfgs_fit(m, u, w, iters: int, *, chunk: int = 500, mask=None, woff=None,
 
 def adam_fit(m, u, w, steps: int, *, lr: float = 2e-3, lr_end: float = 1e-4,
              ckpt=None, every: int = 500, mask=None, woff=None, history=None, log=print,
-             state=None, model: FitModel | None = None):
+             state=None, model: FitModel | None = None, state_out: dict | None = None):
     """Adam on ``(U, w)`` with cosine-decayed step ``lr -> lr_end`` (``U`` rows renormalized each
-    step; the ``w`` step is scaled by the RMS of ``w``).  ``state`` resumes ``(m1, m2, t)``."""
+    step; the ``w`` step is scaled by the RMS of ``w``).  Returns the best point seen.
+
+    Checkpoints (every ``every`` steps and at the end) hold the CURRENT iterate as ``U``/``w``/
+    ``err2`` plus the optimizer state ``adam_m1``, ``adam_m2``, ``adam_t``, ``adam_total`` (the
+    schedule horizon), ``adam_wscale`` and ``adam_x`` (the raw packed iterate), and the best point
+    separately (``adam_best_x``/``adam_best_f`` and, sign-normalized, ``best_U``/``best_w``/
+    ``best_err2``).  ``state`` is such a checkpoint dict (or a legacy ``(m1, m2, t)`` tuple):
+    with the new keys the run continues exactly where it stopped (same iterate, moments, step
+    scale, best point and schedule; an unfinished schedule is resumed up to its own horizon,
+    at most ``steps`` more steps), so an interrupted-and-resumed run equals an uninterrupted one.
+    Legacy states start a new schedule of ``steps`` steps from ``(u, w)``.  ``state_out``, if
+    given, is filled with the final checkpoint's optimizer keys."""
 
     r, b, c = np.asarray(w).shape
     model = model or FitModel(m, r, b, c)
@@ -502,19 +518,44 @@ def adam_fit(m, u, w, steps: int, *, lr: float = 2e-3, lr_end: float = 1e-4,
     it0 = int(hist[-1][0]) if hist else 0
     t_off = float(hist[-1][2]) if hist else 0.0
     woff = np.zeros((r, c)) if woff is None else np.asarray(woff)
-    u, w = normalize_state(u, w)
-    x = mm.project(model.pack(u, w))
-    m1 = np.zeros_like(x) if state is None else np.asarray(state[0]).copy()
-    m2 = np.zeros_like(x) if state is None else np.asarray(state[1]).copy()
-    t = 0 if state is None else int(state[2])
-    wscale = float(np.sqrt(np.mean(np.asarray(w) ** 2))) or 1.0
+    if isinstance(state, (tuple, list)):
+        state = {"adam_m1": state[0], "adam_m2": state[1], "adam_t": state[2]}
+    exact = state is not None and "adam_x" in state
+    if exact:
+        x = np.asarray(state["adam_x"], dtype=np.float64).copy()
+        wscale = float(state["adam_wscale"])
+    else:
+        u, w = normalize_state(u, w)
+        x = mm.project(model.pack(u, w))
+        wscale = float(np.sqrt(np.mean(np.asarray(w) ** 2))) or 1.0
+    m1 = np.zeros_like(x) if state is None else np.asarray(state["adam_m1"], np.float64).copy()
+    m2 = np.zeros_like(x) if state is None else np.asarray(state["adam_m2"], np.float64).copy()
+    t = 0 if state is None else int(state["adam_t"])
+    t_start = t
     step_scale = np.concatenate([np.ones(model.nu), np.full(x.size - model.nu, wscale)])
     beta1, beta2, eps = 0.9, 0.999, 1e-12
     t0 = time.time()
     best = (float("inf"), x)
     total = t + int(steps)
+    stop = total
+    if exact:
+        best = (float(state["adam_best_f"]), np.asarray(state["adam_best_x"], np.float64).copy())
+        horizon = int(state["adam_total"])
+        if t < horizon:  # interrupted schedule: finish it (never more than ``steps`` steps)
+            total, stop = horizon, min(horizon, t + int(steps))
     f = float("nan")
-    while t < total:
+
+    def resume_keys(fx):
+        # adam_best_* is the optimizer's own record (points evaluated before a step); best_* is
+        # the better of it and the current iterate ``x`` (loss ``fx``), i.e. what a run that
+        # ended here would return
+        fb, xb = (fx, x) if fx < best[0] else best
+        bu, bw = normalize_state(*model.unpack(xb))
+        return {"adam_m1": m1, "adam_m2": m2, "adam_t": t, "adam_total": total,
+                "adam_wscale": wscale, "adam_x": x, "adam_best_x": best[1],
+                "adam_best_f": best[0], "best_U": bu, "best_w": bw, "best_err2": _err(fb)}
+
+    while t < stop:
         f, g = mm.fg(x)
         if f < best[0]:
             best = (f, x.copy())
@@ -529,17 +570,19 @@ def adam_fit(m, u, w, steps: int, *, lr: float = 2e-3, lr_end: float = 1e-4,
         uu, ww = model.unpack(x)
         uu = unit_rows(uu)
         x = mm.project(model.pack(uu, ww))
-        if t % every == 0 or t == total:
-            fb = min(best[0], mm.fg(x)[0])
-            hist.append((it0 + t - (0 if state is None else int(state[2])), _err(fb),
-                         t_off + time.time() - t0))
+        if t % every == 0 or t == stop:
+            fx = mm.fg(x)[0]
+            fb = min(best[0], fx)
+            hist.append((it0 + t - t_start, _err(fb), t_off + time.time() - t0))
             log(f"  adam step {t} err2 {_err(f):.4f} best {_err(fb):.4f} mHa "
                 f"({t_off + time.time() - t0:.0f}s)")
             if ckpt:
-                bu, bw = model.unpack(best[1] if best[0] <= fb else x)
-                save_state(ckpt, *normalize_state(bu, bw), woff, _err(fb), hist,
-                           extra={"adam_m1": m1, "adam_m2": m2, "adam_t": t})
+                save_state(ckpt, *normalize_state(*model.unpack(x)), woff, _err(fx), hist,
+                           extra=resume_keys(fx))
     fl = mm.fg(x)[0]
+    if state_out is not None:
+        state_out.clear()
+        state_out.update(resume_keys(fl))
     if fl < best[0]:
         best = (fl, x)
     bu, bw = normalize_state(*model.unpack(best[1]))
@@ -604,7 +647,8 @@ class GNModel:
 
 def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=None,
            every: int = 10, woff=None, history=None, log=print, mask=None,
-           model: FitModel | None = None, max_seconds: float | None = None):
+           model: FitModel | None = None, max_seconds: float | None = None,
+           state=None, state_out: dict | None = None):
     """Levenberg-Marquardt (Gauss-Newton + CG inner solves) on ``(unit U, w)``.
 
     Each outer step solves ``(H_GN + lam diag(H_GN)) v = -g`` by ``cg_iters`` Jacobi-
@@ -612,6 +656,13 @@ def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=N
     ``U``), takes ``U <- normalize(U + dU)``,
     ``w <- w + dw`` if the loss decreases (``lam`` /3) or rejects it (``lam`` x4).  ``mask``
     pins vector components to zero.  Deterministic.  Returns ``(U, w, err2, history)``.
+
+    Checkpoints (every ``every`` steps and when the loop ends) also hold the damping
+    ``lm_lam``, the cumulative step counter ``lm_step`` and the raw iterate ``lm_U``/``lm_w``.
+    ``state`` (such a checkpoint dict) resumes from them, so an interrupted-and-resumed run
+    equals an uninterrupted one; without those keys (older state files) the run starts from
+    ``(u, w)`` with the ``lam`` argument, as before.  ``state_out``, if given, is filled with the
+    final optimizer keys.
     """
 
     r, b, c = np.asarray(w).shape
@@ -622,12 +673,24 @@ def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=N
     it0 = int(hist[-1][0]) if hist else 0
     t_off = float(hist[-1][2]) if hist else 0.0
     woff = np.zeros((r, c)) if woff is None else np.asarray(woff)
-    uh, w = normalize_state(u, w)
-    if msk is not None:
-        uh = unit_rows(uh * msk)
-    w = np.asarray(w, dtype=np.float64).copy()
+    step0 = 0
+    if state is not None and "lm_lam" in state:
+        uh = np.asarray(state["lm_U"], dtype=np.float64).copy()
+        w = np.asarray(state["lm_w"], dtype=np.float64).copy()
+        lam = float(state["lm_lam"])
+        step0 = int(state["lm_step"])
+    else:
+        uh, w = normalize_state(u, w)
+        if msk is not None:
+            uh = unit_rows(uh * msk)
+        w = np.asarray(w, dtype=np.float64).copy()
     f, xp, gx = gn.loss_grad(uh, w)
     t0 = time.time()
+
+    def resume_keys(done):
+        return {"lm_lam": lam, "lm_step": step0 + done, "lm_U": uh, "lm_w": w}
+
+    step = 0
     for step in range(1, int(iters) + 1):
         k = gn.atoms(uh)
         gram = xp @ xp.T
@@ -692,14 +755,19 @@ def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=N
             lam *= 4.0
             if lam > 1e6:
                 break
-        if step % every == 0 or step == iters:
+        stopping = lam > 1e6 or bool(max_seconds and time.time() - t0 > max_seconds)
+        if step % every == 0 or step == iters or stopping:
             hist.append((it0 + step, _err(f), t_off + time.time() - t0))
             log(f"  lm step {it0 + step} err2 {_err(f):.4f} mHa lam {lam:.2e} "
                 f"({t_off + time.time() - t0:.0f}s)")
             if ckpt:
-                save_state(ckpt, *normalize_state(uh, w), woff, _err(f), hist)
-        if lam > 1e6 or (max_seconds and time.time() - t0 > max_seconds):
+                save_state(ckpt, *normalize_state(uh, w), woff, _err(f), hist,
+                           extra=resume_keys(step))
+        if stopping:
             break
+    if state_out is not None:
+        state_out.clear()
+        state_out.update(resume_keys(step))
     uu, ww = normalize_state(uh, w)
     return uu, ww, _err(f), hist
 
@@ -951,12 +1019,18 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     ap.add_argument("--data-dir", default=os.environ.get("VQCC_DATA_DIR") or os.environ.get("DATA"))
     ap.add_argument("--shape", required=True, help="R,B,C")
-    ap.add_argument("--init", choices=["merge", "df", "resume"], required=True)
+    ap.add_argument("--init", choices=["merge", "df", "resume"], required=True,
+                    help="resume: continue from <out>/state.npz.  Adam and LM checkpoints "
+                         "carry their optimizer state (moments/schedule/best point; damping "
+                         "lam/step counter) and continue exactly; L-BFGS is a warm restart "
+                         "(parameters only, empty curvature memory)")
     ap.add_argument("--src", help="source factorization npz (merge, offsets)")
     ap.add_argument("--out", required=True, help="output directory (outside the repository)")
     ap.add_argument("--weights", choices=["somp", "core", "best"], default="best")
     ap.add_argument("--w-iters", type=int, default=300, help="w-only L-BFGS after init")
-    ap.add_argument("--adam-steps", type=int, default=0)
+    ap.add_argument("--adam-steps", type=int, default=0,
+                    help="Adam steps; on --init resume of an interrupted Adam run, at most this "
+                         "many more steps up to the interrupted run's own schedule horizon")
     ap.add_argument("--adam-lr", type=float, default=2e-3)
     ap.add_argument("--lm-steps", type=int, default=0, help="LM outer steps before L-BFGS")
     ap.add_argument("--prune-rounds", type=int, default=0, help="S3: magnitude-prune rounds")
@@ -964,7 +1038,9 @@ def main(argv=None) -> int:
     ap.add_argument("--prune-refit", type=int, default=20, help="LM steps after each prune")
     ap.add_argument("--prune-chunk-j", type=int, default=0, help="prune (row, file) chunks for J")
     ap.add_argument("--lm-cg", type=int, default=40)
-    ap.add_argument("--lbfgs-iters", type=int, default=20000)
+    ap.add_argument("--lbfgs-iters", type=int, default=20000,
+                    help="L-BFGS iterations in --chunk chunks; resuming is a warm restart (the "
+                         "curvature history is not checkpointed)")
     ap.add_argument("--chunk", type=int, default=500)
     ap.add_argument("--seed", type=int, default=-1, help=">= 0: perturb the init with this seed")
     ap.add_argument("--noise", type=float, default=0.02)
@@ -994,10 +1070,15 @@ def main(argv=None) -> int:
     ckpt = out / "state.npz"
     src = _load_npz(args.src) if args.src else None
     history = None
+    resumed = None
     if args.init == "resume":
-        st = _load_npz(ckpt)
+        st = resumed = _load_npz(ckpt)
         u, w, woff, history = st["U"], st["w"], st["Woff"], st["history"]
         log(f"resume from {ckpt}: err2 {float(st['err2']):.4f}")
+        if "best_U" in st and not args.adam_steps:  # Adam checkpoint: U/w is the current iterate
+            u, w = st["best_U"], st["best_w"]
+            log(f"  not continuing Adam: starting from its best point, err2 "
+                f"{float(st['best_err2']):.4f}")
     else:
         t0 = time.time()
         if args.init == "merge":
@@ -1025,16 +1106,21 @@ def main(argv=None) -> int:
         save_state(out / "init.npz", *normalize_state(u, w), woff, model.err_mha(u, w), [])
     meta = {"shape": [r2, b2, c2], "args": vars(args)}
     (out / "meta.json").write_text(json.dumps(meta, indent=1))
+    opt_state: dict = {}  # resume keys of the last optimizer phase, kept in the final save
     if args.adam_steps:
-        st = None
-        if args.init == "resume" and history is not None and "adam_t" in (s := _load_npz(ckpt)):
-            st = (s["adam_m1"], s["adam_m2"], int(s["adam_t"]))
+        st = resumed if resumed is not None and "adam_t" in resumed else None
         u, w, e, history = adam_fit(m, u, w, args.adam_steps, lr=args.adam_lr, ckpt=ckpt,
-                                    woff=woff, history=history, log=log, state=st, model=model)
+                                    woff=woff, history=history, log=log, state=st, model=model,
+                                    state_out=opt_state)
     if args.lm_steps:
+        # the LM keys of the resumed file describe its own iterate: only if nothing ran before
+        st = resumed if resumed is not None and not args.adam_steps else None
+        opt_state = {}
         u, w, e, history = lm_fit(m, u, w, args.lm_steps, cg_iters=args.lm_cg, ckpt=ckpt,
-                                  woff=woff, history=history, log=log, model=model)
+                                  woff=woff, history=history, log=log, model=model, state=st,
+                                  state_out=opt_state)
     if args.lbfgs_iters:
+        opt_state = {}
         u, w, e, history = lbfgs_fit(m, u, w, args.lbfgs_iters, chunk=args.chunk, woff=woff,
                                      ckpt=ckpt, history=history, log=log, maxcor=args.maxcor,
                                      model=model)
@@ -1060,8 +1146,12 @@ def main(argv=None) -> int:
     e = model.err_mha(u, w)
     if src is not None and "Woff" in src and not args.keep_woff:
         woff = offsets_from(src["U"], src["w"], src["Woff"], u, w)
-    save_state(ckpt, u, w, woff, e, history, extra=None if mask is None else {"mask": mask})
+    extra = {} if args.prune_rounds else dict(opt_state)
+    if mask is not None:
+        extra["mask"] = mask
+    save_state(ckpt, u, w, woff, e, history, extra=extra or None)
     log(f"done err2 {e:.4f} mHa -> {ckpt}")
+    logf.close()
     return 0
 
 

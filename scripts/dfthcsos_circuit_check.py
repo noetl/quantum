@@ -64,11 +64,25 @@ def main(argv=None) -> int:
     t0 = time.time()
     j = None if args.batch_size == "auto" else int(args.batch_size)
     anc = None if args.ancillas == "auto" else int(args.ancillas)
-    if j is None or anc is None:
-        j, anc, rows = plan.choose_exact(args.brot, words, heur=heur, j=j, anc=anc)
-        print(f"planner: J {j} anc {anc} (exact, {time.time() - t0:.0f}s)", flush=True)
     entry = {"kept": "given"}
-    if args.address_order == "optimize":
+    if j is None or anc is None:
+        orders: dict = {}
+
+        def reorder(jj):
+            orders[jj] = assign.order_addresses(words, r, b, jj)
+            return assign.apply_address_order(words, w, h2, orders[jj])[0]
+
+        j, anc, rows = plan.choose_exact(
+            args.brot, words, heur=heur, j=j, anc=anc,
+            reorder=reorder if args.address_order == "optimize" else None)
+        print(f"planner: J {j} anc {anc} (exact, {time.time() - t0:.0f}s)", flush=True)
+        if args.address_order == "optimize":
+            entry = {"kept": rows[0]["order"], "given_product": rows[0]["given_product"],
+                     "ordered_product": rows[0]["ordered_product"]}
+            if rows[0]["order"] == "ordered":
+                words, w, h2 = assign.apply_address_order(words, w, h2, orders[j])
+            print(f"address order (priced for every J): {entry}", flush=True)
+    elif args.address_order == "optimize":
         words, w, h2, entry = assign.best_address_order(words, w, h2, j, args.brot, max_anc=anc)
         print(f"address order: {entry}", flush=True)
     t1 = time.time()

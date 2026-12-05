@@ -18,10 +18,13 @@
 ``w``/``Woff``, ``tree_edges``, and ``words``/``angle_words`` or ``U`` to quantize with
 ``vqcc.dfthcsos_words.build_table``).  The selection width and address count follow the shape,
 the heuristic is the official ``SpinFreeData_V1`` at that shape (``vqcc/dfthcsos_plan.heuristic``)
-and ``--planner exact`` (its default) searches every ``J`` (small ``J`` / many files included)
-with the exact loader model; ``--address-order optimize`` (its default) permutes the verifier-
-legal row order (one-body rows; groups and atoms with ``W``/``H2_I``; ``vqcc/dfthcsos_assign.py``)
-when the exact model says it is cheaper.  The ``--words`` paths keep their old defaults
+and ``--planner exact`` (its default) prices every feasible ``J`` (small ``J`` / many files
+included) with the exact loader model; with ``--address-order optimize`` (its default) each ``J``
+is priced in both the given and its verifier-legal optimized row order (one-body rows; groups
+and atoms with ``W``/``H2_I``; ``vqcc/dfthcsos_assign.py``) before ``J`` is chosen, and the
+optimized order is kept when the exact model says it is cheaper.  ``--exact-top N`` with the
+exact planner opts into a cheaper *screened* search (only the ``N`` best of a floor estimate are
+exact-priced).  The ``--words`` paths keep their old defaults
 (calibrated planner, given row order), so their output is unchanged.
 
 ``--words codex`` tables (incl. ``--c-truncate``) then get a global per-group orthogonal column
@@ -308,20 +311,24 @@ def _main(argv: list[str] | None = None) -> int:
                          "vqcc.dfthcsos_baseline_words.load_factorization_npz); replaces --words")
     ap.add_argument("--planner", choices=("auto", "calibrated", "exact"), default="auto",
                     help="auto (J, anc) planner: calibrated dense model + exact re-rank of the "
-                         "top --exact-top, or exact (every J priced by the counting model; "
-                         "vqcc.dfthcsos_plan.table_exact). auto: exact for --factorization, "
-                         "calibrated otherwise")
+                         "top --exact-top, or exact (every feasible J priced by the counting "
+                         "model, each in its best legal address order under --address-order "
+                         "optimize; vqcc.dfthcsos_plan.table_exact; --exact-top N makes it a "
+                         "screened search). auto: exact for --factorization, calibrated otherwise")
     ap.add_argument("--address-order", choices=("auto", "given", "optimize"), default="auto",
                     dest="address_order",
                     help="row order: given, or optimize (verifier-legal permutation of one-body "
                          "rows, groups and atoms, kept only if the exact loader model is cheaper; "
+                         "with the exact planner it is priced for every J before J is chosen; "
                          "vqcc.dfthcsos_assign). auto: optimize for --factorization, else given")
     ap.add_argument("--ancillas", "--max-anc", default=None, dest="max_anc",
                     help="ancilla budget of every loader (default: what the 128-qubit cap "
                          "allows), or 'auto': the model's best budget for the chosen J")
     ap.add_argument("--exact-top", type=int, default=None, dest="exact_top",
-                    help="auto plan: re-price the best N (J, ancilla) candidates with the exact "
-                         "loader counting model on the real table (default 4 calibrated, 6 exact)")
+                    help="calibrated planner: re-price the best N (J, ancilla) candidates with "
+                         "the exact loader counting model on the real table (default 4). exact "
+                         "planner: default prices every J exactly; N > 0 switches to a screened "
+                         "search that exact-prices only the N best of a floor estimate")
     ap.add_argument("--shots-per-address", type=int, default=DEFAULT_SHOTS,
                     dest="shots_per_address", help="verifier shots (non-default = dev run)")
     ap.add_argument("--kickmix", choices=("official", "installed"), default="official",
@@ -357,8 +364,10 @@ def _main(argv: list[str] | None = None) -> int:
     planner = args.planner if args.planner != "auto" else ("exact" if fac_path else "calibrated")
     address_order = (args.address_order if args.address_order != "auto"
                      else ("optimize" if fac_path else "given"))
-    if args.exact_top is None:
-        args.exact_top = 6 if planner == "exact" else 4
+    if args.exact_top is None and planner != "exact":
+        args.exact_top = 4
+    if planner == "exact" and args.exact_top is not None and args.exact_top > 0:
+        planner = "screened"
     if args.c_truncate is not None:
         if args.words != "codex" or args.words_npz is not None:
             print("dfthcsos: refused. --c-truncate needs --words codex (and no --words-npz). "
@@ -518,6 +527,7 @@ def _main(argv: list[str] | None = None) -> int:
     shape_rbc = tuple(table["info"]["shape_RBC"])
     predicted = None
     heur = None
+    ao_cache: dict = {}  # exact planner: J -> optimized address order it priced
     if auto_j or auto_anc:
         try:
             try:
@@ -527,11 +537,21 @@ def _main(argv: list[str] | None = None) -> int:
                     raise ValueError("the official costs_prepare.py is needed under --data-dir "
                                      f"for shape {shape_rbc}")
                 heur = plan_model.legacy_heuristic(args.brot)
-            chooser = plan_model.choose_exact if planner == "exact" else None
-            if chooser is not None:
-                j_auto, anc_auto, predicted = chooser(
+            if planner in ("exact", "screened"):
+                reorder = None
+                if address_order == "optimize":
+                    from vqcc import dfthcsos_assign as assign  # noqa: E402
+
+                    r_, b_ = int(shape_rbc[0]), int(shape_rbc[1])
+
+                    def reorder(jj):
+                        ao_cache[jj] = assign.order_addresses(words, r_, b_, jj)
+                        return assign.apply_address_order(words, weights["W"], weights["H2_I"],
+                                                          ao_cache[jj])[0]
+                j_auto, anc_auto, predicted = plan_model.choose_exact(
                     args.brot, words, heur=heur, j=None if auto_j else args.batch_size,
-                    anc=None if auto_anc else args.max_anc, exact_top=args.exact_top)
+                    anc=None if auto_anc else args.max_anc, exact_top=args.exact_top,
+                    reorder=reorder)
             else:
                 j_auto, anc_auto, predicted = plan_model.choose(
                     args.brot, words.shape[0], j=None if auto_j else args.batch_size,
@@ -557,7 +577,28 @@ def _main(argv: list[str] | None = None) -> int:
               f"under the {QUBIT_CAP}-qubit cap. Nothing was written.")
         return 2
     order_entry: dict = {"mode": address_order}
-    if address_order == "optimize":
+    planned = (predicted[0] if predicted and predicted[0].get("exact")
+               and "given_product" in predicted[0] else None)
+    if address_order == "optimize" and planned is not None:
+        # the exact planner already priced this J in both orders (before choosing J)
+        ao = ao_cache[args.batch_size]
+        keep = planned["order"] == "ordered"
+        order_entry.update(decided_by="planner", given_product=planned["given_product"],
+                           ordered_product=planned["ordered_product"],
+                           kept="ordered" if keep else "given")
+        if keep:
+            words = assign.apply_address_order(words, weights["W"], weights["H2_I"], ao)[0]
+            weights = _permute_weights(weights, ao)
+            order_entry["group_perm"] = [int(g) for g in ao.group_perm]
+            submitted_fp = {
+                "factorization_sha256": provider.factorization_info(
+                    weights["W"], weights["H2_I"])["factorization_sha256"],
+                "weights_sha256": provider.table_fingerprint(
+                    words, tree_edges, weights["W"], weights["H2_I"])["weights_sha256"]}
+        print(f"dfthcsos: address order {order_entry['kept']} (planner, T*Q "
+              f"{planned['given_product']} given, {planned['ordered_product']} ordered)",
+              flush=True)
+    elif address_order == "optimize":
         from vqcc import dfthcsos_assign as assign  # noqa: E402
 
         r_, b_ = int(shape_rbc[0]), int(shape_rbc[1])

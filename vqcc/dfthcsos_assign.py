@@ -384,24 +384,37 @@ def star_assign_order(u, brot: int, batch_size: int, *, start_order=None,
 
 
 def predict_full(words, w, h2_i, brot: int, heur: dict, lambda_eff: float, *,
-                 exact_top: int = 6, address_order: bool = True,
+                 exact_top: int | None = None, address_order: bool = True,
                  reference_score: float = 3_355_599_588.3155) -> dict:
-    """E1 + E2 cost prediction of a table: exact planner over every ``J``, then (optionally) the
-    verifier-legal address order at the chosen ``J`` (kept if cheaper), exact per-file model.
+    """E1 + E2 cost prediction of a table: exact planner over every ``J``, each ``J`` priced
+    (optionally) also in its verifier-legal address order (kept if cheaper) before ``J`` is
+    chosen; exact per-file model.  ``exact_top=N`` makes the planner a screened search.
 
     Returns ``{J, anc, K, T, Q, score, ratio, files: [{m, runs, distinct, toffoli}], address_order,
     plan_rows}``; ``score = lambda_eff * T * Q`` as the verifier computes it."""
 
     from vqcc import dfthcsos_plan as plan
 
-    rows = plan.table_exact(brot, words, heur=heur, exact_top=exact_top)
+    w = np.asarray(w)
+    r, b = w.shape[:2]
+    orders: dict = {}
+
+    def reorder(jj):
+        orders[jj] = order_addresses(words, r, b, jj)
+        return apply_address_order(words, w, h2_i, orders[jj])[0]
+
+    rows = plan.table_exact(brot, words, heur=heur, exact_top=exact_top,
+                            reorder=reorder if address_order else None)
     if not rows or not rows[0].get("exact"):
         raise ValueError("no feasible (J, anc) for this table")
     best = rows[0]
     j, anc = best["J"], best["anc"]
     entry = {"kept": "given"}
     if address_order:
-        words, w, h2_i, entry = best_address_order(words, w, h2_i, j, brot, max_anc=anc)
+        entry = {"kept": best["order"], "given_product": best.get("given_product"),
+                 "ordered_product": best.get("ordered_product")}
+        if best["order"] == "ordered":
+            words, w, h2_i = apply_address_order(words, w, h2_i, orders[j])
     pr = price(words, j, brot, max_anc=anc)
     used = int(pr["ancilla"])
     t_total = 2 * float(pr["toffoli_one_pass"]) + float(heur["T"])
