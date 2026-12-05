@@ -160,10 +160,12 @@ design of PR #38.
 (balanced +-1 digits, rounding to nearest, own Gidney adder, no `tmp` register), frozen
 table, `f = (28, 27, 24)`. Official local run via `generate.py` on the AMD box
 (`official_full: true`), PASS on `""`, `noetl-s1`, `noetl-s2` (200,540,928 shots each):
-Q 103, Toffoli 1578, 34 rotations, `rotation_eps` 3.342660075237009e-13,
-`toffoli_equivalent` 1820.5737664548376, score **187267.06482104328** (round 3; was 187519.098), worst error /
-tolerance 0.9027, **11.0899x** better than the reference. Circuit sha256 (Linux)
-`706e487d...ed73fde`, canonical fingerprint `b5299c77...218683c`. The variants table is in
+Q 103, Toffoli 1578, 34 rotations, `rotation_eps` 4.773528974151527e-13 (round 3),
+`toffoli_equivalent` 1818.1268429227503, score **187267.06482104328**, worst error /
+tolerance 0.9027 (0.9026934), reaction depth 799, **11.0899x** better than the reference. Circuit sha256 (Linux)
+`096b972509146552b6a843c070838cc4fa6af6dd76595651ab00b71c48f96d7b`, canonical fingerprint
+`b5299c773ac65e02ff7dc65e0b2f0e7af3eab6071f684fa9376b86943218683c`. (History, PR #42 run: `rotation_eps`
+3.342660075237009e-13, `toffoli_equivalent` 1820.5737664548376, score 187519.09794484827, 11.075x.) The variants table is in
 `tasks/invsqrt/README.md`. The generators now publish atomically (`publish_pair`), and the
 canonical fingerprint parser handles conditional bit writers. Local only: nothing was
 submitted or pushed. It is original

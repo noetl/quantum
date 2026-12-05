@@ -120,11 +120,11 @@ unitary circuit does to each `|x>`.
    undone in reverse order.
 
 The cost model is exactly the verifier's: with the model's minimum tolerance margin
-(`3.6e-12` turns) the 34 rotations get `eps = 3.34e-13` and cost 28.5 T each.
+(`5.17e-12` turns, round 3; `3.6e-12` in PR #42) the 34 rotations get `eps = 4.77e-13` and cost 28.2 T each.
 
 ### Cost (official verifier, AMD box, full default shots)
 
-| | Q | Toffoli | T (1 + 34 rot x 28.5) | C = Toffoli + T/4 | Q x C | vs reference |
+| | Q | Toffoli | T (1 + 34 rot x 28.2) | C = Toffoli + T/4 | Q x C | vs reference |
 | --- | --- | --- | --- | --- | --- | --- |
 | reference | 260 | 7735 | 1 + 37 rot | 7988 | 2,076,774 | 1.00x |
 | this generator | 103 | 1578 | 1 + 34 rot x 28.2 = 960.5 | 1818.1 | **187,267.06** | **11.0899x** |
@@ -132,11 +132,12 @@ The cost model is exactly the verifier's: with the model's minimum tolerance mar
 **Official local run** (the competition's own `kickmix.so`, Python 3.13.18, AMD box
 `kadyapam-MS-A2`, written by `generate.py`, `official_full: true`, verifier sha256 `ddef520d...`,
 200,540,928 shots per salt): `PASS` on `""`, `noetl-s1` and `noetl-s2`, each reporting
-Q 103, Toffoli 1578, `t_base` 1, 34 rotations, `rotation_eps` 3.342660075237009e-13,
-`toffoli_equivalent` 1820.5737664548376, score **187519.09794484827**, worst error /
-tolerance 0.9027, reaction depth 799, i.e. **11.075x** better than the reference
-2076774.233715282. The model's prediction (`predicted_cost`) was 187,519, equal to the
-verifier's to the digits shown. These are local official-verifier runs, **not** Kaggle
+Q 103, Toffoli 1578, `t_base` 1, 34 rotations, `rotation_eps` 4.773528974151527e-13,
+`toffoli_equivalent` 1818.1268429227503, score **187267.06482104328**, worst error /
+tolerance 0.9027, reaction depth 799, i.e. **11.0899x** better than the reference
+2076774.233715282. The model's prediction (`predicted_cost`) is 187,267.06, equal to the
+verifier's to the digits shown. (History, PR #42 run: `rotation_eps` 3.342660075237009e-13,
+`toffoli_equivalent` 1820.5737664548376, score 187519.09794484827, 11.075x, prediction 187,519.) These are local official-verifier runs, **not** Kaggle
 leaderboard scores; nothing was submitted.
 
 Circuit sha256 (Linux build, round 3) `096b972509146552b6a843c070838cc4fa6af6dd76595651ab00b71c48f96d7b`.
@@ -214,7 +215,7 @@ predicted score improved.
 | + rounding to nearest, f(29,28,25) | 107 | 1650 | 34 | 1.35e-12 | 201,480 | 10.31x | step |
 | + rounding, f(28,28,25) | 105 | 1616 | 34 | 8.07e-13 | 194,515 | 10.68x | step |
 | + rounding, f(28,27,24), drop(0,5) | 103 | 1600 | 34 | 3.34e-13 | 189,785 | 10.94x | step |
-| **+ rounding, f(28,27,24), drop(0,6) (shipped)** | **103** | **1578** | **34** | **3.34e-13** | **187,519** | **11.075x** | **official run: PASS x3** |
+| + rounding, f(28,27,24), drop(0,6) (PR #42, merged) | 103 | 1578 | 34 | 3.34e-13 | 187,519 | 11.075x | official run: PASS x3; superseded by round 3 below |
 
 Booth was a stepping stone; the shipped design has only the balanced rows (the Booth and
 plain rows were deleted from the code, they are in the git history). Idea by idea against
@@ -236,14 +237,14 @@ the brief:
   direction (not worth the complexity); dropping the constant top bit of `y` needs about
   105 Toffoli-equivalents of flag rotations: no.
 - (f) retune / freeze / joint rounding: tuned and frozen (above). Joint `b_1, b_2` rounding
-  was not needed once rounding-to-nearest in the rows halved the truncation error.
+  was not needed once rounding-to-nearest in the rows halved the truncation error; it was added in round 3 (below).
 
 ### Round 3 (invsqrt3-poly): exact trim objective + joint rounding
 
 The `b_0` trim now minimises the exact phase error (including the truncation of `y << s` to F bits) instead of the
 `y` error, and `refit_tables` tries `b_1, b_2` within +-`joint` (default 1) ulp of the independently rounded values per
 interval (b_0 re-trimmed for each). Worst error / tolerance is unchanged (0.9027, set by a few intervals near M = 1) but
-the minimum margin rises 3.62e-12 -> 5.17e-12 turns, so `eps` 3.34e-13 -> 4.78e-13 and the score falls to
+the minimum margin rises 3.62e-12 -> 5.17e-12 turns, so `eps` 3.34e-13 -> 4.77e-13 and the score falls to
 **187,267.06** (official local run: PASS on `""`, `noetl-s1`, `noetl-s2`, `official_full: true`; Q 103, Toffoli 1578).
 A retune with joint rounding (single moves) stays at the same parameters. Not submitted anywhere.
 
@@ -252,7 +253,8 @@ A retune with joint rounding (single moves) stays at the same parameters. Not su
 | shipped before round 3 | 103 | 1578 | 187,519 | - |
 | octave-proportional table (pair normaliser + 1-bit rotation of the top 9 bits under a flag `q`; 256 entries, V has 14 digits), tuned (k=8, f(28,27,24), drop(0,5), F=38) | 108 | 1589 | 198,405 | no |
 | joint b_1/b_2 rounding with the old (y-error) objective | 103 | 1578 | 187,925 | no |
-| **exact phase objective + joint rounding (joint 1 = 2)** | **103** | **1578** | **187,267** | **yes** |
+| **exact phase objective + joint rounding (joint 1: the 3 x 3 candidates b_1, b_2 +-1 ulp)** | **103** | **1578** | **187,267** | **yes** |
+| absolute-margin objective (per-interval max of min(tol - abs err), ratio < 1 guard, ties to (0,0)), joint 1/2, offsets 4/6 | 103 | 1578 | 187,267 | no (global margin stays 5.1662e-12, no gain) |
 
 Why the octave table loses: the QROM drops 383 -> 255 Toffoli, but the constant top digit of V for M < 2 is a wasted row
 in each level, and because `u` then spans only half the interval for M < 2 the coefficients are 4x larger, so `r_1` and

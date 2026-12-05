@@ -141,8 +141,8 @@ class ModelAndCircuitTests(unittest.TestCase):
 
 
 # The raw .kmb bytes are platform-dependent: the pip kickmix build numbers classical bits
-# differently (Mac 908a66d83055688e8a9a560d40378c31a7f3dde7f1538d81848b18c8316f8980, Linux
-# 7711afb13a720297cebc0026ae2373d8d7557894ea63b00e7263898ce2380f0e).  The canonical
+# differently (Linux, round 3: 096b972509146552b6a843c070838cc4fa6af6dd76595651ab00b71c48f96d7b;
+# the Mac bytes differ and are not pinned).  The canonical
 # fingerprint (SSA-style: every classical-bit write gets a fresh id; immune to the builder's
 # free-list reuse order) is identical on every machine.
 FROZEN_ON = "Linux-x86_64"
