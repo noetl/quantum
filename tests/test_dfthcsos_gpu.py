@@ -1,7 +1,9 @@
 """Data-free tests of vqcc/dfthcsos_gpu.py (torch port of the dfthcsos fit) on tiny N=7 problems.
 
-The whole file skips without torch (CI installs requirements-baseline.txt only, which has no
-torch); the CUDA parity tests additionally skip when ``torch.cuda.is_available()`` is False.
+Without torch everything skips: under pytest the whole file (``importorskip``), under plain
+unittest (CI installs requirements-baseline.txt only: no torch, no pytest) every class but the
+no-torch import check.  The CUDA parity tests also skip when ``torch.cuda.is_available()`` is
+False.
 """
 
 from __future__ import annotations
@@ -13,16 +15,26 @@ import unittest
 from pathlib import Path
 
 import numpy as np
-import pytest
 
-torch = pytest.importorskip("torch")
+try:  # pytest run: importorskip; plain unittest (CI, no pytest installed): SkipTest
+    import pytest
+except ImportError:  # pragma: no cover - depends on the environment
+    pytest = None
+if pytest is not None:
+    torch = pytest.importorskip("torch")
+else:
+    try:
+        import torch
+    except ImportError:  # pragma: no cover
+        torch = None
+NEEDS_TORCH = unittest.skipIf(torch is None, "torch is not installed (requirements-gpu.txt)")
 
 from vqcc import dfthcsos_fit as fit  # noqa: E402
 from vqcc import dfthcsos_gpu as gpu  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 R, B, C, N = 3, 5, 2, 7
-CUDA = torch.cuda.is_available()
+CUDA = torch is not None and torch.cuda.is_available()
 
 
 def _full_target(uh, w):
@@ -57,6 +69,7 @@ def _rel(a, b):
     return float(np.linalg.norm(a - b) / max(np.linalg.norm(b), 1e-300))
 
 
+@NEEDS_TORCH
 class ModelTests(unittest.TestCase):
     def test_fg_matches_fitmodel(self):
         m, u, w = _problem()
@@ -133,6 +146,7 @@ class ModelTests(unittest.TestCase):
             gpu.GPUModel(fm._packed_target(), fm.M2, R, B, C, device="cpu", dtype="float32")
 
 
+@NEEDS_TORCH
 class FitterTests(unittest.TestCase):
     def _lm(self, m, u, w, iters, **kw):
         fm = fit.FitModel(m, R, B, C)

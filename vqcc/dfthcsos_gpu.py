@@ -390,7 +390,11 @@ def lm_fit_gpu(mp, m2, u, w, iters: int, *, cg_iters: int = 60, lam: float = 1e-
     -g`` by ``cg_iters`` preconditioned CG steps (diagonal exact for ``w``, a per-atom scalar for
     ``U``), takes ``U <- normalize(U + dU)``, ``w <- w + dw`` if the (float64) objective
     decreases (``lam`` /3, floor 1e-9) or rejects it (``lam`` x4, give up above 1e6).  The CG
-    runs in ``cg_dtype``; its dot products accumulate in float64.  ``mask`` pins vector
+    vectors, scalars and the damping term are float64; with ``cg_dtype`` float32 only the
+    Gauss-Newton product ``H p`` (the expensive part) runs in float32.  float32 CG is ~6x
+    faster per step but each step gains a little less (its matmul accumulation error, ~3e-7
+    relative, blurs the small-eigenvalue directions the undamped late steps use): about 10%
+    more ``cg_iters`` in float32 matches the float64 trajectory.  ``mask`` pins vector
     components to zero.  ``lambda_penalty`` (``mu``) adds ``mu/4 sum_rc (sum_b sqrt(w_rbc^2 +
     eps))^2`` (err2 in the log/history stays the fit error alone; ``lam_h2`` is logged).
 
@@ -457,22 +461,31 @@ def lm_fit_gpu(mp, m2, u, w, iters: int, *, cg_iters: int = 60, lam: float = 1e-
         floor = 1e-12 * max(float(dw_diag.max()), float(du_diag.max()), 1e-300)
         dw_diag = torch.clamp(dw_diag, min=floor)
         du_diag = torch.clamp(du_diag, min=floor).contiguous()
+        low = cgd != model.dtype
         ctx = model.gn_context(uh, w, xp, dtype=cgd, mask=msk, pd=pd, mu=mu, k=k)
-        ctx["du_diag"], ctx["dw_diag"] = du_diag.to(cgd), dw_diag.to(cgd)
-        gu_c, gw_c = gu.to(cgd), gw.to(cgd)
+        if not low:
+            ctx["du_diag"], ctx["dw_diag"] = du_diag, dw_diag
+
+        def amul(pu, pw):
+            """``(H + lam D) p``; with a low ``cg_dtype`` only ``H p`` runs in it."""
+
+            if not low:
+                return model.gn_matvec(ctx, pu, pw, lam)
+            hu, hw = model.gn_matvec(ctx, pu.to(cgd), pw.to(cgd))
+            return (hu.to(model.dtype) + lam * du_diag * pu,
+                    hw.to(model.dtype) + lam * dw_diag * pw)
 
         while True:
-            # preconditioned CG on (H + lam diag(H)) v = -g
-            vu, vw = torch.zeros_like(gu_c), torch.zeros_like(gw_c)
-            ru, rw = -gu_c, -gw_c
-            pre_u = (1.0 / ((1.0 + lam) * du_diag)).to(cgd)
-            pre_w = (1.0 / ((1.0 + lam) * dw_diag)).to(cgd)
+            # preconditioned CG on (H + lam diag(H)) v = -g (vectors and scalars in float64)
+            vu, vw = torch.zeros_like(gu), torch.zeros_like(gw)
+            ru, rw = -gu, -gw
+            pre_u, pre_w = 1.0 / ((1.0 + lam) * du_diag), 1.0 / ((1.0 + lam) * dw_diag)
             zu, zw = ru * pre_u, rw * pre_w
             pu, pw = zu.clone(), zw.clone()
             rz = _dot64(ru, zu) + _dot64(rw, zw)
             rz0 = rz
             for _ in range(int(cg_iters)):
-                au, aw = model.gn_matvec(ctx, pu, pw, lam)
+                au, aw = amul(pu, pw)
                 pap = _dot64(pu, au) + _dot64(pw, aw)
                 if pap <= 0:
                     break
@@ -489,8 +502,8 @@ def lm_fit_gpu(mp, m2, u, w, iters: int, *, cg_iters: int = 60, lam: float = 1e-
                 pu = zu + beta * pu
                 pw = zw + beta * pw
                 rz = rz_new
-            uh_t = _t_unit(uh + vu.to(model.dtype))
-            w_t = w + vw.to(model.dtype)
+            uh_t = _t_unit(uh + vu)
+            w_t = w + vw
             f_t = model.loss(uh_t, w_t)
             pf_t = pen(w_t)[0] if mu else 0.0
             if f_t + pf_t < f + pf:
