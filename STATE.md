@@ -139,7 +139,7 @@ shot is a value error.  Circuit sha256
 round 4; 7.6776x with dfthcsos brot 8 GPU table q2 3.8312x, PR #56, the main headline from
 PR #56 until PR #58, submitted as Kaggle submission 5; 7.7555x with the GPU table Lm5
 3.9490x, PR #58, merged (main `c027669`), submitted as Kaggle submission 6 (ref 59399693, public 7.76736); 8.0558x with the R=14 GPU table 14_Lm5 4.4257x, PR #60,
-merged (main `1153900`), submitted as Kaggle submission 7 (ref 59403585, public PUBLIC_SCORE_PENDING) (8.0512x with the first R=14 table b6 4.4181x); 7.3936x with the CPU-reproducible path
+merged (main `1153900`), submitted as Kaggle submission 7 (ref 59403585, public 8.06809) (8.0512x with the first R=14 table b6 4.4181x); 7.3936x with the CPU-reproducible path
 3.4215x).
 
 ## Original dfthcsos generator (merged to main in PR #40)
@@ -205,7 +205,7 @@ baseline shape's (59.6 vs 48.3), but T drops from 64,276 to 37,942. Geometric me
 9.5070 x 1.8471); before PR #50: 5.3578x).
 
 **dfthcsos compact brot 8 at R=14 (PR #60, merged, main `1153900`, docs only; submitted as
-Kaggle submission 7, ref 59403585, public PUBLIC_SCORE_PENDING).** Headline: GPU-fit table **14_Lm5**, **4.4257x** (local). Shape
+Kaggle submission 7, ref 59403585, public 8.06809).** Headline: GPU-fit table **14_Lm5**, **4.4257x** (local). Shape
 (14,129,44) (14 groups instead of 16), same brot 8 and loader; GPU LM fits on the DGX Spark with
 the sweep driver (`scripts/dfthcsos_gpu_sweep.py`, PR #55): run "14_129_44" from the C30
 65-group seed, fp32 CG, phases `0:5000,1e-7:3000,5e-7:6000` (phase 0: err2 8.825 mHa, lam_h2
@@ -226,7 +226,7 @@ from the phase-1 end, error_2 19.463, margin 0.54 mHa), is superseded. R=14 wins
 -> 31,666) at a similar lambda_eff; the strong penalty cuts the b8 quantization noise from
 about 19.9 mHa (unpenalised R=14) to about 17.1 mHa in quadrature, just under the 20 mHa
 limit. Geometric mean with invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #53): **8.0558x**
-(local calculation = cbrt(11.0899 x 10.6517 x 4.4257); submitted as Kaggle submission 7, ref 59403585, public PUBLIC_SCORE_PENDING; before: 8.0512x with b6, not submitted;
+(local calculation = cbrt(11.0899 x 10.6517 x 4.4257); submitted as Kaggle submission 7, ref 59403585, public 8.06809; before: 8.0512x with b6, not submitted;
 7.7555x with Lm5, PR #58, submitted as Kaggle submission 6 (ref 59399693, public 7.76736); 7.6776x with q2, submitted as Kaggle submission 5, public 7.68938).
 Details: `tasks/dfthcsos/README.md`, "Headline result".
 
@@ -281,7 +281,7 @@ cf686021a932a032a7eef1fe017ad898c4581dc35b0c2210c9defb26f8b16612 (polished table
 836cda94...; steps D-F bit-exact from the recorded step-C state, A-C a recipe). Geometric mean
 with the current main invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #53): 7.3936x (local
 calculation = cbrt(11.0899 x 10.6517 x 3.4215)). Current main `1153900` (PR #60): 8.0558x local (invsqrt
-11.0899x, dqi 10.6517x, dfthcsos 14_Lm5 4.4257x, Kaggle submission 7, public PUBLIC_SCORE_PENDING; b6 4.4181x gave 8.0512x); main `c027669` (PR #58): 7.7555x with Lm5 3.9490x, Kaggle submission 6, public 7.76736;
+11.0899x, dqi 10.6517x, dfthcsos 14_Lm5 4.4257x, Kaggle submission 7, public 8.06809; b6 4.4181x gave 8.0512x); main `c027669` (PR #58): 7.7555x with Lm5 3.9490x, Kaggle submission 6, public 7.76736;
 from PR #56 until PR #58 (main `fa23328`): 7.6776x with q2 3.8312x; before PR #56: 6.0202x
 with 1.8471x.
 
@@ -343,7 +343,7 @@ work, not the Track A package.
     59396549 (2026-12-05 15:05 UTC, main `fa23328`, local 7.6776x, public
     7.68938), 59399693 (2026-12-05 16:26 UTC, main `c027669`, local 7.7555x,
     public 7.76736), 59403585 (2026-12-05 18:27 UTC, main `1153900`, local
-    8.0558x, public PUBLIC_SCORE_PENDING; best repository submission, previous
+    8.0558x, public 8.06809; best repository submission, previous
     best 7.76736).
     Detail: [Status, Kaggle submissions](docs/wiki/Status.md#kaggle-submissions).
 - **The Track A and Track B packages have not been submitted.**
