@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from vqcc.dqi_decoder_model import Field, Params  # noqa: E402
 from vqcc.dqi_pmj_model import GF, j_level, level_decision  # noqa: E402
-from vqcc.dqi_pmjb_model import (Exec, Prog, chunk_bases, cv_bits, cv_bits_del, cv_compute,  # noqa: E402
+from vqcc.dqi_pmjb_model import (Exec, Prog, chunk_bases, cv_chain, cv_compute,  # noqa: E402
                                  cv_program, j_window, j_window_del, reverse_ops)
 
 
@@ -55,7 +55,7 @@ def build(m, K):
     P.xb(oa, [bits[m - 1][2]])
     P.xb(ob, [bits[m - 2][2], "!" + z0m])
     pre = len(P.ops)
-    cb, dl = cv_bits(P, X, m, oa, ob)
+    cb, dl = cv_chain(P, X, m, oa, ob), None
     s0 = len(P.ops)
     Cn, An, iG = cv_program(P, X, m, cb)
     s1 = len(P.ops)

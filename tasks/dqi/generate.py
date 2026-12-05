@@ -64,6 +64,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--inverse", choices=("auto", "codex", "kickmix"), default="auto")
     ap.add_argument("--bm", choices=("auto", "bennett", "slotfree"), default="auto",
                     help="BM family (DqiParams.bm); auto = the current default")
+    ap.add_argument("--decoder", choices=("auto", "slotfree", "pmjb"), default="auto",
+                    help="decoder family (DqiParams.decoder); auto = the current default")
+    ap.add_argument("--pmjb-m", type=int, default=None, help="pmjb block size (DqiParams.pmjb_m)")
     ap.add_argument("--bm-depth", default=None,
                     help="slot-free push-stack depth (DqiParams.bm_depth; 'exact' = t - 1, the "
                          "depth that never overflows: 34 for n = 70)")
@@ -120,6 +123,10 @@ def main(argv: list[str] | None = None) -> int:
         bm_kw["bm_dbits"] = None if args.bm_dbits == "exact" else int(args.bm_dbits)
     if args.bm_exact:
         bm_kw = dict(SLOTFREE_EXACT)
+    if args.decoder != "auto":
+        bm_kw["decoder"] = args.decoder
+    if args.pmjb_m is not None:
+        bm_kw["pmjb_m"] = args.pmjb_m
     params = DqiParams(m=args.m, n=args.n, degree=args.degree, inverse=args.inverse, **bm_kw)
     reduced = args.num_shots is not None
     salts = args.salts.split(",")

@@ -8,13 +8,16 @@ One op = one primitive of ``vqcc.dqi_circuit._Builder``:
   the target, deleted at once (the copy is erased by the same sequence: ``id``).
 * ``zt`` / ``zd``: zero-test tree, CNOT the flag into the bit, delete the tree.
 * ``ab`` / ``ad``: AND bit by ``init_and`` / ``del_and`` (chains for > 2 literals).
-* ``xb``: bit ^= AND(literals) with a Toffoli.  ``cx`` / ``sw``: CNOT / swap of words,
-  controlled ones with Toffolis / Fredkins; an uncontrolled word swap is a relabel.
+* ``xb``: bit ^= AND(literals) with a Toffoli; ``xw``: the same into bit 0 of a word (word ^= 1).  ``cx`` / ``sw``: CNOT / swap of words,
+  controlled ones with Toffolis / Fredkins; an uncontrolled word swap is 3 CNOTs per bit.
 
-Physical validity: the only measurements are those of measurement-based uncomputation
-(HMR of a register whose value is a known function of live registers, with the phase
-fix-up), and no classical control depends on any measurement outcome other than through
-those fix-ups.  No syndrome-dependent data is measured in the Z basis.
+Physical validity: the only measurements are X-basis HMRs of measurement-based uncomputation
+(a register whose value is a known function of live registers, with the phase fix-up) and
+the HMR of every released scratch register, which is |0> by construction (no fix-up; the
+model executor checks each release, and a dirty release would show up as a random phase in
+the shot-by-shot checks).  Every reset therefore follows an HMR.  Classical control reads only
+the E_j input bits and HMR outcomes (phase fix-ups).  No syndrome-dependent data is measured
+in the Z basis.
 """
 
 from __future__ import annotations
@@ -80,7 +83,15 @@ class Emitter:
             elif k == "al":
                 R[op[1]] = B.alloc(1 if prog.sizes.get(op[1], 12) == 1 else d)
             elif k == "fr":
-                b.free(R.pop(op[1]))
+                # the register is |0> by construction (the model checks every free); HMR it
+                # before release: on |0> the outcome has no effect (no fix-up), and it makes any
+                # junk visible as a random phase in the shot checks instead of being hidden by
+                # the next allocation's reset
+                qs = R.pop(op[1])
+                bits = b.alloc_bits(len(qs))
+                b.hmr(qs, bits)
+                b.free(bits)
+                b.free(qs)
             elif k == "xm":
                 _, t, x, y, ctrl = op
                 if not ctrl:
@@ -112,7 +123,12 @@ class Emitter:
             elif k == "sw":
                 _, x, y, ctrl = op
                 if not ctrl:
-                    R[x], R[y] = R[y], R[x]
+                    # physical swap (3 CNOTs per bit, no Toffoli): every name keeps its qubits,
+                    # so the syndrome registers stay the S registers and freed scratch is scratch
+                    for i in range(d):
+                        b.cx(R[x][i], R[y][i])
+                        b.cx(R[y][i], R[x][i])
+                        b.cx(R[x][i], R[y][i])
                 else:
                     c, done = self._ctrl_open(ctrl)
                     for i in range(d):
@@ -156,6 +172,27 @@ class Emitter:
                     for q in neg:
                         b.x(q)
                     done()
+            elif k == "xw":
+                _, w, lits = op
+                tq = R[w][0]               # the constant 1 is bit 0 (polynomial basis)
+                if not lits:
+                    b.x(tq)
+                elif len(lits) == 1:
+                    qs, neg = self._lits(lits)
+                    for q in neg:
+                        b.x(q)
+                    b.cx(qs[0], tq)
+                    for q in neg:
+                        b.x(q)
+                else:
+                    c, done = self._ctrl_open(lits[:-1])
+                    qs, neg = self._lits(lits[-1:])
+                    for q in neg:
+                        b.x(q)
+                    b.ccx(c, qs[0], tq)
+                    for q in neg:
+                        b.x(q)
+                    done()
             elif k == "or":
                 raise NotImplementedError("oracle ops cannot be emitted")
             else:
@@ -182,3 +219,46 @@ class Emitter:
         for q in neg:
             b.x(q)
         done()
+
+
+def build_pmjb(B):
+    """Decoder "pmjb" on a ``_Builder``: J stage (block-Moebius, m = B.p.pmjb_m) forward on the
+    syndrome tape, in-place continuants -> (Lambda, Omega), the unchanged Chien scan, then both
+    programs reversed.  Returns the finished circuit."""
+
+    from vqcc.dqi_decoder_model import Field, Params
+    from vqcc.dqi_pmj_model import GF
+    from vqcc.dqi_pmjb_model import build_continuants2, build_j_stage, reverse_ops, tape
+
+    p, b = B.p, B.b
+    if (p.n, p.degree) != (70, 12):
+        raise ValueError("decoder='pmjb' is built for n=70, degree=12")
+    gf = GF(Field(Params()))
+    PJ, _ = build_j_stage(gf, p.n, p.pmjb_m)
+    PC, lam_n, om_n, _ = build_continuants2(p.n)
+    em = Emitter(B, {tape(i): B.S[i] for i in range(p.n)})
+    with b.mark("j_forward"):
+        em.run(PJ)
+    if B.stage("j_forward"):
+        return b.finish_circuit()
+    with b.mark("continuants"):
+        em.run(PC)
+    if B.stage("continuants"):
+        return b.finish_circuit()
+    lam = [em.R[x] for x in lam_n]
+    om = [em.R[x] for x in om_n]
+    for j in range(p.m):
+        with b.mark("chien"):
+            B.chien_position(j, lam, om)
+    if B.stage("chien"):
+        return b.finish_circuit()
+    with b.mark("continuants_rev"):
+        em.run(PC, reverse_ops(PC.ops))
+    if B.stage("continuants_rev"):
+        return b.finish_circuit()
+    with b.mark("j_reverse"):
+        em.run(PJ, reverse_ops(PJ.ops))
+    # the relabels (uncontrolled word swaps) are undone exactly by the reversed program
+    assert all(em.R[tape(i)] is B.S[i] for i in range(p.n))
+    B.stage("final")
+    return b.finish_circuit()

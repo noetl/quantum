@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from vqcc.dqi_decoder_model import Field, Params, omega  # noqa: E402
 from vqcc.dqi_pmj_model import GF, j_forward, sigma_omega_from_tape  # noqa: E402
-from vqcc.dqi_pmjb_model import build_continuants, cost, reverse_ops, run_tape, tape  # noqa: E402
+from vqcc.dqi_pmjb_model import build_continuants, build_continuants2, cost, reverse_ops, run_tape, tape  # noqa: E402
 from vqcc.dqi_slotfree_batch import decode_ok, sample  # noqa: E402
 
 
@@ -27,13 +27,14 @@ def main():
     ap.add_argument("--shots", type=int, default=5000)
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--costs", action="store_true")
+    ap.add_argument("--v2", action="store_true")
     ap.add_argument("--show", type=int, default=3)
     a = ap.parse_args()
     from dqi_slotfree_rates import weight_probs
     p = Params()
     f = Field(p)
     gf = GF(f)
-    P, lam, om, bits = build_continuants(p.n)
+    P, lam, om, bits = (build_continuants2 if a.v2 else build_continuants)(p.n)
     if a.costs:
         st, peak, at = cost(P)
         for k, c in st.items():

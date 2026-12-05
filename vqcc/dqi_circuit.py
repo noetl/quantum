@@ -72,6 +72,18 @@ class DqiParams:
     bm_dslack: int | None = 1
     bm_sslack: int | None = 0
     bm_dbits: int | None = 7  # D register width; None = exact (7 wraps only for <= 3 errors)
+    # decoder family: "auto" (= "slotfree": the BM options above) | "pmjb": round 5 packed
+    # J-fraction with block-Moebius chunks (vqcc/dqi_pmjb_model.py, vqcc/dqi_pmjb_circuit.py)
+    decoder: str = "auto"
+    pmjb_m: int = 5  # block size of the pmjb J stage
+
+    @property
+    def decoder_impl(self) -> str:
+        if self.decoder == "auto":
+            return "slotfree"
+        if self.decoder not in ("slotfree", "pmjb"):
+            raise ValueError(f"unknown decoder {self.decoder!r}")
+        return self.decoder
 
     @property
     def bm_impl(self) -> str:
@@ -166,7 +178,8 @@ class DqiParams:
                 "multiplier": self.mul_impl, "chien": self.chien_impl,
                 "omega_inverse": ("copy_recompute" if codex and self.inverse_streamed_impl
                                   else self.omega_inverse_impl),
-                "bm_bound": self.bm_bound_impl, "bm": self.bm_impl,
+                "bm_bound": self.bm_bound_impl, "bm": self.bm_impl, "decoder": self.decoder_impl,
+                **({"pmjb_m": self.pmjb_m} if self.decoder_impl == "pmjb" else {}),
                 **({"bm_depth": self.slotfree_options.depth, "bm_dslack": self.bm_dslack,
                     "bm_sslack": self.bm_sslack, "bm_dbits": self.bm_dbits} if self.bm_impl == "slotfree" else {})}
 
@@ -397,6 +410,10 @@ class _Builder:
             fn()
 
     def build(self) -> km.Circuit:
+        if self.p.decoder_impl == "pmjb":
+            from vqcc.dqi_pmjb_circuit import build_pmjb
+
+            return build_pmjb(self)
         if self.p.bm_impl == "slotfree":
             return self.build_slotfree()
         p, b = self.p, self.b

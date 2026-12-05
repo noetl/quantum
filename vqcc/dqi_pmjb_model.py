@@ -1002,6 +1002,77 @@ def _gap_step(P, k, X, A, B, iG, G):
     return _merge_ig(P, ig, iG, G)
 
 
+def _cv_step(P, k, X, A, B, iG, lit, G, PG):
+    """Merged head-first slot k.  ``lit`` = R xor G (active rows).  Regular rows: words
+    (gamma, beta) = X[2k], X[2k+1]; gap rows (G): [0, gamma, beta1, beta2] = X[2k..2k+3]
+    (slot k+1 is a no-op for them).  Shared c-scaling and v-row; gap adds the v2-row."""
+
+    if G:
+        P.sw(X[2 * k], X[2 * k + 1], (G,))          # gap: X[2k] = gamma, X[2k+1] = 0
+        P.sw(X[2 * k + 1], X[2 * k + 2], (G,))      # gap: X[2k+1] = beta1, X[2k+2] = 0
+    g_, b_ = X[2 * k], X[2 * k + 1]
+    c = _c_and_scale(P, g_, iG, B, lit, k) if k >= 1 else None
+    ig = _new_ig(P, g_, iG, c, lit)
+    if c is not None:                  # c sits in B[0] (b'_0 = 1) or B[1] (after a gap)
+        P.cx(c, B[0], (lit, "!" + PG) if PG else (lit,))
+        if PG:
+            P.cx(c, B[1], (lit, PG))
+        P.free(c)
+    vr = P.fresh("v")
+    P.alloc(vr)
+    P.mk(vr, b_, ig)
+    P.xm(b_, vr, g_)                   # beta -> 0 (active rows), vr = v (0 elsewhere)
+    if G:
+        b2w, z = X[2 * k + 3], X[2 * k + 2]
+        v2 = P.fresh("v2")
+        P.alloc(v2)
+        P.xm(v2, b2w, ig, (G,))
+        P.xm(b2w, v2, g_)              # gap: beta2 -> 0
+        ext = [z] + A                  # z = 0 on gap rows
+        rot_left(P, ext, 1, (G,))
+        As = lambda l: ext[l + 1]      # noqa: E731
+    else:
+        As = lambda l: A[l]            # noqa: E731
+    for j in range(k):                 # into B[j]: regular new_(j+2), gap new_(j+3)
+        if j + 1 <= k - 1:
+            P.cx(B[j], As(j + 1), (lit,))
+        P.xm(B[j], vr, As(j))
+        if G:
+            P.xm(B[j], v2, As(j - 1))
+    if G:
+        rot_right(P, ext, 1, (G,))
+    if k >= 1:                         # new_1 = a_1 + v -> b_
+        P.cx(b_, A[0], (lit,))
+    P.cx(b_, vr)
+    if G:                              # gap new_2 = a_2 + v1 a_1 + v2 -> b2w
+        if k >= 2:
+            P.cx(b2w, A[1], (G,))
+        if k >= 1:
+            P.xm(b2w, vr, A[0], (G,))
+        P.cx(b2w, v2)
+        P.cx(v2, b2w, (G,))
+        if k >= 2:
+            P.cx(v2, A[1], (G,))
+        if k >= 1:
+            P.xm(v2, vr, A[0], (G,))
+        P.free(v2)
+    P.cx(vr, b_, (lit,))
+    if k >= 1:
+        P.cx(vr, A[0], (lit,))
+    P.free(vr)
+    P.ix(g_, ig)                       # gamma -> 0 -> const 1
+    P.xw(g_, (lit,))
+    return _merge_ig(P, ig, iG, lit)
+
+
+def _cv_gap_layout(P, k, X, A, B, G):
+    """Gap rows: (X[2k], X[2k+1], X[2k+3]) = (1, new_1, new_2) -> (new_2, 1, new_1); A <-> B."""
+    P.sw(X[2 * k], X[2 * k + 1], (G,))
+    P.sw(X[2 * k], X[2 * k + 3], (G,))
+    for l in range(k):
+        P.sw(A[l], B[l], (G,))
+
+
 def cv_program(P: Prog, X, m, bits):
     """In-place: X (J'd window, 2m+2 words) -> (Cn [m names], An [m+1 names], iG name).
 
@@ -1020,16 +1091,25 @@ def cv_program(P: Prog, X, m, bits):
             P.zt(z0, X[2 * k])
             rl = (["!" + ins] if ins else []) + ["!" + z0] + ([al[k - 1]] if k else [])
             R, Rl = P.new_and("R", rl)
-            iG = _reg_step(P, k, X, A, B, iG, R, off[k - 2] if k >= 2 else None)
-            P.del_and(R, Rl)
-            P.zd(z0, X[2 * k])          # R rows: const 1; others: untouched
-            P.free(z0)
             Gs, Gl = P.new_and("Gs", [off[k]] + ([al[k - 1]] if k else []))
-            iG = _gap_step(P, k, X, A, B, iG, Gs)
+            act = P.fresh("act")
+            P.alloc(act, 1)
+            P.xb(act, [R])
+            P.xb(act, [Gs])
+            P.del_and(R, Rl)
+            iG = _cv_step(P, k, X, A, B, iG, act, Gs, off[k - 2] if k >= 2 else None)
+            # act = R xor Gs: R now reads !ins & al & !Gs & !z0 (regular rows: X[2k] = 1)
+            P.xb(act, [Gs])
+            P.xb(z0, [Gs])              # gap rows: X[2k] = 1 now
+            P.xb(act, (["!" + ins] if ins else []) + ["!" + z0, "!" + Gs] + ([al[k - 1]] if k else []))
+            P.free(act)
+            P.zd(z0, X[2 * k])
+            P.free(z0)
+            _cv_gap_layout(P, k, X, A, B, Gs)
             P.del_and(Gs, Gl)
             route = ("!" + al[k],)
         else:
-            iG = _reg_step(P, k, X, A, B, iG, bits["ob"], off[m - 2])
+            iG = _cv_step(P, k, X, A, B, iG, bits["ob"], None, off[m - 2])
             route = (bits["rm"],)
         A1 = [X[2 * k + 1]] + B
         B1 = [X[2 * k]] + A
@@ -1212,6 +1292,147 @@ def build_continuants(n: int = 70):
         names[k] = (A, B)
         A, B = A1, B1
     # Omega = Gamma * B (in place), then Gamma erased by Omega_0 (Omega_1 if level 0 is a gap)
+    P.stage("cont-omega")
+    ig = P.fresh("ig")
+    P.alloc(ig)
+    P.iv(ig, S)
+    for r in B:
+        tt = P.fresh("t")
+        P.alloc(tt)
+        P.mk(tt, S, r)
+        P.xm(r, tt, ig)
+        P.sw(r, tt)
+        P.free(tt)
+    P.idl(ig, S)
+    P.free(ig)
+    P.cx(S, B[0], ("!" + offs[0],))
+    P.cx(S, B[1], (offs[0],))
+    P.free(S)
+    L0 = "L0"
+    P.alloc(L0)
+    P.xw(L0, ())
+    return P, [L0] + A, B, dict(z0=z0s, off=offs, z1=z1tmp)
+
+
+def _ct_step(P, s, W, A, B, S, R, G, PG):
+    """Merged tail-first slot s.  Regular rows (R): words (gamma, beta) = W[2s], W[2s+1],
+    M <- (x + v) M + c M_prev.  Gap rows (G, block at levels s-1, s, slot s-1 a no-op for them):
+    words [0, gamma, beta1, beta2] = W[2s-2..2s+1], M <- (x^2 + v1 x + v2) M + c M_prev, laid
+    out in the names after slot s-1.  Both share the c-scaling of B and the v-row; gap rows add
+    the v2-row on A shifted by one."""
+
+    D = len(A)
+    g_, b_ = W[2 * s], W[2 * s + 1]
+    act = P.fresh("act")
+    P.alloc(act, 1)
+    P.xb(act, [R])
+    if G:
+        b2w, mu = W[2 * s - 1], W[2 * s - 2]
+        P.xb(act, [G])
+        P.sw(W[2 * s - 1], W[2 * s], (G,))      # gap: W[2s] = gamma, W[2s-1] = beta1
+        P.sw(W[2 * s - 1], W[2 * s + 1], (G,))  # gap: W[2s+1] = beta1, W[2s-1] = beta2
+    ig, vr = P.fresh("ig"), P.fresh("v")
+    P.alloc(ig)
+    P.iv(ig, g_, (act,))
+    if D:
+        c, ic = P.fresh("c"), P.fresh("ic")
+        P.alloc(c)
+        P.mk(c, S, ig)                          # c = Gamma / gamma (0 off act)
+        P.alloc(ic)
+        P.iv(ic, c)
+        _scale_inplace(P, B, c, ic, (act,))
+        P.idl(ic, c)
+        P.free(ic)
+        P.xm(S, c, g_)                          # Gamma = c gamma -> 0
+        P.cx(c, B[0], (act, "!" + PG) if PG else (act,))
+        if PG:
+            P.cx(c, B[1], (act, PG))
+        P.free(c)
+    P.alloc(vr)
+    P.mk(vr, b_, ig)
+    P.xm(b_, vr, g_)                            # beta -> 0, vr = v (v1 on gap rows)
+    if G:
+        v2 = P.fresh("v2")
+        P.alloc(v2)
+        P.xm(v2, b2w, ig, (G,))
+        P.xm(b2w, v2, g_)                       # gap: beta2 -> 0 (v2 = 0 elsewhere)
+        ext = [mu] + A                          # gap rows: mu = 0
+        rot_left(P, ext, 1, (G,))               # gap view: As[l] = A[l+1], As[-1] = A[0]
+        As = lambda l: ext[l + 1]               # noqa: E731
+    else:
+        As = lambda l: A[l]                     # noqa: E731
+    for j in range(D):                          # new into B[j]: regular new_{j+2}, gap new_{j+3}
+        if j + 1 <= D - 1:
+            P.cx(B[j], As(j + 1), (act,))
+        P.xm(B[j], vr, As(j))
+        if G:
+            P.xm(B[j], v2, As(j - 1))
+    if G:
+        rot_right(P, ext, 1, (G,))
+    if D:                                       # new_1 = a_1 + v (both kinds) -> b_
+        P.cx(b_, A[0], (act,))
+    P.cx(b_, vr)
+    if G:                                       # gap new_2 = a_2 + v1 a_1 + v2 -> b2w
+        if D >= 2:
+            P.cx(b2w, A[1], (G,))
+        if D >= 1:
+            P.xm(b2w, vr, A[0], (G,))
+        P.cx(b2w, v2)
+        P.cx(v2, b2w, (G,))
+        if D >= 2:
+            P.cx(v2, A[1], (G,))
+        if D >= 1:
+            P.xm(v2, vr, A[0], (G,))
+        P.free(v2)
+    P.cx(vr, b_, (act,))
+    if D:
+        P.cx(vr, A[0], (act,))
+    P.free(vr)
+    P.cx(S, g_, (act,))                         # Gamma <- gamma
+    P.idl(ig, g_, (act,))
+    P.free(ig)
+    P.cx(g_, S, (act,))
+    P.xw(g_, (act,))                            # gamma -> const 1
+    if G:   # gap layout: (W[2s-1], W[2s], W[2s+1]) = (new_1, new_2, 1), new_(>=3) -> A, a -> B
+        P.sw(W[2 * s - 1], b_, (G,))            # (new_2, 1, new_1) -> (new_1, 1, new_2)
+        P.sw(g_, b_, (G,))                      # -> (new_1, new_2, 1)
+        for l in range(D):
+            P.sw(A[l], B[l], (G,))
+        P.xb(act, [G])
+    P.xb(act, [R])
+    P.free(act)
+
+
+def build_continuants2(n: int = 70):
+    """``build_continuants`` with merged regular/gap slots (same interface and semantics)."""
+
+    P = Prog()
+    t = n // 2
+    W = [tape(i) for i in range(n)]
+    z0s, offs, z1tmp = [], [], []
+    for k in range(t):
+        ins = offs[k - 1] if k else None
+        z0, z1 = P.fresh("cz0"), P.fresh("cz1")
+        P.alloc(z0, 1)
+        P.alloc(z1, 1)
+        P.zt(z0, W[2 * k])
+        P.zt(z1, W[2 * k + 1])
+        o, _ = P.new_and("coff", [z0, "!" + z1] + (["!" + ins] if ins else []))
+        z0s.append(z0)
+        offs.append(o)
+        z1tmp.append(z1)
+    P.stage("cont")
+    S = "Sg"
+    P.alloc(S)
+    A, B = [], []
+    for s in reversed(range(t)):
+        ins = offs[s - 1] if s else None
+        R, Rl = P.new_and("cR", (["!" + ins] if ins else []) + ["!" + z0s[s]])
+        PG = offs[s + 1] if s + 2 < t else None
+        G = offs[s - 1] if (s >= 1 and s + 1 < t) else None
+        _ct_step(P, s, W, A, B, S, R, G, PG)
+        P.del_and(R, Rl)
+        A, B = [W[2 * s + 1]] + B, [W[2 * s]] + A
     P.stage("cont-omega")
     ig = P.fresh("ig")
     P.alloc(ig)
