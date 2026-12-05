@@ -56,6 +56,7 @@ class InvSqrtParams:
     drop: tuple[int, ...] = (0, 6)          # lowest row index kept, per level j = 0..d-1
     phase_bits: int = 37                    # F: resolution of the applied phase, 2**-F turns
     offsets: int = 4                        # search +-offsets around the b_0 trim estimate
+    joint: int = 1                          # refit only: also try b_1, b_2 +-joint ulp per interval
 
     def __post_init__(self):
         if len(self.f) != self.degree + 1 or len(self.drop) != self.degree:
@@ -184,8 +185,12 @@ def _fit_tables(params: InvSqrtParams) -> list[np.ndarray]:
     return tables
 
 
-def _trim_b0(params: InvSqrtParams, tables: list[np.ndarray]) -> list[np.ndarray]:
-    """Trim b_0 per interval against the exact model (float64; only used when refitting)."""
+def _trim_b0(params: InvSqrtParams, tables: list[np.ndarray], with_ratio: bool = False):
+    """Trim b_0 per interval against the exact model (float64; only used when refitting).
+
+    With ``with_ratio`` also returns the per-interval worst (phase error / tolerance)
+    (inf for addresses that never occur).  The b_0 choice minimises the worst phase error ratio
+    exactly (including the truncation of theta)."""
 
     k = params.k
     x = np.arange(1, MAX_X + 1, dtype=np.int64)
@@ -204,10 +209,11 @@ def _trim_b0(params: InvSqrtParams, tables: list[np.ndarray]) -> list[np.ndarray
     centre[keys] = np.round(-(hi_ + lo_) / 2.0 * 2.0**params.f[0]).astype(np.int64)
     best_ratio = None
     best_off = np.zeros(1 << k, dtype=np.int64)
-    scale = 2.0**PRECISION_BITS / gy
     for delta in range(-params.offsets, params.offsets + 1):
         off = centre[A] + delta
-        ratio = np.abs(dy0 + off * 2.0 ** -params.f[0]) * scale
+        # exact objective: the phase error (with the truncation of y << s to F bits) / tolerance
+        err_t, tol_t = error_ratio(params, x, theta_of(params, s, R[0] + off))
+        ratio = np.abs(err_t) / tol_t
         per = np.maximum.reduceat(ratio[order], starts)
         if best_ratio is None:
             best_ratio = per.copy()
@@ -218,13 +224,45 @@ def _trim_b0(params: InvSqrtParams, tables: list[np.ndarray]) -> list[np.ndarray
             best_off[keys[better]] = centre[keys[better]] + delta
     tables = [t.copy() for t in tables]
     tables[0] = np.maximum(tables[0] + best_off, 0)
-    return tables
+    if not with_ratio:
+        return tables
+    ratio_full = np.full(1 << k, np.inf)
+    ratio_full[keys] = best_ratio
+    return tables, ratio_full
+
+
+def _joint_round(params: InvSqrtParams, tables: list[np.ndarray]) -> list[np.ndarray]:
+    """Per interval, pick the (b_1, b_2) integers within +-joint ulp of the independently rounded
+    ones (b_0 re-trimmed for each choice) that minimise the worst error of the exact model."""
+
+    r = params.joint
+    best = None
+    for d1 in range(-r, r + 1):
+        for d2 in range(-r, r + 1):
+            cand = [t.copy() for t in tables]
+            cand[1] = np.maximum(cand[1] + d1, 0)
+            if params.degree >= 2:
+                cand[2] = np.maximum(cand[2] + d2, 0)
+            elif d2:
+                continue
+            cand, ratio = _trim_b0(params, cand, True)
+            if best is None:
+                best = [cand, ratio]
+            else:
+                better = ratio < best[1]
+                for j in range(len(cand)):
+                    best[0][j] = np.where(better, cand[j], best[0][j])
+                best[1] = np.where(better, ratio, best[1])
+    return best[0]
 
 
 def refit_tables(params: InvSqrtParams) -> list[np.ndarray]:
     """Fit and trim the quantised coefficient tables from scratch (float64 Remez fit)."""
 
-    return _trim_b0(params, _fit_tables(params))
+    tables = _fit_tables(params)
+    if params.joint > 0:
+        return _joint_round(params, tables)
+    return _trim_b0(params, tables)
 
 
 # ----------------------------------------------------------------------------------------
@@ -242,6 +280,8 @@ def params_key(params: InvSqrtParams) -> dict:
            "offsets": params.offsets,
            # the row scheme changes the model (variable, rounding), so it is part of the key
            "rows": "balanced-round"}
+    if params.joint:
+        key["joint"] = params.joint
     return key
 
 

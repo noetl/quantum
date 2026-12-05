@@ -145,7 +145,7 @@ class ModelAndCircuitTests(unittest.TestCase):
 # 7711afb13a720297cebc0026ae2373d8d7557894ea63b00e7263898ce2380f0e).  The canonical
 # fingerprint (SSA-style: every classical-bit write gets a fresh id; immune to the builder's
 # free-list reuse order) is identical on every machine.
-FROZEN_CANONICAL_FINGERPRINT = "118df87397753aabd75facb63e2cb18de9af07d46247d9a0c44929cb1319eb72"
+FROZEN_CANONICAL_FINGERPRINT = "b5299c773ac65e02ff7dc65e0b2f0e7af3eab6071f684fa9376b86943218683c"
 
 
 @unittest.skipIf(km is None, "kickmix is not installed")
