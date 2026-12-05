@@ -178,8 +178,14 @@ class Run:
         r, b, c = self.shape
         t0 = time.time()
         src = _load(Path(self.args.src).expanduser())
-        init = cm.merge_init(src["U"], src["w"], r, b, c)
+        a = self.args
+        init = cm.merge_init(src["U"], src["w"], r, b, c, eig_per_dir=a.eig_per_dir,
+                             max_size=a.max_size or None)
         u, w = init["U"], init["w"]
+        if a.init_noise > 0:  # multistart: relative Gaussian perturbation of the vectors
+            rng = np.random.default_rng(a.seed)
+            u = u + a.init_noise * rng.standard_normal(u.shape) / np.sqrt(u.shape[-1])
+            u = u / np.linalg.norm(u, axis=-1, keepdims=True)
         model = self.model()
         e_somp = model.err_mha(u, w)
         core = cm.solve_core(gpu.packed_target_numpy(self.target()), u, c)
@@ -193,7 +199,8 @@ class Run:
         woff = cm.offsets_from(src["U"], src["w"], src["Woff"], uu, ww)
         gpu.save_state(path, uu, ww, woff, e, [])
         self.res["init"] = {"err2_pursuit": e_somp, "err2_core": e_core, "err2": e,
-                            "lam_h2": lam_h2(ww), "clusters": init["clusters"],
+                            "lam_h2": lam_h2(ww), "clusters": init["clusters"], "max_size": a.max_size,
+                            "eig_per_dir": a.eig_per_dir, "init_noise": a.init_noise, "seed": a.seed,
                             "seconds": time.time() - t0}
         self.save_res()
         self.log(f"init: weight-only GPU LM {self.args.init_wsteps} -> {e:.4f} mHa, lam_h2 "
@@ -396,6 +403,11 @@ def main(argv=None) -> int:
     ap.add_argument("--stages", default="init,fit,lmq,table")
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--init-wsteps", type=int, default=30, help="weight-only LM after init")
+    ap.add_argument("--max-size", type=int, default=0, help="merge cluster size cap (0: none)")
+    ap.add_argument("--eig-per-dir", type=int, default=3, help="merge_init eigenvector atoms")
+    ap.add_argument("--init-noise", type=float, default=0.0,
+                    help="multistart: relative noise on the merged unit vectors (0: none)")
+    ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--phases", default="0:1500,1e-7:1500,5e-7:8000", help="mu:max_steps,...")
     ap.add_argument("--plateau", default="400:0.002",
                     help="WINDOW:REL end a phase when err2 fell < REL (relative) in WINDOW steps")
