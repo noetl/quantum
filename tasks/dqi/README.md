@@ -390,6 +390,38 @@ shot); the batch model counts it as a failure although it is wrong only with pro
   Probe (300 shots, weights 20-35): Omega' decode 300/300, recurrence 300/300; before convergence
   the erasure alignment is static (`L = ceil((r+1)/2)`) on 16,342 of 16,350 steps, so the
   estimated net is ~1.3-1.45x (+~100k T for Q ~1,360).
+* **Clifford scan** (`scripts/dqi_clifford_scan_probe.py`, 100,000 verifier shots).
+  - The claim holds: with R = Omega / Lam' mod Lam held next to Lam, R(x_j) = e_j at every root
+    (100,000 / 100,000 shots).
+  - The phase is then CZ(flag, R(x_j) bit k), classically conditioned on M_j bit k. It matches the
+    verifier phase at all 4095 positions on 1,000 / 1,000 shots.
+  - The scan would cost 11 T/position: 45,045 T instead of 327,600.
+  - Getting R is the obstacle. It needs a modular inversion mod Lam (EEA class), plus workspace
+    the slot-free base does not have.
+    - Freeing S_35..69 by an extended in-place Omega costs 1,295 products per run.
+    - The half-size Bezout of (E, O), with Lam = E^2 + x O^2, costs about 1,350 products and 74 words.
+    - Omega * Psi mod Lam costs about 2,590 products.
+  - Best route even with free workspace: 8.1x (R) or 9.6x (Psi-scan, 23 T/position, still needs
+    about 39-74 more words).
+  - Only Codex's SolveO claim (1,020 products) would give a win (13.3x).
+* **SolveO** (`scripts/dqi_solveo_probe.py`), the Codex in-place division A O == B mod Lam.
+  - Correct on every square-free locator over GF(8) and GF(16) (11,210 cases), and on 2,000 full shots.
+  - Two applications cost 4,930 products (4,173 with the shared inverse), even with
+    data-dependent alignment counted as free and with workspace. An in-place version adds about 1,955.
+  - That is 3.6-5.3x over the 1,150 the Clifford scan needs.
+* **Right-to-left prepend transducer** (`scripts/dqi_kprepend_probe.py`), the narrow ~950-qubit family.
+  - Prepending a symbol to the continued-fraction tape is a bounded-state transducer. It pushes a
+    determinant-x Moebius map through the partial denominators. Its states are the two families
+    z -> (lam z + a)/x and z -> kap x z/(1 + rho z), with 10 transition cases, merges included.
+  - The output/input word offset is 0 or +2.
+  - It equals re-encoding from scratch on every tape over GF(4) (n <= 8), GF(8) (n <= 5) and GF(16)
+    (n <= 4): 1.57M prepends. On 300 full shots: 20,700 rounds.
+  - The tape end uses an exact-series flush that is not reduced to word operations.
+  - The generic block (93% of the 1,173 block visits per shot) needs a fresh field inversion
+    (rho' = 1/c) and about 11 products. Codex's "2 products, no inversion per junction" is not
+    reproduced. Stage A costs roughly 0.65-1.2M T per direction instead of 122k.
+  - Family projection at Q ~950: about 7.9-12.5x. That is no better than the block-Moebius PMJ
+    estimate (13.4-13.9x at Q ~1,005-1,053); both are unbuilt.
 
 ## Cost (round 2): predicted vs measured (`build_dqi_circuit(stop_after=...)`, static counts = verifier T)
 
