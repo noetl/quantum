@@ -160,6 +160,15 @@ class DecoderOptionTests(unittest.TestCase):
         self.assertEqual(self.params("--pmjb-m", "4").variant()["pmjb_m"], 4)
         self.assertEqual(self.params("--decoder", "pmjb", "--pmjb-m", "22").pmjb_m, 22)
 
+    def test_pmjb_rev_and_qcap(self):
+        from vqcc.dqi_circuit import ROUND5, DqiParams
+        p = self.params()
+        self.assertEqual((p.pmjb_rev, p.pmjb_qcap), (6, 1048))
+        self.assertEqual(self.params("--pmjb-rev", "5"), DqiParams(**ROUND5))
+        self.assertEqual(self.params("--pmjb-qcap", "1050").pmjb_qcap, 1050)
+        self.assertIsNone(self.params("--pmjb-qcap", "none").pmjb_qcap)
+        self.assertEqual(self.params("--pmjb-rev", "6", "--pmjb-qcap", "none").pmjb_rev, 6)
+
     def test_conflicts_and_bad_values_are_refused(self):
         for argv in (["--decoder", "pmjb", "--bm-depth", "2"],
                      ["--decoder", "pmjb", "--bm-exact"],
@@ -167,6 +176,9 @@ class DecoderOptionTests(unittest.TestCase):
                      ["--decoder", "bm", "--pmjb-m", "4"],
                      ["--bm-dbits", "8", "--pmjb-m", "4"],
                      ["--pmjb-m", "4", *SMALL],
+                     ["--decoder", "bm", "--pmjb-rev", "5"], ["--pmjb-qcap", "1048", *SMALL],
+                     ["--pmjb-rev", "5", "--pmjb-qcap", "1048"], ["--pmjb-qcap", "low"],
+                     ["--bm-depth", "2", "--pmjb-qcap", "none"],
                      ["--bm-depth", "deep"],
                      ["--pmjb-m", "0"], ["--pmjb-m", "-3"], ["--pmjb-m", "1"],
                      ["--pmjb-m", "8"], ["--pmjb-m", "10"], ["--pmjb-m", "23"], ["--pmjb-m", "33"]):

@@ -286,5 +286,55 @@ class Mul42Circuit(unittest.TestCase):
             self.assertFalse(phase.any())
 
 
+@unittest.skipIf(km is None, "kickmix not installed")
+class CMul63Circuit(unittest.TestCase):
+    """dqi round 6 ``ixor_cmul63``: target ^= ctrl * x * y, 63 Toffoli, 4 extra qubits."""
+
+    def test_groups(self):
+        groups = gm.ctrl_groups(gm.MUL42_TRIPLES)
+        self.assertEqual([len(b) for b, _ in groups], [3] * 7)
+        self.assertEqual(sum(len(t) for _, t in groups), 42)
+
+    def test_random_against_field(self):
+        field = km.GF2Field(12)
+        b = km.CircuitBuilder()
+        x = b.create_quantum_register(12, "x")
+        y = b.create_quantum_register(12, "y")
+        t = b.create_quantum_register(12, "t")
+        c = b.create_quantum_register(1, "c")
+        base = b.num_allocated_qubits
+        gm.ixor_cmul63(b, c[0], x, y, t, field=field)
+        circuit = b.finish_circuit()
+        self.assertEqual(b.num_allocated_qubits, base)
+        self.assertEqual(circuit.num_qubits - base, 4)
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like, gm.CMUL63_TOFFOLI)
+        rng = np.random.default_rng(21)
+        n = 20000
+        xs, ys, ts = (rng.integers(0, 4096, size=n) for _ in range(3))
+        xs[:4096] = np.arange(4096)
+        cs = rng.integers(0, 2, size=n)
+        sim = km.Simulator(batch_size=n, seed=4)
+        sim.use_same_registers_as(circuit)
+        for r, v in ((x, xs), (y, ys), (t, ts)):
+            sim.write_across_shots(r, _bits(v, 12))
+        sim.write_across_shots(c, cs[None, :].astype(np.bool_))
+        sim.do(circuit)
+        ox, oy, ot = (_ints(sim.read_across_shots(r)) for r in (x, y, t))
+        expect = np.array([int(t0) ^ (field.mul(int(a), int(b0)) if cc else 0)
+                           for t0, a, b0, cc in zip(ts, xs, ys, cs)])
+        self.assertTrue(np.array_equal(ox, xs) and np.array_equal(oy, ys), "operands changed")
+        self.assertTrue(np.array_equal(sim.read_across_shots(c)[0], cs.astype(bool)))
+        self.assertTrue(np.array_equal(ot, expect))
+        self.assertFalse(sim.read_phase_flipped_across_shots().any(), "phase garbage")
+
+    def test_distinct_qubits(self):
+        field = km.GF2Field(12)
+        b = km.CircuitBuilder()
+        x = b.create_quantum_register(12, "x")
+        y = b.create_quantum_register(12, "y")
+        with self.assertRaises(ValueError):
+            gm.ixor_cmul63(b, x[0], x, y, b.create_quantum_register(12, "t"), field=field)
+
+
 if __name__ == "__main__":
     unittest.main()

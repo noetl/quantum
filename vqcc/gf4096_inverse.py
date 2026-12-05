@@ -523,36 +523,68 @@ def _stream_node(tape: _Tape, width: int, terms, linear=()) -> list[object]:
     return out
 
 
+def _norm_terms(tower_x):
+    """n = a*b + a^2 + v b^2 over the tower wires (a, b) of x."""
+    a, b = list(tower_x[:6]), list(tower_x[6:])
+    return ([(a, fx, b, fy, out) for fx, fy, out in _F64_RANK15],
+            _linear_terms(a, _F64_SQUARE_ROWS) + _linear_terms(b, _F64_V_SQUARE_ROWS))
+
+
+def _small_terms(norm):
+    """s = p*q + p^2 + q^2 in GF(8), n = (p, q)."""
+    p, q = norm[:3], norm[3:]
+    return ([(p, fx, q, fy, out) for fx, fy, out in _F8_TRIPLES],
+            _linear_terms(p, _F8_SQUARE_ROWS) + _linear_terms(q, _F8_SQUARE_ROWS))
+
+
+def _t_terms(small):
+    """t = s^6 = s^-1 in GF(8)."""
+    return ([(small, l, small, r, o) for l, r, o in _F8_INV_TERMS],
+            _linear_terms(small, _F8_INV_LINEAR_ROWS))
+
+
+def _mask_terms(mask, t):
+    m = [mask]
+    return [(m, 1, t, 1 << i, 1 << i) for i in range(3)], ()
+
+
+def _inv_norm_terms(norm, t):
+    """n^-1 = ((p+q) t, q t): forms over the six wires of n."""
+    return ([(norm, fx | (fx << 3), t, fy, out) for fx, fy, out in _F8_TRIPLES]
+            + [(norm, fx << 3, t, fy, out << 3) for fx, fy, out in _F8_TRIPLES]), ()
+
+
+def _streamed_inv_norm(tape: _Tape, tower_x: Sequence[object], mask: object) -> list[object]:
+    """Streamed nodes norm, small, t (masked: + mask AND t) and n^-1 (36 ANDs, +3 masked);
+    returns the n^-1 node (6 qubits; 18 held, 21 masked)."""
+
+    norm = _stream_node(tape, 6, *_norm_terms(tower_x))
+    small = _stream_node(tape, 3, *_small_terms(norm))
+    t = _stream_node(tape, 3, *_t_terms(small))
+    if mask is not None:
+        t = _stream_node(tape, 3, *_mask_terms(mask, t))
+    return _stream_node(tape, 6, *_inv_norm_terms(norm, t))
+
+
+def _y_terms(tower_x: Sequence[object], inv_norm: Sequence[object], out_map=None) -> list:
+    """y = ((a+b) n^-1, b n^-1): rank-one terms over the twelve tower wires of x and n^-1.
+    ``out_map`` (optional) rewrites each 12-bit tower output mask (e.g. into the polynomial
+    basis: the map is linear, so each term's mask maps on its own)."""
+
+    x12 = list(tower_x)
+    R15 = _F64_RANK15
+    terms = ([(x12, fx | (fx << 6), inv_norm, fy, out) for fx, fy, out in R15]
+             + [(x12, fx << 6, inv_norm, fy, out << 6) for fx, fy, out in R15])
+    if out_map is not None:
+        terms = [(l, lm, r, rm, out_map(o)) for l, lm, r, rm, o in terms]
+    return terms
+
+
 def _streamed_core(tape: _Tape, tower_x: Sequence[object], mask: object) -> list[object]:
     """The 66-AND tower inverse on tower coordinates, as streamed semantic nodes."""
 
-    a, b = list(tower_x[:6]), list(tower_x[6:])
-    R15 = _F64_RANK15
-    # n = a*b + a^2 + v b^2
-    norm = _stream_node(tape, 6, [(a, fx, b, fy, out) for fx, fy, out in R15],
-                        _linear_terms(a, _F64_SQUARE_ROWS) + _linear_terms(b, _F64_V_SQUARE_ROWS))
-    p, q = norm[:3], norm[3:]
-    # s = p*q + p^2 + q^2 in GF(8)
-    small = _stream_node(tape, 3, [(p, fx, q, fy, out) for fx, fy, out in _F8_TRIPLES],
-                         _linear_terms(p, _F8_SQUARE_ROWS) + _linear_terms(q, _F8_SQUARE_ROWS))
-    # t = s^6
-    t = _stream_node(tape, 3, [(small, l, small, r, o) for l, r, o in _F8_INV_TERMS],
-                     _linear_terms(small, _F8_INV_LINEAR_ROWS))
-    if mask is not None:
-        m = [mask]
-        t = _stream_node(tape, 3, [(m, 1, t, 1 << i, 1 << i) for i in range(3)])
-    # n^-1 = ((p+q) t, q t): forms over the six wires of n
-    inv_norm = _stream_node(
-        tape, 6,
-        [(norm, fx | (fx << 3), t, fy, out) for fx, fy, out in _F8_TRIPLES]
-        + [(norm, fx << 3, t, fy, out << 3) for fx, fy, out in _F8_TRIPLES])
-    # y = ((a+b) n^-1, b n^-1): forms over the twelve tower wires of x
-    x12 = list(tower_x)
-    y = _stream_node(
-        tape, 12,
-        [(x12, fx | (fx << 6), inv_norm, fy, out) for fx, fy, out in R15]
-        + [(x12, fx << 6, inv_norm, fy, out << 6) for fx, fy, out in R15])
-    return y
+    inv_norm = _streamed_inv_norm(tape, tower_x, mask)
+    return _stream_node(tape, 12, _y_terms(tower_x, inv_norm))
 
 
 def init_gf_inverse(
@@ -694,7 +726,12 @@ def del_gf_inverse(
     if tuple(x) != handle._x:
         raise ValueError("GF inverse handle must be deleted with its original input")
 
-    for action in reversed(handle._actions):
+    _undo_actions(builder, handle._actions)
+    handle._active = False
+
+
+def _undo_actions(builder, actions) -> None:
+    for action in reversed(actions):
         kind = action[0]
         if kind == "cx":
             builder.cx(action[1], action[2])
@@ -706,7 +743,86 @@ def del_gf_inverse(
             _node_delete(builder, action[1], action[2], action[3])
         else:  # pragma: no cover - internal corruption guard
             raise AssertionError(f"unknown inverse-tape action {kind!r}")
-    handle._active = False
+
+
+FUSED_EXTRA_QUBITS = 18
+"""Qubits :func:`xor_gf_inverse` holds on its tape besides ``x`` and ``target``: the streamed
+nodes norm 6, small 3, t 3, n^-1 6 (+ ``MASK_EXTRA`` = 3 with ``mask``).  The peak is one more:
+the rolling AND ancilla of the node products is not on the tape, so the emitted transient is
+19 (masked 22; ``vqcc.dqi_pmjb_model.cost``), and callers add 1."""
+
+
+def xor_gf_inverse(builder: km.CircuitBuilder, x: km.array, target: km.array,
+                   field: km.GF2Field, mask: object = None, lean: bool = False) -> None:
+    """``target ^= x^-1`` (``mask ? x^-1 : 0``); ``x`` is restored (dqi round 6).
+
+    The streamed in-place inverse (``init_gf_inverse(in_place=True, streamed=True)``) without
+    its 12-qubit output node: the 30 rank-one terms of ``y`` are streamed straight into
+    ``target`` (their tower output masks mapped to the polynomial basis, a linear map), so the
+    inverse never holds ``y``.  Then the inner nodes (n^-1, the mask node, t, small, norm) are
+    measurement-uncomputed in reverse order and ``x`` returns to the polynomial basis.  Same
+    66 ANDs (69 with ``mask``) as ``init`` + copy + ``del``; peak extra qubits 19 (22 masked)
+    instead of 31 (34).  ``lean=True``: at most 16 extra qubits (masked too) for 72 (78)
+    ANDs (``_lean_core``).  ``target`` must not share a qubit with ``x`` or ``mask``."""
+
+    _validate(field, x)
+    ts = list(target)
+    if len(ts) != len(x):
+        raise ValueError("target must have the field degree")
+    if set(ts) & set(x):
+        raise ValueError("target must not overlap x")
+    if mask is not None and (mask in set(x) or mask in set(ts)):
+        raise ValueError("mask must not be a qubit of x or target")
+    tape = _Tape(builder)
+    tower_x = list(x)
+    _apply_matrix_in_place(tape, tower_x, _TOWER_FROM_POLY_ROWS)
+    if lean:
+        _lean_core(builder, tower_x, ts, mask)
+        _undo_actions(builder, tape.actions)
+        return
+    inv_norm = _streamed_inv_norm(tape, tower_x, mask)
+    _node_compute(builder, ts, _y_terms(tower_x, inv_norm, _tower_to_poly_int), ())
+    if len(tape.qubits) != FUSED_EXTRA_QUBITS + (MASK_EXTRA if mask is not None else 0):
+        raise AssertionError("fused inverse allocation drift")
+    _undo_actions(builder, tape.actions)
+
+
+LEAN_EXTRA_QUBITS = 16
+"""Peak qubits of ``xor_gf_inverse(lean=True)`` besides ``x`` and ``target`` (masked or not)."""
+
+
+def _lean_core(builder, tower_x, target, mask) -> None:
+    """Lean schedule: s is deleted once t is made (masked: t too, once mask AND t is made), so
+    n^-1 and the y stream run with only n, t (or mask AND t) and n^-1 held; s (and t) are
+    recomputed to delete them at the end.  +6 ANDs (+9 masked), at most 16 extra qubits."""
+
+    def make(width, terms_linear):
+        out = list(builder.alloc_qubits(width))
+        _node_compute(builder, out, *terms_linear)
+        return out
+
+    def drop(node, terms_linear):
+        _node_delete(builder, node, *terms_linear)
+        builder.free(km.array(node))
+
+    norm = make(6, _norm_terms(tower_x))
+    small = make(3, _small_terms(norm))
+    t = make(3, _t_terms(small))
+    tt = t
+    if mask is not None:
+        tt = make(3, _mask_terms(mask, t))
+        drop(t, _t_terms(small))
+    drop(small, _small_terms(norm))
+    inv = make(6, _inv_norm_terms(norm, tt))
+    _node_compute(builder, list(target), _y_terms(tower_x, inv, _tower_to_poly_int), ())
+    drop(inv, _inv_norm_terms(norm, tt))
+    small = make(3, _small_terms(norm))
+    if mask is not None:
+        t = make(3, _t_terms(small))
+        drop(tt, _mask_terms(mask, t))
+    drop(t, _t_terms(small))
+    drop(small, _small_terms(norm))
+    drop(norm, _norm_terms(tower_x))
 
 
 # --------------------------------------------------------------------------------------

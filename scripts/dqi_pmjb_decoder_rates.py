@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 """Failure rates of the complete pmjb decoder model (J-stage + continuant op programs, exactly
-the programs the circuit emits) on verifier-distributed shots (dqi round 5).
+the programs the circuit emits) on verifier-distributed shots (dqi rounds 5 and 6).
 
     nice -n 10 python scripts/dqi_pmjb_decoder_rates.py --shots 1000000 --procs 8 \
         --seeds 20261204,20261205 --json ~/scratch/vqcc-runs/dqi4/pmjb-decoder-rates.json
+
+The programs follow ``DqiParams()`` (the default circuit: round 6, ``pmjb_rev=6`` with the
+``pmjb_qcap`` rewrite); ``--round5`` measures ``DqiParams(**ROUND5)``.  ``--compare`` runs
+both on the same shots and reports the rows where their outcome (dirty / wrong / ok)
+differs, plus the round-6 model probes (``Prog.probe``: the c-in-B and leftover-word
+assumptions), split by the round-5 outcome of the row.
 
 Every shot is classified the way the verifier would see the circuit (the circuit equals the
 model shot by shot: tests/test_dqi_pmjb.py, scripts/dqi_pmjb_full_check.py):
@@ -31,6 +37,7 @@ intervals.  Causes: the cap-1 J reference itself fails (inherent), the J stage g
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import math
 import multiprocessing as mp
@@ -46,19 +53,38 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from vqcc.dqi_decoder_model import Field, Params, chien_fast  # noqa: E402
 from vqcc.dqi_pmj_model import GF, j_forward, sigma_batch_regular, sigma_omega_from_tape  # noqa: E402
-from vqcc.dqi_pmjb_model import Exec, build_continuants2, build_j_stage, tape  # noqa: E402
+from vqcc.dqi_pmjb_model import (Exec, build_continuants2, build_j_stage,  # noqa: E402
+                                 lower_peaks, tape)
 
 RUN_SHOTS = 102_400
 _G: dict = {}
 
 
-def init(m, probs):
+def variant(round5=False):
+    """(rev, qcap) of ``DqiParams()`` (or ``DqiParams(**ROUND5)``)."""
+    from vqcc.dqi_circuit import ROUND5, DqiParams
+    d = DqiParams(decoder="pmjb", **(ROUND5 if round5 else {}))
+    return d.pmjb_rev, d.pmjb_qcap
+
+
+def programs(gf, n, m, rev, qcap):
+    PJ, info = build_j_stage(gf, n, m, rev=rev)
+    PC, lam, om, _ = build_continuants2(n, rev=rev)
+    if qcap is not None:
+        lower_peaks([PJ, PC], qcap)
+    return PJ, info, PC, lam, om
+
+
+def init(m, probs, round5=False, compare=False):
+    """Build the measured programs: ``DqiParams()``'s (``round5``: ROUND5's); ``compare``: the
+    default's first, then ROUND5's as the reference."""
     p = Params()
     f = Field(p)
     gf = GF(f)
-    PJ, info = build_j_stage(gf, p.n, m)
-    PC, lam, om, _ = build_continuants2(p.n)
-    _G.update(p=p, f=f, gf=gf, PJ=PJ, info=info, PC=PC, lam=lam, om=om, probs=probs)
+    vs = [variant(round5)] + ([variant(True)] if compare and not round5 else [])
+    progs = [programs(gf, p.n, m, rev, qcap) for rev, qcap in vs]
+    _G.update(p=p, f=f, gf=gf, variants=vs, progs=progs, probs=probs)
+    _G.update(zip(("PJ", "info", "PC", "lam", "om"), progs[0]))
 
 
 def ref_ok(f, gf, W, pos, w):
@@ -115,21 +141,29 @@ def work(task):
     tb = Tables(f)
     cseed = seed * 1000 + chunk
     S, pos, w, val = sample(f, np.random.default_rng(cseed), g["probs"], count, with_values=True)
-    ex = Exec(gf, count)
-    for i in range(p.n):
-        ex.word(tape(i), S[:, i])
-    ex.run(g["PJ"])
-    grow = np.stack([ex.R[x] for x in g["info"]["G"]], axis=1).sum(axis=1)
-    Wj = np.stack([ex.R[tape(i)] for i in range(p.n)], axis=1)
-    ex.run(g["PC"])
-    L = np.stack([ex.R[r] for r in g["lam"]], axis=1)
-    O = np.stack([ex.R[r] for r in g["om"]], axis=1)
-    dirty = ex.dirty.copy()
-    lam_ok = decode_ok(f, L, pos, w) & (L[:, 0] == 1)
-    om_ok = omega_ok(tb, L, O, S, p.t)
-    v_ok = values_ok(tb, L, O, pos, val)
-    ok = ~dirty & lam_ok & om_ok & v_ok
-    wrong = ~dirty & ~ok
+
+    def run_one(PJ, info, PC, lam, om):
+        ex = Exec(gf, count, probe=True)
+        for i in range(p.n):
+            ex.word(tape(i), S[:, i])
+        ex.run(PJ)
+        grow = np.stack([ex.R[x] for x in info["G"]], axis=1).sum(axis=1)
+        Wj = np.stack([ex.R[tape(i)] for i in range(p.n)], axis=1)
+        ex.run(PC)
+        L = np.stack([ex.R[r] for r in lam], axis=1)
+        O = np.stack([ex.R[r] for r in om], axis=1)
+        dirty = ex.dirty.copy()
+        lam_ok = decode_ok(f, L, pos, w) & (L[:, 0] == 1)
+        om_ok = omega_ok(tb, L, O, S, p.t)
+        v_ok = values_ok(tb, L, O, pos, val)
+        ok = ~dirty & lam_ok & om_ok & v_ok
+        return dict(grow=grow, Wj=Wj, L=L, O=O, dirty=dirty, lam_ok=lam_ok, om_ok=om_ok,
+                    v_ok=v_ok, ok=ok, wrong=~dirty & ~ok, viol=ex.viol, viol_first=ex.viol_first)
+
+    runs = [run_one(*pr) for pr in g["progs"]]
+    r0 = runs[0]
+    grow, Wj, L, O, dirty = r0["grow"], r0["Wj"], r0["L"], r0["O"], r0["dirty"]
+    lam_ok, om_ok, v_ok, ok, wrong = r0["lam_ok"], r0["om_ok"], r0["v_ok"], r0["ok"], r0["wrong"]
     ref, _ = j_forward(gf, S, 1)
     rok = ref_ok(f, gf, ref, pos, w)
     jmatch = np.all(Wj == ref, axis=1)
@@ -149,19 +183,53 @@ def work(task):
             c["phase_error"] = phase(dec, M) != phase(e, M)
             phase_err += c["phase_error"]
         cases.append(c)
-    return dict(shots=count, dirty=int(dirty.sum()), wrong=int(wrong.sum()),
-                phase_err=int(phase_err), lam_bad=int((~dirty & ~lam_ok).sum()),
-                omega_bad=int((~dirty & lam_ok & ~om_ok).sum()),
-                values_bad=int((~dirty & lam_ok & om_ok & ~v_ok).sum()),
-                clean_checked=int((~dirty).sum()), grow1=int((grow == 1).sum()),
-                grow2=int((grow >= 2).sum()), cases=cases)
+    out = dict(shots=count, dirty=int(dirty.sum()), wrong=int(wrong.sum()),
+               phase_err=int(phase_err), lam_bad=int((~dirty & ~lam_ok).sum()),
+               omega_bad=int((~dirty & lam_ok & ~om_ok).sum()),
+               values_bad=int((~dirty & lam_ok & om_ok & ~v_ok).sum()),
+               clean_checked=int((~dirty).sum()), grow1=int((grow == 1).sum()),
+               grow2=int((grow >= 2).sum()), cases=cases)
+    # probes of the measured program: violating rows, by the program's own outcome
+    pr = {}
+    for tag, bad in r0["viol"].items():
+        pr[f"{tag}_viol"] = int(bad.sum())
+        pr[f"{tag}_viol_clean_at_probe"] = int(r0["viol_first"][tag].sum())
+        pr[f"{tag}_viol_ok"] = int((bad & ok).sum())
+        pr[f"{tag}_viol_wrong"] = int((bad & wrong).sum())
+    out["probes"] = pr
+    if len(runs) > 1:
+        r5 = runs[1]
+        d5, w5 = r5["dirty"], r5["wrong"]
+        out["cmp"] = cmp = dict(
+            dirty_ref=int(d5.sum()), wrong_ref=int(w5.sum()),
+            dirty_both=int((dirty & d5).sum()), wrong_both=int((wrong & w5).sum()),
+            dirty_new=int((dirty & ~d5).sum()), dirty_gone=int((~dirty & d5).sum()),
+            wrong_new=int((wrong & ~w5).sum()), wrong_gone=int((~wrong & w5).sum()),
+            clean_value_diff=0, outcome_diff_rows=[])
+        both = ~dirty & ~r5["dirty"]
+        same = (np.all(L == r5["L"], axis=1) & np.all(O == r5["O"], axis=1)
+                & np.all(Wj == r5["Wj"], axis=1) & (grow == r5["grow"]))
+        cmp["clean_value_diff"] = int((both & ~same).sum())
+        cls = lambda r: np.where(r["dirty"], 2, np.where(r["wrong"], 1, 0))  # noqa: E731
+        c6, c5 = cls(r0), cls(r5)
+        names = ("ok", "wrong", "dirty")
+        diff = np.flatnonzero((c6 != c5) | (both & ~same)).tolist()
+        cmp["outcome_diff_rows"] = [dict(seed=cseed, row=i, measured=names[c6[i]],
+                                         ref=names[c5[i]]) for i in diff]
+        for tag, bad in r0["viol"].items():
+            for k, nm in enumerate(names):
+                cmp[f"{tag}_viol_ref_{nm}"] = int((bad & (c5 == k)).sum())
+    return out
 
 
 def merge(a, b):
     if a is None:
         return b
     for k, v in b.items():
-        a[k] = a[k] + v
+        if isinstance(v, dict):
+            a[k] = merge(a.get(k), v)
+        else:
+            a[k] = a.get(k, [] if isinstance(v, list) else 0) + v
     return a
 
 
@@ -210,6 +278,10 @@ def summary(r):
     out["decoder_fail_per_run"] = (r["dirty"] + r["wrong"]) / n * RUN_SHOTS
     out["checks"] = {k: r[k] for k in ("clean_checked", "lam_bad", "omega_bad", "values_bad",
                                        "grow1", "grow2")}
+    out["probes"] = r.get("probes", {})
+    if "cmp" in r:
+        out["compare_with_round5"] = {k: v for k, v in r["cmp"].items() if k != "outcome_diff_rows"}
+        out["compare_with_round5"]["outcome_diff_rows"] = len(r["cmp"]["outcome_diff_rows"])
     return out
 
 
@@ -221,6 +293,9 @@ def main():
     ap.add_argument("--m", type=int, default=5)
     ap.add_argument("--seeds", default="20261204", help="comma-separated seeds")
     ap.add_argument("--json")
+    ap.add_argument("--round5", action="store_true", help="measure DqiParams(**ROUND5)")
+    ap.add_argument("--compare", action="store_true",
+                    help="also run ROUND5 on the same shots and compare row by row")
     a = ap.parse_args()
     from dqi_slotfree_rates import weight_probs
     probs = weight_probs(Params())
@@ -235,20 +310,26 @@ def main():
             s += 1
     t0 = time.time()
     per = {s: None for s in seeds}
-    with mp.Pool(a.procs, initializer=init, initargs=(a.m, probs)) as pool:
+    with mp.Pool(a.procs, initializer=init, initargs=(a.m, probs, a.round5, a.compare)) as pool:
         for i, (task, r) in enumerate(zip(tasks, pool.imap(work, tasks))):
             per[task[0]] = merge(per[task[0]], r)
             if (i + 1) % 100 == 0:
                 print(f"{i + 1}/{len(tasks)} chunks, {time.time() - t0:.0f}s", flush=True)
     pooled = None
     for s in seeds:
-        pooled = merge(pooled, dict(per[s], cases=list(per[s]["cases"])))
-    res = dict(m=a.m, seeds=seeds, seconds=round(time.time() - t0, 1),
+        pooled = merge(pooled, copy.deepcopy(per[s]))
+    rev, qcap = variant(a.round5)
+    res = dict(m=a.m, pmjb_rev=rev, pmjb_qcap=qcap, compare=a.compare, seeds=seeds,
+               seconds=round(time.time() - t0, 1),
                per_seed={str(s): summary(per[s]) for s in seeds}, pooled=summary(pooled),
-               cases=pooled["cases"])
-    print(json.dumps({k: v for k, v in res.items() if k != "cases"}, indent=1))
+               cases=pooled["cases"],
+               outcome_diff_rows=pooled.get("cmp", {}).get("outcome_diff_rows", []))
+    print(json.dumps({k: v for k, v in res.items() if k not in ("cases", "outcome_diff_rows")},
+                     indent=1))
     for c in res["cases"]:
         print(c)
+    for c in res["outcome_diff_rows"]:
+        print("DIFF", c)
     if a.json:
         Path(a.json).expanduser().write_text(json.dumps(res, indent=1))
 

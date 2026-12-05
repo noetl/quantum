@@ -79,6 +79,7 @@ class Emitter:
     def run(self, prog, ops=None):
         B, b, R = self.B, self.b, self.R
         d = B.p.degree
+        rev = getattr(prog, "rev", 5)
         for op in (prog.ops if ops is None else ops):
             k = op[0]
             if k == "st":
@@ -108,6 +109,13 @@ class Emitter:
                     done()
                     B.mbu_sum(tmp, [(R[x], R[y])])
                     b.free(tmp)
+            elif k == "xq":
+                # round 6: controlled product without a held product (ixor_cmul63)
+                from vqcc.gf4096_mul import ixor_cmul63
+                _, t, x, y, ctrl = op
+                c, done = self._ctrl_open(ctrl)
+                ixor_cmul63(b, c, R[x], R[y], R[t], field=B.field)
+                done()
             elif k == "mk":
                 _, t, x, y = op
                 B.mul(R[x], R[y], R[t])
@@ -137,6 +145,16 @@ class Emitter:
                     for i in range(d):
                         b.cswap(c, R[x][i], R[y][i])
                     done()
+            elif k in ("iv", "id", "ix") and rev == 6:
+                # round 6: t ^= 1/a with the output node streamed straight into t (and the
+                # lean schedule where the op is flagged "lean"); same values
+                from vqcc.gf4096_inverse import xor_gf_inverse
+                t, a, ctrl = op[1], op[2], op[3]
+                lean = len(op) > 4 and op[4] == "lean"
+                c, done = self._ctrl_open(ctrl) if ctrl else (None, None)
+                xor_gf_inverse(b, R[a], R[t], B.field, mask=c, lean=lean)
+                if done:
+                    done()
             elif k in ("iv", "id", "ix"):
                 _, t, a, ctrl = op
                 if ctrl:
@@ -157,6 +175,9 @@ class Emitter:
             elif k in ("ab", "ad"):
                 _, bit, lits = op
                 self._and(R[bit][0], lits, k == "ab")
+            elif k == "wb":
+                _, bit, w = op
+                b.cx(R[w][0], R[bit][0])
             elif k == "xb":
                 _, bit, lits = op
                 if len(lits) == 1:
@@ -222,6 +243,19 @@ class Emitter:
         done()
 
 
+def pmjb_programs(p, gf):
+    """(J stage, continuants, Lambda names, Omega names) op programs of ``DqiParams`` p:
+    ``pmjb_m``, ``pmjb_rev`` and the ``pmjb_qcap`` rewrite (``lower_peaks``)."""
+
+    from vqcc.dqi_pmjb_model import build_continuants2, build_j_stage, lower_peaks
+
+    PJ, _ = build_j_stage(gf, p.n, p.pmjb_m, rev=p.pmjb_rev)
+    PC, lam_n, om_n, _ = build_continuants2(p.n, rev=p.pmjb_rev)
+    if p.pmjb_qcap is not None:
+        lower_peaks([PJ, PC], p.pmjb_qcap)
+    return PJ, PC, lam_n, om_n
+
+
 def build_pmjb(B):
     """Decoder "pmjb" on a ``_Builder``: J stage (block-Moebius, m = B.p.pmjb_m) forward on the
     syndrome tape, in-place continuants -> (Lambda, Omega), the unchanged Chien scan, then both
@@ -229,14 +263,13 @@ def build_pmjb(B):
 
     from vqcc.dqi_decoder_model import Field, Params
     from vqcc.dqi_pmj_model import GF
-    from vqcc.dqi_pmjb_model import build_continuants2, build_j_stage, reverse_ops, tape
+    from vqcc.dqi_pmjb_model import reverse_ops, tape
 
     p, b = B.p, B.b
     if (p.n, p.degree) != (70, 12):
         raise ValueError("decoder='pmjb' is built for n=70, degree=12")
     gf = GF(Field(Params()))
-    PJ, _ = build_j_stage(gf, p.n, p.pmjb_m)
-    PC, lam_n, om_n, _ = build_continuants2(p.n)
+    PJ, PC, lam_n, om_n = pmjb_programs(p, gf)
     em = Emitter(B, {tape(i): B.S[i] for i in range(p.n)})
     with b.mark("j_forward"):
         em.run(PJ)

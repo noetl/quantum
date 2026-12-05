@@ -12,13 +12,22 @@ shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures 
 
 ## Result (official verifier, MS-A2, `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`)
 
-| | reference | round 2 | round 3a | round 3b (main 806d75f) | round 4 (main, PR #49) | **round 5 (this branch)** |
-| --- | --- | --- | --- | --- | --- | --- |
-| Q | 1,893 | 2,730 | 2,720 | 2,676 | 1,770 | **1,084** |
-| T (mean Toffoli per shot) | 5,725,109.13 | 916,412 | 728,147 | 637,226 | 676,398 | **1,631,621** (static: no data-dependent gate) |
-| value / phase failures per 102,400 shots, salts `""` / `noetl-s1` / `noetl-s2` | | 0 / 0 | 0 / 0 | 0 / 0 | 2 / 5 / 2 value, 0 phase | **0 value; 0 / 1 / 0 phase** (classified) |
-| score, worst salt | 24,439,466,758,900 | 8,136,222,006,454.6 | 6,417,466,368,792.71 | 5,435,912,212,891.75 | 2,570,675,845,609.32 | **2,294,428,734,636.88** (`noetl-s1`; `""` and `noetl-s2`: 2,283,939,415,649.29) |
-| ratio | 1.0 | 3.0038x | 3.8083x | 4.4959x | 9.5070x | **10.6517x** |
+| | reference | round 2 | round 3a | round 3b (main 806d75f) | round 4 (main, PR #49) | round 5 (main, PR #53) | **round 6 (this branch)** |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Q | 1,893 | 2,730 | 2,720 | 2,676 | 1,770 | 1,084 | **1,048** |
+| T (mean Toffoli per shot) | 5,725,109.13 | 916,412 | 728,147 | 637,226 | 676,398 | 1,631,621 | **1,604,549** (static: no data-dependent gate) |
+| value / phase failures per 102,400 shots, salts `""` / `noetl-s1` / `noetl-s2` | | 0 / 0 | 0 / 0 | 0 / 0 | 2 / 5 / 2 value, 0 phase | 0 value; 0 / 1 / 0 phase | **0 value; 1 / 0 / 0 phase** (classified) |
+| score, worst salt | 24,439,466,758,900 | 8,136,222,006,454.6 | 6,417,466,368,792.71 | 5,435,912,212,891.75 | 2,570,675,845,609.32 | 2,294,428,734,636.88 | **2,108,979,079,781.58** (`""`; `noetl-s1` and `noetl-s2`: 2,099,337,571,212.57) |
+| ratio | 1.0 | 3.0038x | 3.8083x | 4.4959x | 9.5070x | 10.6517x | **11.5883x** |
+
+Round 6 `dqi.kmb` sha256 `371bc5725a716078b442552b0c8fecad200d0e9c48cfb90bd734e113b2c5ec2f`
+(57,068,264 operations; `official_full: true`, MS-A2, 2026-12-05, default `DqiParams()` =
+`decoder="pmjb"`, `pmjb_m=5`, `pmjb_rev=6`, `pmjb_qcap=1048`).  Same decoding outcome as round 5
+on every measured shot: on the round-5 rate shots (4 x 10^6, same seeds and rows) round 6 has
+exactly round 5's 7 dirty and 11 clean-wrong rows and equal values on every clean row (see
+"Round 6: equivalence with round 5"; measured, not proven for every row), so the measured failure
+estimate is round 5's (expected ~0.32 verifier errors per run); the one phase error is that approximation.
+Round 5 is rebuilt byte-identically by `DqiParams(**ROUND5)` (`generate.py --pmjb-rev 5`).
 
 Round 5 `dqi.kmb` sha256 `bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`
 (57,809,842 operations; `official_full: true`, MS-A2, 2026-12-04, default `DqiParams()` =
@@ -311,7 +320,110 @@ report `params`.
 * Step 0 has `Lam_0 = 1` known, so its d-product could be CNOTs (-42 T, 0.006%): not worth a
   special case.
 
-## Round 5: packed J-fraction, block-Moebius chunks (`decoder="pmjb"`, the default)
+## Round 6: peak-qubit shave of pmjb (`pmjb_rev=6`, `pmjb_qcap=1048`, the default)
+
+Round 5's peak (1,084) sat in the chunk cv transform: S 840 + X window 144 + three words (c,
+1/Gamma, 1/gamma) + ~30 decision bits + the 34-qubit masked streamed inverse.  Round 6 changes
+how values are held and when: `build_j_stage(rev=6)` / `build_continuants2(rev=6)` produce the
+same J tape, growth bits, Lambda, Omega, dirty flags and round trip as round 5 on every row
+where two value assumptions hold (below); what is derived and what is measured is in "Round 6:
+equivalence with round 5".
+
+* **Fused inverse** (`gf4096_inverse.xor_gf_inverse`): `t ^= 1/x` streams the 30 rank-one
+  terms of the output node straight into the target (tower output masks mapped to the
+  polynomial basis), so the 12-qubit `y` node is never held: 19 extra qubits (22 masked)
+  instead of 31 (34), same 66 (69) Toffoli.  **Lean** variant (above the water level only):
+  `s` (and, masked, `t`) is deleted once its successor exists and recomputed for the deletion:
+  16 extra qubits for +6 (+9 masked) Toffoli.
+* **c in the constant-1 word** (`_cv_step6`): on active rows B[0] (B[1] after a gap, swapped in
+  under PG) holds the constant 1 (an assumption, probe `cB`); it is zeroed and receives `c = gamma/Gamma` itself, so `c` has
+  no register.  `1/c` is masked; B is scaled by a controlled product, a controlled swap and a
+  free MBU of the old word (which is `1/c * new` on every row).  `1/gamma` erases `1/Gamma` and
+  the two are merged at once (the old register is 0 on every row), its later uses are
+  controlled by the slot bit instead.
+* **Bits live only where used**: nf1/nf2 and `normal` only for dn/inv/div, `rm` only around its
+  permutation, `tb`/`z0m`/`z1m` deleted after `nterm` and recomputed for its deletion.
+* **Leftover word released**: after cv one word of X is 0 or 1 (an assumption, probe `left`;
+  never violated on a measured verifier shot); its bit 0 is kept in one qubit (op `wb`, a
+  CNOT) and the word is freed for dn/rot/inv/div.  Where it is >= 2 the free fails the model's
+  release check (the row is dirty) and the circuit HMR-releases a nonzero word: a value error.
+* **MBU scaling in the continuants** (`_scale_mbu`): `c' = c` on active rows and 1 elsewhere
+  (one CNOT), so the in-place scaling is unconditional: `t = c r`, swap, and the old word, now
+  in `t`, is deleted by HMR + phase fix-up (the measured qubits are scratch, never a tape
+  word): 42 Toffoli per word instead of 96 forward / 54 mirrored (continuants 164,265 ->
+  130,665, reverse 134,872 -> 127,732).
+* **Water level** `pmjb_qcap` (`lower_peaks`): every op whose live qubits + transient exceed
+  it uses the low-qubit variant: controlled products become `ixor_cmul63` (the control ANDed
+  into the three base forms per evaluation point of the 42-AND multiplier: 63 Toffoli, 4 extra
+  qubits instead of 54 and 13), inverses the lean schedule.
+
+Model sweep (exact `cost()`, Q^2 T vs round 5, same R):
+
+| `pmjb_qcap` | Q | T | projected ratio |
+| --- | --- | --- | --- |
+| None | 1,057 | 1,589,897 | 11.497x |
+| 1052 | 1,052 | 1,598,519 | 11.544x |
+| 1050 | 1,050 | 1,603,181 | 11.554x |
+| **1048** | **1,048** | **1,604,549** | **11.588x** |
+| 1046 | 1,048 | 1,605,341 | 11.583x |
+| 1040 | 1,048 | 1,610,219 | 11.548x |
+
+Below 1,048 the floor is the live set itself: chunk-inv (X 11 words, D0, D1, 1/Gamma, the row
+word, 24 bits = 1,044 live + the 4-qubit controlled product) and chunk-cv (1,043 live + 4; the
+lean inverse at 1,031 + 16).  Stage counts (circuit = model): J 509,276 per direction,
+continuants 130,665 / 127,732, Chien 327,600: **T 1,604,549**, **Q 1,048** (both asserted).
+
+Checks: `tests/test_dqi_pmjb.py::PmjbModel.test_rev6_equals_rev5_row_by_row` (3,000 verifier
+shots, 500 random tapes, the measured failures, every GF(4) n = 10 tape incl. ~240k dirty
+rows), a one-off scan of 20,000 verifier shots, m = 2..7, 2^17 GF(4)/GF(8) tapes and every GF(8)
+promise error (all equal); the small-field op-program tests now run rev 6;
+`scripts/dqi_pmjb_full_check.py --shots 4096 --random 1024` (the circuit in kickmix vs the
+model: 5,125 shots, 0 value / 0 phase mismatches); exhaustive `xor_gf_inverse` (fused, lean,
+masked) and `ixor_cmul63` tests; `DqiParams(**ROUND5)` writes the round-5 `.kmb` (sha
+`bb243cfa...`) byte for byte.  Physical validity is unchanged: the new measurements are
+`del_and` / node deletions (HMR + conditioned CZ) and MBU of scratch registers; the forward
+op-stream scan (no HMR on a syndrome qubit, every `R` after HMR/R) passes on the round-6 circuit.
+
+### Round 6: equivalence with round 5 (what is derived, what is measured)
+
+The rescheduling parts (fused / lean inverses, bit lifetimes, the early 1/Gamma merge, MBU
+scaling, the `qcap` rewrite) hold the same values by construction.  Two parts rely on values of
+the row, and the model checks them with probes (`Prog.probe`, `Exec(probe=True)`; not ops, so
+the circuit is unchanged):
+
+* `cB`: the constant word of B is 1 on the active rows of each cv step (c is written into it).
+  **Derived where c != 0**: round 5 releases its `c` register after `c ^= c * b` (b = that word,
+  scaled), which is clean iff b == 1, so a `cB` failure with c != 0 is already a round-5 dirty
+  row at that op; where b == 1 both hold c from then on.  The premise c != 0 (probe `iG`:
+  1/Gamma != 0 on active rows) holds on every verifier shot checked but fails on some random
+  non-promise tapes, so the c = 0 case is not derived.
+* `left`: the leftover cv word is 0 or 1.  **Not derived**.
+
+Measured (`scripts/dqi_pmjb_decoder_rates.py --compare`, which runs `DqiParams()`'s programs and
+`DqiParams(**ROUND5)`'s on the same shots and compares each row; MS-A2, nice, 366 s):
+
+| seed (10^6 verifier-distributed shots each) | round 5: dirty / clean-wrong | round 6: dirty / clean-wrong | rows dirty or wrong in only one | clean rows with different values | probe `cB` / `left` failures |
+| --- | --- | --- | --- | --- | --- |
+| 20261204 | 2 / 5 | 2 / 5 | 0 | 0 | 0 / 0 |
+| 20261205 | 2 / 3 | 2 / 3 | 0 | 0 | 0 / 0 |
+| 20261206 | 0 / 1 | 0 / 1 | 0 | 0 | 0 / 0 |
+| 20261207 | 3 / 2 | 3 / 2 | 0 | 0 | 0 / 0 |
+| **pooled, 4 x 10^6** | **7 / 11** | **7 / 11** | **0** | **0** | **0 / 0** |
+
+So on these 4 x 10^6 shots round 6's failure rates are round 5's to the row (decoder failures
+18 = 4.5e-6, value 7, clean wrong 11, classified phase 2, expected 0.32 verifier errors per
+run; the table in "Round 5: approximations").  Off the promise distribution the assumptions do
+fail: on sparse random GF(4096) tapes, and on random GF(8) / GF(16) tapes (thousands of `cB`
+rows), every violating row is dirty in round 5 already and dirty in round 6 (equal dirty sets,
+equal values on clean rows): `PmjbModel.test_rev6_assumption_violations_are_round5_dirty`.  A
+violating row is a VALUE error in the circuit, never a phase-only error:
+`PmjbCircuit.test_rev6_assumption_violations_are_value_errors` runs 13 constructed tapes on which
+`cB` or `left` fails while the row is still clean through the kickmix circuit under 3 HMR seeds
+(value error on every one).  Not shown: that no GF(4096), n = 70 promise row outside the
+measured shots violates an assumption without round 5 failing too; if one did, it would be a
+value error (dirty release), not a silent phase error, as far as the constructed inputs show.
+
+## Round 5: packed J-fraction, block-Moebius chunks (`decoder="pmjb"`)
 
 Own design (no competitor circuit was read; `portfolio/` untouched).  Model:
 `vqcc/dqi_pmjb_model.py` (a static reversible op program on named 12-bit registers, a numpy
@@ -363,8 +475,10 @@ the worst salt.
 
 ### Round 5: approximations (measured on 4 x 10^6 verifier-distributed shots)
 
-`scripts/dqi_pmjb_decoder_rates.py --shots 1000000 --procs 8 --seeds
-20261204,20261205,20261206,20261207` (MS-A2, nice, 353 s): the complete op-program model (J stage +
+`scripts/dqi_pmjb_decoder_rates.py --round5 --shots 1000000 --procs 8 --seeds
+20261204,20261205,20261206,20261207` (MS-A2, nice, 353 s; without `--round5` the script measures
+the default round-6 programs, which give the same table row for row, see "Round 6: equivalence
+with round 5"): the complete op-program model (J stage +
 continuants, exactly the emitted programs; the circuit equals the model shot by shot) on shots
 drawn as the verifier draws them.  Every model-clean row is checked in full (Lambda: Lambda_0 = 1,
 roots at the error positions, degree = weight; Omega = Lambda * S mod z^t; the Forney value at

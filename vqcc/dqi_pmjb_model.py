@@ -71,10 +71,20 @@ from vqcc.dqi_pmj_model import GF
 class Prog:
     """Static op list.  Literals in ``ctrl``: bit name, '!name' for its complement."""
 
-    def __init__(self):
+    def __init__(self, rev: int = 5):
         self.ops: list = []
         self.sizes: dict = {}
         self._n = 0
+        self.rev = rev
+        # model-only assumption checks (``probe``): op index -> [(tag, word, lits, kind)];
+        # not ops, so the op list (and the emitted circuit) is unchanged
+        self.probes: dict = {}
+
+    def probe(self, tag, word, lits, kind):
+        """Check, before the next op, on the rows where ``lits`` hold (all rows if empty):
+        ``kind`` "one": word == 1; "bit": word in {0, 1}; "nz": word != 0.  ``Exec(probe=True)``
+        records the violating rows in ``Exec.viol[tag]`` (forward runs of this program only)."""
+        self.probes.setdefault(len(self.ops), []).append((tag, word, tuple(lits), kind))
 
     def fresh(self, stem):
         self._n += 1
@@ -133,6 +143,10 @@ class Prog:
         """word ^= 1 (bit 0) if AND(lits): CNOT/Toffoli into one qubit."""
         self.ops.append(("xw", word, tuple(lits)))
 
+    def wb(self, bit, word):
+        """bit ^= bit 0 of word (one CNOT)."""
+        self.ops.append(("wb", bit, word))
+
     def xb(self, bit, lits):
         """bit ^= AND(lits), self-inverse (accumulation, no delete check)."""
         self.ops.append(("xb", bit, tuple(lits)))
@@ -157,7 +171,7 @@ def concat(*progs: Prog) -> Prog:
     """One program running ``progs`` in order (e.g. the forward J stage + continuants, whose
     peak ``cost`` then counts the J stage's live growth bits during the continuants)."""
 
-    out = Prog()
+    out = Prog(progs[0].rev if progs else 5)
     for p in progs:
         out.ops += p.ops
         out.sizes.update(p.sizes)
@@ -179,11 +193,26 @@ def reverse_ops(ops):
 
 
 class Exec:
-    def __init__(self, gf: GF, B: int):
+    def __init__(self, gf: GF, B: int, probe: bool = False):
         self.gf = gf
         self.B = B
         self.R: dict = {}
         self.dirty = np.zeros(B, dtype=bool)
+        self.probe = probe
+        self.viol: dict = {}        # probe tag -> rows violating it (``Prog.probe``)
+        self.viol_first: dict = {}  # probe tag -> violating rows still clean at the probe
+
+    def _probe(self, checks):
+        for tag, w, lits, kind in checks:
+            v = self.R[w]
+            bad = (v != 1) if kind == "one" else (v == 0) if kind == "nz" else (v >> 1) != 0
+            if lits:
+                bad = bad & self.mask(lits)
+            if tag not in self.viol:
+                self.viol[tag] = np.zeros(self.B, dtype=bool)
+                self.viol_first[tag] = np.zeros(self.B, dtype=bool)
+            self.viol[tag] |= bad
+            self.viol_first[tag] |= bad & ~self.dirty
 
     def word(self, r, val=None):
         self.R[r] = np.zeros(self.B, dtype=np.int64) if val is None else np.asarray(val, np.int64).copy()
@@ -203,7 +232,10 @@ class Exec:
     def run(self, prog: Prog, ops=None):
         gf = self.gf
         R = self.R
-        for op in (prog.ops if ops is None else ops):
+        probes = prog.probes if (self.probe and ops is None) else {}
+        for i, op in enumerate(prog.ops if ops is None else ops):
+            if i in probes:
+                self._probe(probes[i])
             k = op[0]
             if k == "st":
                 continue
@@ -215,7 +247,7 @@ class Exec:
             elif k == "fr":
                 self._chk0(op[1])
                 del R[op[1]]
-            elif k == "xm":
+            elif k in ("xm", "xq"):
                 _, t, a, b, ctrl = op
                 v = gf.mul(R[a], R[b])
                 if ctrl:
@@ -238,7 +270,7 @@ class Exec:
                     x, y = R[a], R[b]
                     R[a], R[b] = np.where(m, y, x), np.where(m, x, y)
             elif k in ("iv", "id", "ix"):
-                _, t, a, ctrl = op
+                t, a, ctrl = op[1], op[2], op[3]
                 v = gf.inv(R[a])
                 if ctrl:
                     v = np.where(self.mask(ctrl), v, 0)
@@ -254,6 +286,9 @@ class Exec:
             elif k == "xb":
                 _, b, lits = op
                 R[b] ^= self.mask(lits)
+            elif k == "wb":
+                _, b, w = op
+                R[b] ^= (R[w] & 1).astype(bool)
             elif k == "xw":
                 _, w, lits = op
                 mk_ = self.mask(lits)
@@ -285,9 +320,11 @@ class StageCost:
 
 
 MUL_T, CMUL_T, INV_T, MINV_T, ZT_T, W = 42, 54, 66, 69, 11, 12
+CMUL63_T = 63
+LEAN_INV_TR = 16
 
 
-def cost(prog: Prog, ops=None, base_q=840):
+def cost(prog: Prog, ops=None, base_q=840, rev=None):
     """(per-stage StageCost dict, peak qubits, stage at peak).  Inverses: compute 66 (69
     masked) and deletion again 66/69 (copy trick: the 30-qubit workspace is not held).
     Controlled product = fresh product (42) + controlled XOR (12), MBU delete: 54.
@@ -298,8 +335,15 @@ def cost(prog: Prog, ops=None, base_q=840):
     ANDs while the product is copied), streamed inverse 31 (34 masked, + k - 1 for a k-literal
     mask), zero test 11 (tree), controlled CNOT / swap k - 1, AND chain / ``xb`` / ``xw`` on
     k literals k - 2.  A one-literal control is the live bit itself (no qubit).
-    ``tests/test_dqi_pmjb.py`` asserts the forward peak equals the emitted circuit's."""
+    ``tests/test_dqi_pmjb.py`` asserts the forward peak equals the emitted circuit's.
 
+    ``rev=6`` (default: ``prog.rev``): inverses are fused (``xor_gf_inverse``: 19, masked 22 +
+    k - 1); ``xq`` is the low-qubit controlled product (``ixor_cmul63``: 63 + k - 1 Toffoli,
+    transient 4 + k - 1)."""
+
+    if rev is None:
+        rev = getattr(prog, "rev", 5)
+    inv_tr = (19, 22) if rev == 6 else (31, 34)
     st = {}
     cur = StageCost()
     st["-"] = cur
@@ -326,14 +370,23 @@ def cost(prog: Prog, ops=None, base_q=840):
                 cur.products += 1
                 cur.toffoli += MUL_T
                 tr = 1
+        elif k == "xq":
+            cur.ctrl_products += 1
+            cur.toffoli += CMUL63_T + len(op[4]) - 1
+            tr = 4 + len(op[4]) - 1
         elif k == "mk":
             cur.products += 1
             cur.toffoli += MUL_T
             tr = 1
         elif k in ("iv", "id", "ix"):
             cur.inverses += 1
-            cur.toffoli += MINV_T if op[3] else INV_T
-            tr = 34 + len(op[3]) - 1 if op[3] else 31
+            lean = len(op) > 4 and op[4] == "lean"
+            if lean:                     # ``xor_gf_inverse(lean=True)``: +6 (+9 masked)
+                cur.toffoli += (MINV_T + 9) if op[3] else (INV_T + 6)
+                tr = LEAN_INV_TR + (len(op[3]) - 1 if op[3] else 0)
+            else:
+                cur.toffoli += MINV_T if op[3] else INV_T
+                tr = inv_tr[1] + len(op[3]) - 1 if op[3] else inv_tr[0]
         elif k in ("zt", "zd"):        # tree computed, flag copied, tree deleted (both ways)
             cur.zero_tests += 1
             cur.toffoli += ZT_T
@@ -359,6 +412,35 @@ def cost(prog: Prog, ops=None, base_q=840):
         if live + tr > peak:
             peak, at = live + tr, name
     return st, peak, at
+
+
+def lower_peaks(progs, qcap, base_q=840):
+    """Rewrite, in place, every controlled product ``xm`` of ``progs`` (run in this order, live
+    registers carried over: the J stage then the continuants) whose live qubits plus its
+    fresh-product transient (12 + max(1, k - 1)) exceed ``qcap`` into ``xq``, the low-qubit
+    controlled product (63 + k - 1 Toffoli instead of 54 + k - 1, transient 4 + k - 1), and
+    every inverse (``iv`` / ``id`` / ``ix``, round-6 fused: transient 19, masked 22 + k - 1)
+    above it into the lean inverse (flag ``"lean"``: transient 16 + k - 1, +6 Toffoli, +9
+    masked; needs ``rev=6``).  The
+    mirrored reverse pass sees the same live set at every op, so it needs no pass of its own.
+    Values are unchanged (``Exec`` runs ``xq`` as ``xm``).  Returns the number rewritten."""
+
+    live, n = base_q, 0
+    for P in progs:
+        for i, op in enumerate(P.ops):
+            k = op[0]
+            if k == "al":
+                live += P.sizes[op[1]]
+            elif k == "fr":
+                live -= P.sizes[op[1]]
+            elif k == "xm" and op[4] and live + W + max(1, len(op[4]) - 1) > qcap:
+                P.ops[i] = ("xq",) + op[1:]
+                n += 1
+            elif (k in ("iv", "id", "ix") and len(op) == 4
+                  and live + (22 + len(op[3]) - 1 if op[3] else 19) > qcap):
+                P.ops[i] = op + ("lean",)
+                n += 1
+    return n
 
 
 # ------------------------------------------------------------------------------------------
@@ -669,12 +751,32 @@ def chunk_bases(n, m, slack=2):
     return out, b
 
 
-def build_j_stage(gf: GF, n: int = 70, m: int = 4, unrotate: bool = True):
+def build_j_stage(gf: GF, n: int = 70, m: int = 4, unrotate: bool = True, rev: int = 5):
     """Forward J stage program.  Leaves the growth bits G_k and gp live (uncomputed by the
-    mirrored reverse pass).  Returns (prog, info)."""
+    mirrored reverse pass).  Returns (prog, info).
 
+    ``rev=6`` (dqi round 6): the cv transform keeps ``c`` in the constant-1 word of B
+    (``_cv_step6``), the frozen-tail bits nf1 / nf2 and the cv bits normal / rm / tb / z0m /
+    z1m live only where they are used, and the leftover word of the cv transform is released
+    during dn / inv / div (its bit 0 kept in one qubit).
+
+    Equivalence with ``rev=5`` (what is shown, not more): the rescheduling parts are value-
+    preserving by construction; two parts rest on assumptions about the row's values, checked
+    by model probes (``Prog.probe``): "cB" (the constant word of B is 1 on the active rows of
+    a cv step) and "left" (the leftover word is 0 or 1).  Where both hold at every probe the
+    programs hold the same values.  Where "cB" fails with c != 0, round 5's own release of
+    its c register (c ^= c * b, clean iff b == 1) marks the row dirty at that op (derived);
+    the other failures ("cB" with 1/Gamma = 0, "left") are not derived.  Measured: no probe
+    fails on 4 x 10^6 verifier-distributed shots (round-6 dirty / wrong / ok outcome and
+    clean values equal to round 5's on every one); on random GF(4096) / GF(8) / GF(16) tapes
+    every violating row is dirty in both revs (``tests/test_dqi_pmjb.py``), and the circuit
+    raises a value error on constructed violating inputs.  Not proven for every GF(4096),
+    n = 70 promise row."""
+
+    if rev not in (5, 6):
+        raise ValueError(f"pmjb rev must be 5 or 6, got {rev!r}")
     check_block_size(n, m)
-    P = Prog()
+    P = Prog(rev)
     gp = "gp"
     P.alloc(gp, 1)
     bases, tail = chunk_bases(n, m)
@@ -704,8 +806,9 @@ def build_j_stage(gf: GF, n: int = 70, m: int = 4, unrotate: bool = True):
         P.xb(G, [oa])
         P.xb(G, [ob])
         Gs.append(G)
-        nf1, nf1l = P.new_and("nf1", ["!" + gp, "!" + oa, "!" + ob])
-        nf2, nf2l = P.new_and("nf2", ["!" + gp, "!" + ob])
+        if rev == 5:
+            nf1, nf1l = P.new_and("nf1", ["!" + gp, "!" + oa, "!" + ob])
+            nf2, nf2l = P.new_and("nf2", ["!" + gp, "!" + ob])
         # the decision chain is not needed any more: delete it now (recomputed at the end)
         P.zd(z1m, X[2 * m + 1])
         P.zd(z0m, X[2 * m])
@@ -714,10 +817,26 @@ def build_j_stage(gf: GF, n: int = 70, m: int = 4, unrotate: bool = True):
         j_window_del(P, bits)
         # cv (in place on X): Cn (monic C_1..C_m), An (p^_last), iG = 1/Gamma = g
         P.stage("chunk-cv")
-        cb = cv_chain(P, X, m, oa, ob)
+        cb = cv_chain(P, X, m, oa, ob, rev)
         s0 = len(P.ops)
-        Cn, An, iG = cv_program(P, X, m, cb)
+        if rev == 5:
+            Cn, An, iG = cv_program(P, X, m, cb)
+        else:
+            Cn, An, iG, left = cv_program6(P, X, m, cb)
         cv_ops = P.ops[s0:]
+        if rev == 6:
+            # the leftover word of B is 0 or 1 (probe "left"; const 1 except on some terminated
+            # rows): keep its bit 0 in one qubit and release the word until the mirrored cv
+            lb = f"lb{ci}"
+            P.alloc(lb, 1)
+            P.probe("left", left, (), "bit")       # the leftover-word assumption
+            P.wb(lb, left)
+            P.xw(left, (lb,))
+            P.free(left)
+            nrm_l = [cb["nterm"], "!" + oa, "!" + ob]
+            cb["normal"], _ = P.new_and("normal", nrm_l)
+            nf1, nf1l = P.new_and("nf1", ["!" + gp, "!" + oa, "!" + ob])
+            nf2, nf2l = P.new_and("nf2", ["!" + gp, "!" + ob])
         nrm, nterm = cb["normal"], cb["nterm"]
         # dn pass
         P.stage("chunk-dn")
@@ -760,8 +879,16 @@ def build_j_stage(gf: GF, n: int = 70, m: int = 4, unrotate: bool = True):
         P.free(D0)
         P.free(D1)
         P.stage("chunk-cv")
+        if rev == 6:
+            P.del_and(nf2, nf2l)
+            P.del_and(nf1, nf1l)
+            P.del_and(nrm, nrm_l)
+            P.alloc(left)
+            P.xw(left, (lb,))
+            P.wb(lb, left)
+            P.free(lb)
         P.ops.extend(reverse_ops(cv_ops))
-        cv_chain_del(P, X, m, cb)
+        cv_chain_del(P, X, m, cb, rev)
         # left block: X (J'd) <-> T[0..2m) (raw); X's last two words: T_e[0..1] (normal) or the
         # grown block's (into the zeroed T[2m], T[2m+1]); window J on the raw words; X ^= T
         P.stage("chunk-left")
@@ -777,8 +904,9 @@ def build_j_stage(gf: GF, n: int = 70, m: int = 4, unrotate: bool = True):
             P.cx(X[i], T[i])
         for r in X:
             P.free(r)
-        P.del_and(nf2, nf2l)
-        P.del_and(nf1, nf1l)
+        if rev == 5:
+            P.del_and(nf2, nf2l)
+            P.del_and(nf1, nf1l)
         rb = j_decisions(P, T[:K], m)
         z0m, z1m = P.fresh("z0m"), P.fresh("z1m")
         P.alloc(z0m, 1)
@@ -842,9 +970,11 @@ def permute(P: Prog, src, dst, ctrl):
         at[d_], at[cur] = s_, other
 
 
-def cv_chain(P: Prog, X, m, oa, ob):
+def cv_chain(P: Prog, X, m, oa, ob, rev=5):
     """Lean slot-control bits from X's J'd words (X must be unmodified): live off_k, al_k
-    (k < m), z0m, z1m, tb, nterm, normal, rm.  z0/z1/null of levels < m are transient."""
+    (k < m), z0m, z1m, tb, nterm, normal, rm.  z0/z1/null of levels < m are transient.
+    ``rev=6``: only off_k, al_k, nterm stay live (tb, z0m, z1m are deleted at once and
+    recomputed by ``cv_chain_del``; normal and rm are made where they are used)."""
 
     off, al = [], []
     for k in range(m):
@@ -874,17 +1004,41 @@ def cv_chain(P: Prog, X, m, oa, ob):
     bits = {"off": off, "al": al, "z0m": z0m, "z1m": z1m, "oa": oa, "ob": ob}
     bits["tb"], _ = P.new_and("tb", [off[m - 2], z0m, z1m])
     bits["nterm"], _ = P.new_and("nterm", [al[m - 1], "!" + bits["tb"]])
+    if rev == 6:
+        _tb_del(P, X, m, bits)
+        return bits
     bits["normal"], _ = P.new_and("normal", [bits["nterm"], "!" + oa, "!" + ob])
     bits["rm"], _ = P.new_and("rm", ["!" + oa, "!" + ob])
     return bits
 
 
-def cv_chain_del(P: Prog, X, m, bits):
+def _tb_del(P, X, m, bits):
+    P.del_and(bits["tb"], [bits["off"][m - 2], bits["z0m"], bits["z1m"]])
+    P.zd(bits["z1m"], X[2 * m + 1])
+    P.zd(bits["z0m"], X[2 * m])
+    P.free(bits["z1m"])
+    P.free(bits["z0m"])
+
+
+def _tb_make(P, X, m, bits):
+    z0m, z1m = P.fresh("z0m"), P.fresh("z1m")
+    P.alloc(z0m, 1)
+    P.alloc(z1m, 1)
+    P.zt(z0m, X[2 * m])
+    P.zt(z1m, X[2 * m + 1])
+    bits["z0m"], bits["z1m"] = z0m, z1m
+    bits["tb"], _ = P.new_and("tb", [bits["off"][m - 2], z0m, z1m])
+
+
+def cv_chain_del(P: Prog, X, m, bits, rev=5):
     """Delete ``cv_chain`` bits; X must hold the J'd words again."""
 
     oa, ob, off, al = bits["oa"], bits["ob"], bits["off"], bits["al"]
-    P.del_and(bits["rm"], ["!" + oa, "!" + ob])
-    P.del_and(bits["normal"], [bits["nterm"], "!" + oa, "!" + ob])
+    if rev == 6:
+        _tb_make(P, X, m, bits)
+    else:
+        P.del_and(bits["rm"], ["!" + oa, "!" + ob])
+        P.del_and(bits["normal"], [bits["nterm"], "!" + oa, "!" + ob])
     P.del_and(bits["nterm"], [al[m - 1], "!" + bits["tb"]])
     P.del_and(bits["tb"], [off[m - 2], bits["z0m"], bits["z1m"]])
     P.zd(bits["z1m"], X[2 * m + 1])
@@ -1069,7 +1223,163 @@ def cv_program(P: Prog, X, m, bits):
         P.sw(A[i], B[i + 1], ("!" + bits["nterm"],))
     return B[1:m + 1], A[:m + 1], iG
 
-def _ct_step(P, s, W, A, B, S, R, G, PG):
+def _cv_step6(P, k, X, A, B, iG, lit, G, PG):
+    """Round-6 form of ``_cv_step`` (same values as round 5 wherever probe "cB" holds; see
+    ``build_j_stage``).  On active rows the constant-1
+    word of B (B[0]; B[1] after a gap, moved to B[0] by a swap controlled by PG) is zeroed and
+    receives c = gamma/Gamma itself, so c needs no register; ic = 1/c (masked: 0 on inactive
+    rows, where B[0] is not c) scales B[1..k): t = c b_l (controlled), swap under ``lit``, and
+    the old word, now in t, is ic * b_l on every row: measurement-uncomputed (``dl``).
+    ig = 1/gamma (masked) erases iG = c * ig, and the two are merged at once (the old iG
+    register is then 0 on every row): the later ig uses are controlled by ``lit`` instead."""
+
+    if G:
+        P.sw(X[2 * k], X[2 * k + 1], (G,))          # gap: X[2k] = gamma, X[2k+1] = 0
+        P.sw(X[2 * k + 1], X[2 * k + 2], (G,))      # gap: X[2k+1] = beta1, X[2k+2] = 0
+    g_, b_ = X[2 * k], X[2 * k + 1]
+    if k >= 1:
+        if PG:
+            P.sw(B[0], B[1], (PG,))
+        c = B[0]
+        P.probe("cB", c, (lit,), "one")            # the c-in-B assumption (model check)
+        P.probe("iG", iG, (lit,), "nz")            # c != 0 there (the derivation's premise)
+        P.xw(c, (lit,))                            # const 1 -> 0 (active rows)
+        P.xm(c, g_, iG, (lit,))                    # c = gamma / Gamma (active rows)
+        ic = P.fresh("ic")
+        P.alloc(ic)
+        P.iv(ic, c, (lit,))                        # 1/c, 0 on inactive rows
+        for r in B[1:k]:                           # b_l *= c (active rows)
+            t = P.fresh("t")
+            P.alloc(t)
+            P.xm(t, c, r, (lit,))
+            P.sw(r, t, (lit,))
+            P.dl(t, ic, r)                         # old b_l = ic * (c b_l); 0 = 0 elsewhere
+            P.free(t)
+        P.idl(ic, c, (lit,))
+        P.free(ic)
+    ig = P.fresh("ig")
+    P.alloc(ig)
+    P.iv(ig, g_, (lit,))
+    merged = k >= 1
+    if merged:
+        P.xm(iG, c, ig)                            # iG = c * ig -> 0 (active rows)
+        if PG:
+            P.sw(B[0], B[1], (PG,))
+        P.sw(ig, iG, ("!" + lit,))
+        P.free(iG)
+    vr = P.fresh("v")
+    P.alloc(vr)
+    if merged:
+        P.xm(vr, b_, ig, (lit,))
+    else:
+        P.mk(vr, b_, ig)
+    P.xm(b_, vr, g_)                   # beta -> 0 (active rows), vr = v (0 elsewhere)
+    if G:
+        b2w, z = X[2 * k + 3], X[2 * k + 2]
+        v2 = P.fresh("v2")
+        P.alloc(v2)
+        P.xm(v2, b2w, ig, (G,))
+        P.xm(b2w, v2, g_)              # gap: beta2 -> 0
+        ext = [z] + A                  # z = 0 on gap rows
+        rot_left(P, ext, 1, (G,))
+        As = lambda l: ext[l + 1]      # noqa: E731
+    else:
+        As = lambda l: A[l]            # noqa: E731
+    for j in range(k):                 # into B[j]: regular new_(j+2), gap new_(j+3)
+        if j + 1 <= k - 1:
+            P.cx(B[j], As(j + 1), (lit,))
+        P.xm(B[j], vr, As(j))
+        if G:
+            P.xm(B[j], v2, As(j - 1))
+    if G:
+        rot_right(P, ext, 1, (G,))
+    if k >= 1:                         # new_1 = a_1 + v -> b_
+        P.cx(b_, A[0], (lit,))
+    P.cx(b_, vr)
+    if G:                              # gap new_2 = a_2 + v1 a_1 + v2 -> b2w
+        if k >= 2:
+            P.cx(b2w, A[1], (G,))
+        if k >= 1:
+            P.xm(b2w, vr, A[0], (G,))
+        P.cx(b2w, v2)
+        P.cx(v2, b2w, (G,))
+        if k >= 2:
+            P.cx(v2, A[1], (G,))
+        if k >= 1:
+            P.xm(v2, vr, A[0], (G,))
+        P.free(v2)
+    P.cx(vr, b_, (lit,))
+    if k >= 1:
+        P.cx(vr, A[0], (lit,))
+    P.free(vr)
+    P.ix(g_, ig, (lit,) if merged else ())     # gamma -> 0 -> const 1
+    P.xw(g_, (lit,))
+    return ig
+
+
+def cv_program6(P: Prog, X, m, bits):
+    """Round-6 ``cv_program`` (``_cv_step6``; rm made around its one use).  Returns
+    (Cn, An, iG, leftover word name); same values as ``cv_program`` wherever the "cB" probes
+    hold (``build_j_stage``)."""
+
+    A, B, iG = [], [], None
+    off, al = bits["off"], bits["al"]
+    for k in range(m + 1):
+        if k < m:
+            ins = off[k - 1] if k else None
+            z0 = P.fresh("z0")
+            P.alloc(z0, 1)
+            P.zt(z0, X[2 * k])
+            rl = (["!" + ins] if ins else []) + ["!" + z0] + ([al[k - 1]] if k else [])
+            R, Rl = P.new_and("R", rl)
+            Gs, Gl = P.new_and("Gs", [off[k]] + ([al[k - 1]] if k else []))
+            act = P.fresh("act")
+            P.alloc(act, 1)
+            P.xb(act, [R])
+            P.xb(act, [Gs])
+            P.del_and(R, Rl)
+            iG = _cv_step6(P, k, X, A, B, iG, act, Gs, off[k - 2] if k >= 2 else None)
+            P.xb(act, [Gs])
+            P.xb(z0, [Gs])              # gap rows: X[2k] = 1 now
+            P.xb(act, (["!" + ins] if ins else []) + ["!" + z0, "!" + Gs] + ([al[k - 1]] if k else []))
+            P.free(act)
+            P.zd(z0, X[2 * k])
+            P.free(z0)
+            _cv_gap_layout(P, k, X, A, B, Gs)
+            P.del_and(Gs, Gl)
+            route, rm = ("!" + al[k],), None
+        else:
+            iG = _cv_step6(P, k, X, A, B, iG, bits["ob"], None, off[m - 2])
+            rml = ["!" + bits["oa"], "!" + bits["ob"]]
+            rm, _ = P.new_and("rm", rml)
+            route = (rm,)
+        A1 = [X[2 * k + 1]] + B
+        B1 = [X[2 * k]] + A
+        permute(P, A + [X[2 * k + 1]] + B + [X[2 * k]], A1 + B1, route)
+        if rm:
+            P.del_and(rm, rml)
+        A, B = A1, B1
+    rot_left(P, B, 1, (bits["oa"],))
+    for i in range(m):
+        P.sw(A[i], B[i + 1], ("!" + bits["nterm"],))
+    return B[1:m + 1], A[:m + 1], iG, B[0]
+
+
+def _scale_mbu(P, regs, c, ic):
+    """regs[l] := c * regs[l] for an everywhere-invertible c (ic = 1/c): t = c r, swap, and the
+    old word (now in t, = ic * r) is measurement-uncomputed (``dl``: HMR + phase fix-up, 0
+    Toffoli), so the measured qubits are always the scratch t, never a tape word.  42 Toffoli
+    per word (``_scale_inplace``: 96 forward, 54 mirrored)."""
+    for r in regs:
+        t = P.fresh("t")
+        P.alloc(t)
+        P.mk(t, c, r)
+        P.sw(r, t)
+        P.dl(t, ic, r)
+        P.free(t)
+
+
+def _ct_step(P, s, W, A, B, S, R, G, PG, rev=5):
     """Merged tail-first slot s.  Regular rows (R): words (gamma, beta) = W[2s], W[2s+1],
     M <- (x + v) M + c M_prev.  Gap rows (G, block at levels s-1, s, slot s-1 a no-op for them):
     words [0, gamma, beta1, beta2] = W[2s-2..2s+1], M <- (x^2 + v1 x + v2) M + c M_prev, laid
@@ -1093,11 +1403,18 @@ def _ct_step(P, s, W, A, B, S, R, G, PG):
         c, ic = P.fresh("c"), P.fresh("ic")
         P.alloc(c)
         P.mk(c, S, ig)                          # c = Gamma / gamma (0 off act)
+        if rev == 6:
+            P.xw(c, ("!" + act,))               # c' = 1 off act: scale by 1 there
         P.alloc(ic)
         P.iv(ic, c)
-        _scale_inplace(P, B, c, ic, (act,))
+        if rev == 6:
+            _scale_mbu(P, B, c, ic)
+        else:
+            _scale_inplace(P, B, c, ic, (act,))
         P.idl(ic, c)
         P.free(ic)
+        if rev == 6:
+            P.xw(c, ("!" + act,))
         P.xm(S, c, g_)                          # Gamma = c gamma -> 0
         P.cx(c, B[0], (act, "!" + PG) if PG else (act,))
         if PG:
@@ -1158,14 +1475,14 @@ def _ct_step(P, s, W, A, B, S, R, G, PG):
     P.free(act)
 
 
-def build_continuants2(n: int = 70):
+def build_continuants2(n: int = 70, rev: int = 5):
     """Continuant program on the final J tape (registers T0..T{n-1}), merged regular/gap
     slots.  Returns (prog, lam names [t+1] (lam[0] = const 1 register), om names [t], live
     decision bits).  sigma_i = lam[i], Omega_k = om[k] (Omega = sigma S mod z^t), exact for every
     shot whose J tape has gap <= 1 blocks (incl. one on the last two levels), no two gap
     blocks in a row and nulls only at the tail."""
 
-    P = Prog()
+    P = Prog(rev)
     t = n // 2
     W = [tape(i) for i in range(n)]
     z0s, offs, z1tmp = [], [], []
@@ -1189,14 +1506,16 @@ def build_continuants2(n: int = 70):
         R, Rl = P.new_and("cR", (["!" + ins] if ins else []) + ["!" + z0s[s]])
         PG = offs[s + 1] if s + 2 < t else None
         G = offs[s - 1] if s >= 1 else None     # gap block (s-1, s), incl. the last two levels
-        _ct_step(P, s, W, A, B, S, R, G, PG)
+        _ct_step(P, s, W, A, B, S, R, G, PG, rev)
         P.del_and(R, Rl)
         A, B = [W[2 * s + 1]] + B, [W[2 * s]] + A
     P.stage("cont-omega")
     ig = P.fresh("ig")
     P.alloc(ig)
     P.iv(ig, S)
-    for r in B:
+    if rev == 6:
+        _scale_mbu(P, B, S, ig)
+    for r in B if rev == 5 else ():
         tt = P.fresh("t")
         P.alloc(tt)
         P.mk(tt, S, r)

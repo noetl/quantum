@@ -61,7 +61,8 @@ def bm_flags_given(args) -> list[str]:
 
 def option_conflict(args) -> str | None:
     """A reason to refuse the decoder options before anything is built, or None.  BM flags with
-    ``--decoder pmjb`` and ``--pmjb-m`` with a BM selection would otherwise be silently ignored."""
+    ``--decoder pmjb`` and the pmjb flags (``--pmjb-m``, ``--pmjb-rev``, ``--pmjb-qcap``) with a
+    BM selection would otherwise be silently ignored."""
 
     bm = bm_flags_given(args)
     if bm and args.decoder == "pmjb":
@@ -69,9 +70,18 @@ def option_conflict(args) -> str | None:
     if args.bm == "bennett" and (args.bm_depth is not None or args.bm_dbits is not None
                                  or args.bm_exact):
         return "--bm-depth / --bm-dbits / --bm-exact configure the slot-free BM; not --bm bennett"
-    if args.pmjb_m is not None and (bm or args.decoder == "bm"):
-        return "--pmjb-m configures the pmjb decoder; it cannot be combined with --decoder bm or BM flags"
+    pm = pmjb_flags_given(args)
+    if pm and (bm or args.decoder == "bm"):
+        return (f"{', '.join(pm)} configure the pmjb decoder; they cannot be combined with "
+                "--decoder bm or BM flags")
     return None
+
+
+def pmjb_flags_given(args) -> list[str]:
+    return [flag for flag, on in (("--pmjb-m", args.pmjb_m is not None),
+                                  ("--pmjb-rev", getattr(args, "pmjb_rev", None) is not None),
+                                  ("--pmjb-qcap", getattr(args, "pmjb_qcap", None) is not None))
+            if on]
 
 
 def params_from_args(args):
@@ -100,11 +110,24 @@ def params_from_args(args):
         bm_kw["decoder"] = args.decoder
     if args.pmjb_m is not None:
         bm_kw["pmjb_m"] = args.pmjb_m
+    rev = getattr(args, "pmjb_rev", None)
+    qcap = getattr(args, "pmjb_qcap", None)
+    if rev is not None:
+        bm_kw["pmjb_rev"] = rev
+        if rev == 5 and qcap is None:
+            bm_kw["pmjb_qcap"] = None          # --pmjb-rev 5 alone = round 5 (ROUND5)
+    if qcap is not None:
+        try:
+            bm_kw["pmjb_qcap"] = None if qcap == "none" else int(qcap)
+        except ValueError:
+            raise ValueError("--pmjb-qcap takes an integer or 'none'") from None
+    pm = pmjb_flags_given(args)
     params = DqiParams(m=args.m, n=args.n, degree=args.degree, inverse=args.inverse, **bm_kw)
-    if args.pmjb_m is not None and params.decoder_impl != "pmjb":
-        raise ValueError("--pmjb-m given, but the decoder resolves to 'bm' (pmjb is the full "
-                         "instance only)")
+    if pm and params.decoder_impl != "pmjb":
+        raise ValueError(f"{', '.join(pm)} given, but the decoder resolves to 'bm' (pmjb is the "
+                         "full instance only)")
     return params
+
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -126,6 +149,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="decoder family (DqiParams.decoder); auto = the current default")
     ap.add_argument("--pmjb-m", type=int, default=None,
                     help="pmjb block size (DqiParams.pmjb_m; n = 70: 2..7, 9, 11..13, 17..22)")
+    ap.add_argument("--pmjb-rev", type=int, choices=(5, 6), default=None,
+                    help="pmjb op-program revision (DqiParams.pmjb_rev; default 6; "
+                         "--pmjb-rev 5 alone rebuilds round 5 = DqiParams(**ROUND5))")
+    ap.add_argument("--pmjb-qcap", default=None,
+                    help="pmjb water level (DqiParams.pmjb_qcap, rev 6; default 1048; 'none')")
     ap.add_argument("--bm-depth", default=None,
                     help="slot-free push-stack depth (DqiParams.bm_depth; 'exact' = t - 1, the "
                          "depth that never overflows: 34 for n = 70)")
