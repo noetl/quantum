@@ -60,6 +60,22 @@ def lam_h2(w) -> float:
     return 0.25 * float(np.sum(np.abs(np.asarray(w)).sum(axis=1) ** 2))
 
 
+def phase_end(so, errs, done, *, win, rel):
+    """End-of-phase predicate after a chunk: ``"lm_stalled"`` when the fitter's damping
+    ``so["lm_lam"]`` exceeds 1e6, ``"plateau"`` when err2 at ``done`` (the last plateau sample)
+    improved by less than ``rel`` (relative) over ``win`` steps, else ``None``."""
+
+    if float(so.get("lm_lam", 0.0)) > 1e6:
+        return "lm_stalled"
+    if not errs or int(errs[-1][0]) != done:
+        return None
+    e = errs[-1][1]
+    old = [ev for (d, ev) in errs if d <= done - win]
+    if old and (old[-1] - e) < rel * old[-1]:
+        return "plateau"
+    return None
+
+
 def run_phase(step, on_chunk, st, history, errs, *, max_steps, chunk, win, rel):
     """One fit phase in LM chunks with plateau / stall detection (resumable, data-free).
 
@@ -70,26 +86,24 @@ def run_phase(step, on_chunk, st, history, errs, *, max_steps, chunk, win, rel):
     samples so far (restored from the checkpoint's ``phase_errs`` on resume, so a resumed
     phase ends exactly where an uninterrupted one does; ``None`` = a fresh phase without
     history).  ``on_chunk(state_out, err2, history, errs, st)`` runs after every chunk (the
-    checkpoint).  Returns ``(steps done, end reason, history)``.
+    checkpoint; it is written before the end checks).  A restored state is first checked with
+    :func:`phase_end`, so a checkpoint of the chunk that ended the phase is not stepped again.
+    Returns ``(steps done, end reason, history)``.
     """
 
     errs = list(errs or [])
     done = int(st["lm"]["lm_step"]) if st.get("lm") is not None else 0
-    reason = "max_steps"
-    while done < max_steps:
+    reason = None
+    if st.get("lm") is not None:  # resume: the saved chunk may already have ended the phase
+        reason = phase_end(st["lm"], errs, done, win=win, rel=rel)
+    while reason is None and done < max_steps:
         so, e, history = step(min(chunk, max_steps - done), st, history)
         done = int(so["lm_step"])
         st["lm"] = so
         errs.append((done, e))
         on_chunk(so, e, history, errs, st)
-        if so["lm_lam"] > 1e6:
-            reason = "lm_stalled"
-            break
-        old = [ev for (d, ev) in errs if d <= done - win]
-        if old and (old[-1] - e) < rel * old[-1]:
-            reason = "plateau"
-            break
-    return done, reason, history
+        reason = phase_end(so, errs, done, win=win, rel=rel)
+    return done, reason or "max_steps", history
 
 
 class Run:

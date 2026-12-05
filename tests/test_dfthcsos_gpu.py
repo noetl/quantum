@@ -552,6 +552,43 @@ class SweepPhaseTests(unittest.TestCase):
             got = self._run({"lm": so}, errs, [])
             self.assertEqual(got[:2], ref[:2], cut)
 
+    def test_terminal_checkpoint_is_not_replayed(self):
+        """Interrupted after saving the chunk that ended the phase (before ``fit_<k>.npz``):
+        the resume ends with the same steps and reason without running another chunk."""
+
+        mod = _sweep_module()
+
+        def no_step(n, st, hist):
+            raise AssertionError("resumed a finished phase")
+
+        full: list = []
+        ref = self._run({"lm": None}, [(0, 11.0)], full)
+        self.assertEqual(ref[1], "plateau")
+        so, errs = full[-1]
+        got = mod.run_phase(no_step, lambda *a: self.fail("checkpointed again"), {"lm": so},
+                            None, errs, **self.KW)
+        self.assertEqual(got[:2], ref[:2])
+
+        saved: list = []
+        ref = mod.run_phase(self._fake(stall_at=120), lambda so, e, h, errs_, st: saved.append(
+            (dict(so), list(errs_))), {"lm": None}, None, None, **self.KW)
+        self.assertEqual(ref[:2], (120, "lm_stalled"))
+        so, errs = saved[-1]
+        got = mod.run_phase(no_step, lambda *a: self.fail("checkpointed again"), {"lm": so},
+                            None, errs, **self.KW)
+        self.assertEqual(got[:2], ref[:2])
+
+        # max_steps reached without stall/plateau: resume at the cap also runs nothing
+        kw = {**self.KW, "max_steps": 100}
+        saved = []
+        ref = mod.run_phase(self._fake(), lambda so, e, h, errs_, st: saved.append(
+            (dict(so), list(errs_))), {"lm": None}, None, None, **kw)
+        self.assertEqual(ref[:2], (100, "max_steps"))
+        so, errs = saved[-1]
+        got = mod.run_phase(no_step, lambda *a: self.fail("checkpointed again"), {"lm": so},
+                            None, errs, **kw)
+        self.assertEqual(got[:2], ref[:2])
+
     def test_lm_step_from_fitter_is_authoritative(self):
         mod = _sweep_module()
         saved: list = []
