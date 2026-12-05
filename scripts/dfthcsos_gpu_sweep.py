@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """Compact dfthcsos shape pipeline with every Levenberg-Marquardt call on the GPU (research).
 
-Runs inside a research tree that holds the compact-factorization code
-(``vqcc/dfthcsos_compact.py``: ``merge_init``, ``solve_core``, ``offsets_from``,
-``lm_quantize``, ``grid_vectors``; ``scripts/dfthcsos_compact_table.py``) next to
-``vqcc/dfthcsos_gpu.py``.  Stages (each resumable from the files in ``--out``):
+Uses the compact-factorization code (``vqcc/dfthcsos_compact.py``: ``merge_init``,
+``solve_core``, ``offsets_from``; ``scripts/dfthcsos_compact_table.py``) and
+``vqcc/dfthcsos_gpu.py``.  The ``lmq`` and ``polish`` stages also need research APIs that are
+not on main (``dfthcsos_compact.lm_quantize`` and the hard-grid module
+``vqcc/dfthcsos_polish.py`` of the b8 research branch): run them in a research tree that has
+them; elsewhere they stop with a clear error (see :func:`research_api`).  Stages (each
+resumable from the files in ``--out``):
 
 ``init``   merge-before-drop init of ``--shape`` from ``--src`` (CPU), rank-C core solve
            weights, a weight-only LM refit on the GPU (all vectors frozen) -> ``init.npz``.
 ``fit``    GPU LM phases ``--phases mu:max_steps,...`` (e.g. ``0:3000,1e-7:2000,5e-7:3000``)
            in chunks; a phase ends at ``max_steps`` or when err2 improves by less than
            ``--plateau WINDOW:REL`` (relative, over WINDOW steps).  Low precision CG
-           (``--cg-dtype``) for the phases, then ``--polish-steps`` float64-CG steps at the
-           last ``mu``.  -> ``fit_<k>.npz`` per phase, ``fit.npz`` (with recomputed offsets).
+           (``--cg-dtype``) for the phases (no plateau stop before ``--min-phase-steps``),
+           then ``--polish-steps`` float64-CG steps at the last ``mu``.  -> ``fit_<k>.npz``
+           per phase, ``fit.npz`` (with recomputed offsets).
 ``lmq``    the LM progressive row quantizer of the compact module at ``--brot`` with its
            ``lm_fit`` routed to :func:`vqcc.dfthcsos_gpu.lm_fit_gpu` (frozen rows), then
            ``--lmq-wfinal`` float64 weight-only GPU steps on the grid -> ``grid_b<brot>.npz``.
@@ -28,6 +32,43 @@ An interrupted fit phase resumes from its ``fit_<k>_ckpt.npz`` under the version
 Progress and per-stage numbers (err2, ``lam_h2``, wall time) go to ``<out>/sweep.log`` and
 ``<out>/results.json``.  ``--out`` must be outside any repository: every file there is
 derived from competition data.
+
+``polish`` (between ``lmq`` and ``table``): hard-grid word descent of the LMQ grid
+(``vqcc/dfthcsos_polish.py`` must be in the research tree) with the weight refits on the GPU
+-> ``grid_b<brot>_pol.npz``.  ``table`` runs on each grid present (``grid_b<brot>.npz``,
+``grid_b<brot>_pol.npz``) -> ``table_<tag>.npz`` / ``.json``; the official verifier needs
+``kickmix`` (x86 only), so on an aarch64 GPU host run that stage on another machine.
+
+Example: the b8 recipe found by this sweep (official PASS: q1 3.6843x, q2 3.8312x, q3
+3.9009x).  One long fit of shape (16,129,44) from the C30 65-group seed (run ``16_129_44_L``);
+q1 takes ``fit_1.npz`` (end of the mu 1e-7 phase, err2 6.976 mHa), q2 the phase-2 checkpoint
+at step 2550 (mu 5e-7, err2 6.708 mHa).  ``$SEED`` is the C30 65-group seed npz (``--src`` is
+required by every invocation), ``$RUNS`` a directory outside the repository; the first
+command starts from an empty ``--out``::
+
+    python scripts/dfthcsos_gpu_sweep.py --shape 16,129,44 --src $SEED \\
+        --out $RUNS/16_129_44_L --stages init,fit --phases 0:5000,1e-7:3000,5e-7:10000 \\
+        --plateau 400:0.002 --min-phase-steps 600
+    # q1: LMQ b8 (40 x 20 GPU LM steps, aware 2) at mu 1e-7 on the phase-1 fit
+    python scripts/dfthcsos_gpu_sweep.py --shape 16,129,44 --src $SEED --out $RUNS/q1 \\
+        --stages lmq --lmq-from $RUNS/16_129_44_L/fit_1.npz --lmq-mu 1e-7
+    # q2: the same at mu 5e-7 on the phase-2 step-2550 checkpoint
+    python scripts/dfthcsos_gpu_sweep.py --shape 16,129,44 --src $SEED --out $RUNS/q2 \\
+        --stages lmq --lmq-from <phase-2 step-2550 fit npz> --lmq-mu 5e-7
+    # on an x86 host, per run (q1 shown): the table, then the official circuit
+    python scripts/dfthcsos_gpu_sweep.py --shape 16,129,44 --src $SEED --out $RUNS/q1 \\
+        --stages table
+    python tasks/dfthcsos/generate.py --factorization $RUNS/q1/table_b8.npz --brot 8 \\
+        --batch-size auto --ancillas auto --gauge global
+
+The verified q1/q2 artifacts are these LMQ-grid tables ``table_b8.npz``.  Optional: ``--stages
+polish`` then ``--stages table`` on the same ``--out`` adds ``table_b8_pol.npz`` from the
+hard-grid polish; it did not beat the LMQ grid (q2: polish 3.789x predicted, LMQ 3.7925x).
+q3 is a branch run: the driver has no flag to start from another run's checkpoint, so its
+``init.npz`` was a copy of the ``U``/``w``/``Woff`` of a later 16_129_44_L phase-2 checkpoint
+(err2 ~6.42), then ``--stages fit --phases 2e-6:1500`` (plateau stop at err2 6.689, lam_h2
+143.9) with the fp64 polish (``--polish-steps 60``) and ``--stages lmq`` at mu 2e-6 (grid
+err2 16.455, lam_h2 143.6) -> table_b8.npz -> official PASS 3.9009x.  A plain sweep point::
 
     python scripts/dfthcsos_gpu_sweep.py --shape 8,129,44 --src comp_R65_C30.npz \\
         --out ~/projects/quantum-gpu/runs/sweep/8_129_44 --stages init,fit,lmq
@@ -49,9 +90,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# imports without torch (lazy); only the GPU stages need it, the table stage runs on any host
 from vqcc import dfthcsos_gpu as gpu  # noqa: E402
 
-STAGES = ("init", "fit", "lmq", "table")
+STAGES = ("init", "fit", "lmq", "polish", "table")
 
 
 def _load(path):
@@ -65,13 +107,37 @@ def lam_h2(w) -> float:
     return 0.25 * float(np.sum(np.abs(np.asarray(w)).sum(axis=1) ** 2))
 
 
-def phase_end(so, errs, done, *, win, rel):
+def research_api(module: str, name: str | None = None, *, stage: str):
+    """``vqcc.<module>`` (or its attribute ``name``) for a stage that needs a research API that
+    may be missing from this tree; SystemExit with a clear message when it is."""
+
+    import importlib
+
+    what = f"vqcc.{module}" + (f".{name}" if name else "")
+    try:
+        mod = importlib.import_module(f"vqcc.{module}")
+    except ModuleNotFoundError as exc:
+        if exc.name != f"vqcc.{module}":
+            raise
+        mod = None
+    if mod is not None and (name is None or hasattr(mod, name)):
+        return getattr(mod, name) if name else mod
+    raise SystemExit(f"stage {stage} needs {what}, which this tree does not have (a research "
+                     f"API that is not on main): run the stage in a research tree that has it, "
+                     f"or leave it out of --stages")
+
+
+def phase_end(so, errs, done, *, win, rel, min_steps=0):
     """End-of-phase predicate after a chunk: ``"lm_stalled"`` when the fitter's damping
     ``so["lm_lam"]`` exceeds 1e6, ``"plateau"`` when err2 at ``done`` (the last plateau sample)
-    improved by less than ``rel`` (relative) over ``win`` steps, else ``None``."""
+    improved by less than ``rel`` (relative) over ``win`` steps, else ``None``.  No plateau
+    stop before ``min_steps`` steps of the phase (err2 rises for a while when a penalty
+    ``mu`` starts, which would otherwise read as a plateau)."""
 
     if float(so.get("lm_lam", 0.0)) > 1e6:
         return "lm_stalled"
+    if done < min_steps:
+        return None
     if not errs or int(errs[-1][0]) != done:
         return None
     e = errs[-1][1]
@@ -81,7 +147,8 @@ def phase_end(so, errs, done, *, win, rel):
     return None
 
 
-def run_phase(step, on_chunk, st, history, errs, *, max_steps, chunk, win, rel):
+def run_phase(step, on_chunk, st, history, errs, *, max_steps, chunk, win, rel,
+              min_steps=0):
     """One fit phase in LM chunks with plateau / stall detection (resumable, data-free).
 
     ``step(n, st, history) -> (state_out, err2, history)`` runs up to ``n`` LM steps from the
@@ -93,21 +160,22 @@ def run_phase(step, on_chunk, st, history, errs, *, max_steps, chunk, win, rel):
     history).  ``on_chunk(state_out, err2, history, errs, st)`` runs after every chunk (the
     checkpoint; it is written before the end checks).  A restored state is first checked with
     :func:`phase_end`, so a checkpoint of the chunk that ended the phase is not stepped again.
-    Returns ``(steps done, end reason, history)``.
+    ``min_steps``: no plateau stop before that many steps (see :func:`phase_end`).  Returns
+    ``(steps done, end reason, history)``.
     """
 
     errs = list(errs or [])
     done = int(st["lm"]["lm_step"]) if st.get("lm") is not None else 0
     reason = None
     if st.get("lm") is not None:  # resume: the saved chunk may already have ended the phase
-        reason = phase_end(st["lm"], errs, done, win=win, rel=rel)
+        reason = phase_end(st["lm"], errs, done, win=win, rel=rel, min_steps=min_steps)
     while reason is None and done < max_steps:
         so, e, history = step(min(chunk, max_steps - done), st, history)
         done = int(so["lm_step"])
         st["lm"] = so
         errs.append((done, e))
         on_chunk(so, e, history, errs, st)
-        reason = phase_end(so, errs, done, win=win, rel=rel)
+        reason = phase_end(so, errs, done, win=win, rel=rel, min_steps=min_steps)
     return done, reason or "max_steps", history
 
 
@@ -136,6 +204,13 @@ class Run:
         tmp = self.res_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.res, indent=1, default=float))
         os.replace(tmp, self.res_path)
+
+    def official_tree(self):
+        """Tree edges of the official baseline factorization (no verifier import needed)."""
+
+        base = Path(self.args.data_dir) / "sample_submission" / "dfthcsos" / "submission.npz"
+        with np.load(base, allow_pickle=False) as z:
+            return np.asarray(z["tree_edges"], dtype=np.int64)
 
     def target(self):
         if self._m is None:
@@ -176,8 +251,14 @@ class Run:
         r, b, c = self.shape
         t0 = time.time()
         src = _load(Path(self.args.src).expanduser())
-        init = cm.merge_init(src["U"], src["w"], r, b, c)
+        a = self.args
+        init = cm.merge_init(src["U"], src["w"], r, b, c, eig_per_dir=a.eig_per_dir,
+                             max_size=a.max_size or None)
         u, w = init["U"], init["w"]
+        if a.init_noise > 0:  # multistart: relative Gaussian perturbation of the vectors
+            rng = np.random.default_rng(a.seed)
+            u = u + a.init_noise * rng.standard_normal(u.shape) / np.sqrt(u.shape[-1])
+            u = u / np.linalg.norm(u, axis=-1, keepdims=True)
         model = self.model()
         e_somp = model.err_mha(u, w)
         core = cm.solve_core(gpu.packed_target_numpy(self.target()), u, c)
@@ -192,6 +273,8 @@ class Run:
         gpu.save_state(path, uu, ww, woff, e, [])
         self.res["init"] = {"err2_pursuit": e_somp, "err2_core": e_core, "err2": e,
                             "lam_h2": lam_h2(ww), "clusters": init["clusters"],
+                            "max_size": a.max_size, "eig_per_dir": a.eig_per_dir,
+                            "init_noise": a.init_noise, "seed": a.seed,
                             "seconds": time.time() - t0}
         self.save_res()
         self.log(f"init: weight-only GPU LM {self.args.init_wsteps} -> {e:.4f} mHa, lam_h2 "
@@ -258,7 +341,8 @@ class Run:
             st = {"u": u, "w": w, "lm": state}
             done, reason, history = run_phase(step, on_chunk, st, history, errs,
                                               max_steps=max_steps, chunk=self.args.chunk,
-                                              win=win, rel=rel)
+                                              win=win, rel=rel,
+                                              min_steps=self.args.min_phase_steps)
             u, w = st["u"], st["w"]
             e = self.model().err_mha(u, w)
             fr[f"phase{k}"] = {"mu": mu, "steps": done, "err2": e, "lam_h2": lam_h2(w),
@@ -288,13 +372,24 @@ class Run:
 
     def stage_lmq(self):
         from vqcc import dfthcsos_compact as cm
-        from vqcc import dfthcsos_words as wm
 
         a = self.args
         gpath = self.out / f"grid_b{a.brot}.npz"
         if gpath.exists():
             self.log(f"lmq: reuse {gpath}")
             return
+        lm_quantize = research_api("dfthcsos_compact", "lm_quantize", stage="lmq")
+        ck = self.out / f"lmq_b{a.brot}_ckpt.npz"
+        state = None
+        if ck.exists():  # resume; lm_quantize raises ValueError on another config or source
+            import inspect
+
+            if "state" not in inspect.signature(lm_quantize).parameters:
+                raise SystemExit(f"{ck} exists but this tree's lm_quantize cannot resume it (no "
+                                 f"state=): move the checkpoint aside to restart the stage")
+            state = _load(ck)
+            k = int(state["lmq_stage"]) if "lmq_stage" in state else "?"
+            self.log(f"lmq: resume from {ck} stage {k}")
         st = _load(self.out / a.lmq_from)
         u, w, woff = st["U"], st["w"], st["Woff"]
         r, b, c = self.shape
@@ -319,18 +414,18 @@ class Run:
 
         cpu_lm = cm.lm_fit
         cm.lm_fit = lm_fit_routed
-        tree = wm._build_inputs(a.data_dir)[4]  # official tree (as the table script)
+        tree = self.official_tree()  # as the table script (words_mod._build_inputs()[4])
         mu = a.lmq_mu if a.lmq_mu >= 0 else self._phases()[-1][0]
         t0 = time.time()
         e_in = model.err_mha(u, w)
         self.log(f"lmq b{a.brot}: from {a.lmq_from} err2 {e_in:.4f}, stages {a.lmq_stages} x "
                  f"{a.lmq_steps} LM ({a.lmq_cg_dtype} cg {a.lmq_cg}), aware {a.aware}, mu {mu:g}")
         try:
-            gv, gw, words, e, rows = cm.lm_quantize(
+            gv, gw, words, e, rows = lm_quantize(
                 None, u, w, tree, a.brot, stages=a.lmq_stages, steps=a.lmq_steps,
                 cg_iters=a.lmq_cg, lambda_penalty=mu, polish_rounds=a.polish_rounds,
                 polish_frac=a.polish_frac, gauge=False, aware=a.aware, model=_Shim(),
-                log=self.log, ckpt=self.out / f"lmq_b{a.brot}_ckpt.npz")
+                log=self.log, ckpt=ck, **({} if state is None else {"state": state}))
         finally:
             cm.lm_fit = cpu_lm
         e_q = e
@@ -352,36 +447,106 @@ class Run:
                  f"({time.time() - t0:.0f}s) -> {gpath}")
 
     def stage_table(self):
+        """Tables (official ``evaluate`` + cost prediction) of every grid ``grid_<tag>.npz``
+        present for the tags ``b<brot>`` (LMQ) and ``b<brot>_pol`` (hard-grid polish).  Needs the
+        official verifier (``kickmix``): run this stage where it imports."""
+
         a = self.args
-        gpath = self.out / f"grid_b{a.brot}.npz"
-        tpath = self.out / f"table_b{a.brot}.npz"
-        rpath = self.out / f"table_b{a.brot}.json"
-        if rpath.exists():
-            self.log(f"table: reuse {rpath}")
-        else:
-            # pass the grid factorization (U, w, Woff only: no 'W' key -> not read as a table)
-            fac = _load(gpath)
-            fpath = self.out / f"grid_b{a.brot}_fac.npz"
-            np.savez(fpath, U=fac["U"], w=fac["w"], Woff=fac["Woff"])
-            t0 = time.time()
-            cmd = [sys.executable, str(ROOT / "scripts" / "dfthcsos_compact_table.py"),
-                   str(fpath), "--brot", str(a.brot), "--out", str(tpath), "--report",
-                   str(rpath), "--data-dir", a.data_dir, "--one-body", a.one_body]
-            self.log("table: " + " ".join(cmd))
-            with open(self.out / f"table_b{a.brot}.log", "a") as lf:
-                subprocess.run(cmd, check=True, stdout=lf, stderr=subprocess.STDOUT,
-                               env=dict(os.environ, PYTHONPATH=str(ROOT)))
-            self.log(f"table done ({time.time() - t0:.0f}s)")
-        rep = json.loads(rpath.read_text())
+        for tag in (f"b{a.brot}", f"b{a.brot}_pol"):
+            gpath = self.out / f"grid_{tag}.npz"
+            tpath, rpath = self.out / f"table_{tag}.npz", self.out / f"table_{tag}.json"
+            if rpath.exists():
+                self.log(f"table {tag}: reuse {rpath}")
+            elif gpath.exists():
+                # the grid factorization only (U, w, Woff: no 'W' key -> not read as a table)
+                fac = _load(gpath)
+                fpath = self.out / f"grid_{tag}_fac.npz"
+                np.savez(fpath, U=fac["U"], w=fac["w"], Woff=fac["Woff"])
+                self._run_table(fpath, tpath, rpath)
+            else:
+                self.log(f"table {tag}: no {gpath.name}, skipped")
+                continue
+            self._record_table(f"table_{tag}", tpath, rpath)
+
+    def _table_cmd(self, fpath, tpath, rpath):
+        """The ``dfthcsos_compact_table.py`` command line for one grid factorization."""
+        a = self.args
+        return [sys.executable, str(ROOT / "scripts" / "dfthcsos_compact_table.py"),
+                str(fpath), "--brot", str(a.brot), "--out", str(tpath), "--report",
+                str(rpath), "--data-dir", a.data_dir]
+
+    def _run_table(self, fpath, tpath, rpath):
+        t0 = time.time()
+        cmd = self._table_cmd(fpath, tpath, rpath)
+        self.log("table: " + " ".join(cmd))
+        with open(Path(tpath).with_suffix(".log"), "a") as lf:
+            subprocess.run(cmd, check=True, stdout=lf, stderr=subprocess.STDOUT,
+                           env=dict(os.environ, PYTHONPATH=str(ROOT), CUDA_VISIBLE_DEVICES=""))
+        self.log(f"table done ({time.time() - t0:.0f}s)")
+
+    def _record_table(self, key, tpath, rpath):
+        rep = json.loads(Path(rpath).read_text())
         met = rep["metrics"]
         best = (rep.get("prediction") or [{}])[0]
-        self.res[f"table_b{a.brot}"] = {
+        self.res[key] = {
             "error_1_mHa": 1e3 * met["error_1"], "error_2_mHa": 1e3 * met["error_2"],
             "Lambda": met["Lambda"], "E_gap": met["E_gap"], "lambda_eff": met["lambda_eff"],
             "feasible": rep["feasible"], "table": str(tpath),
             "pred": {k: best.get(k) for k in ("J", "anc", "K", "T", "Q", "score", "ratio")}}
         self.save_res()
-        self.log(f"table b{a.brot}: {json.dumps(self.res[f'table_b{a.brot}'], default=float)}")
+        self.log(f"{key}: {json.dumps(self.res[key], default=float)}")
+
+    def stage_polish(self):
+        """Hard-grid word descent (``vqcc.dfthcsos_polish``, when present in the research tree)
+        of the LMQ grid ``grid_b<brot>.npz`` with the weight refits on the GPU
+        -> ``grid_b<brot>_pol.npz`` (the table stage turns it into a table)."""
+
+        from vqcc import dfthcsos_compact as cm
+
+        a = self.args
+        tag = f"b{a.brot}_pol"
+        gout = self.out / f"grid_{tag}.npz"
+        if gout.exists():
+            self.log(f"polish: reuse {gout}")
+            return
+        hard_grid_descent = research_api("dfthcsos_polish", "hard_grid_descent", stage="polish")
+        g = _load(self.out / f"grid_b{a.brot}.npz")
+        two = np.asarray(g["words"], dtype=np.int64)
+        tree = self.official_tree()
+        model = self.model()
+        run = self
+
+        class _Shim:
+            M2 = model.m2
+
+            @staticmethod
+            def _packed_target():
+                return model.mp.cpu().numpy()
+
+        def lm_fit_routed(m, uu, ww, iters, *, cg_iters=40, frozen=None, lambda_penalty=0.0,
+                          **_):
+            return run.lm(uu, ww, iters, mu=lambda_penalty, cg_dtype="float64", cg=cg_iters,
+                          frozen=frozen)
+
+        cpu_lm = cm.lm_fit
+        cm.lm_fit = lm_fit_routed
+        t0 = time.time()
+        try:
+            res = hard_grid_descent(
+                None, two, g["w"], tree, a.brot, rounds=a.gp_rounds, radius=a.gp_radius,
+                row_frac=1.0, refit_steps=a.gp_refit, cg_iters=a.gp_cg, lambda_penalty=a.gp_mu,
+                min_gain=a.gp_min_gain, model=_Shim(),
+                ckpt=str(self.out / f"polish_{tag}_ckpt.npz"), log=self.log)
+        finally:
+            cm.lm_fit = cpu_lm
+        np.savez(gout, U=res["U"], w=res["w"], Woff=g["Woff"], words=res["words"])
+        self.res[f"polish_{tag}"] = {"err2_in": model.err_mha(g["U"], g["w"]),
+                                    "err2": res["err2"], "history": res["history"],
+                                    "word_changes": int(np.sum(res["words"] != two)),
+                                    "seconds": time.time() - t0}
+        self.save_res()
+        self.log(f"polish: grid err2 {res['err2']:.4f} lam_h2 {lam_h2(res['w']):.1f} "
+                 f"({time.time() - t0:.0f}s) -> {gout}")
 
 
 def main(argv=None) -> int:
@@ -393,9 +558,16 @@ def main(argv=None) -> int:
     ap.add_argument("--stages", default="init,fit,lmq,table")
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--init-wsteps", type=int, default=30, help="weight-only LM after init")
-    ap.add_argument("--phases", default="0:4000,1e-7:3000,5e-7:4000", help="mu:max_steps,...")
-    ap.add_argument("--plateau", default="300:0.003",
+    ap.add_argument("--max-size", type=int, default=0, help="merge cluster size cap (0: none)")
+    ap.add_argument("--eig-per-dir", type=int, default=3, help="merge_init eigenvector atoms")
+    ap.add_argument("--init-noise", type=float, default=0.0,
+                    help="multistart: relative noise on the merged unit vectors (0: none)")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--phases", default="0:1500,1e-7:1500,5e-7:8000", help="mu:max_steps,...")
+    ap.add_argument("--plateau", default="400:0.002",
                     help="WINDOW:REL end a phase when err2 fell < REL (relative) in WINDOW steps")
+    ap.add_argument("--min-phase-steps", type=int, default=400,
+                    help="no plateau stop before this many steps (err2 rises when mu starts)")
     ap.add_argument("--chunk", type=int, default=50, help="LM steps between plateau checks")
     ap.add_argument("--cg-dtype", default="float32", choices=("float32", "float64"))
     ap.add_argument("--cg32", type=int, default=66, help="CG iterations with float32 matvecs")
@@ -413,13 +585,23 @@ def main(argv=None) -> int:
     ap.add_argument("--aware", type=int, default=2)
     ap.add_argument("--polish-rounds", type=int, default=0)
     ap.add_argument("--polish-frac", type=float, default=0.05)
-    ap.add_argument("--one-body", default="4,6")
+    ap.add_argument("--gp-rounds", type=int, default=8, help="hard-grid polish rounds")
+    ap.add_argument("--gp-radius", type=int, default=1)
+    ap.add_argument("--gp-refit", type=int, default=20, help="weight-only GPU LM per round")
+    ap.add_argument("--gp-cg", type=int, default=40)
+    ap.add_argument("--gp-mu", type=float, default=0.0)
+    ap.add_argument("--gp-min-gain", type=float, default=1e-3, help="mHa per round to go on")
     args = ap.parse_args(argv)
     run = Run(args)
     stages = [s for s in args.stages.split(",") if s]
     for s in stages:
         if s not in STAGES:
             raise SystemExit(f"unknown stage {s}")
+    # stages that need research APIs missing from this tree fail now, not after a long fit
+    if "lmq" in stages and not (run.out / f"grid_b{args.brot}.npz").exists():
+        research_api("dfthcsos_compact", "lm_quantize", stage="lmq")
+    if "polish" in stages and not (run.out / f"grid_b{args.brot}_pol.npz").exists():
+        research_api("dfthcsos_polish", "hard_grid_descent", stage="polish")
     run.log(f"args {vars(args)}")
     for s in STAGES:
         if s in stages:

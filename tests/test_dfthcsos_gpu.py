@@ -11,6 +11,7 @@ False.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -646,6 +647,208 @@ class SweepPhaseTests(unittest.TestCase):
             None, None, **self.KW)
         self.assertEqual((done, reason), (120, "lm_stalled"))
         self.assertEqual([s["lm_step"] for s in saved], [50, 100, 120])
+
+
+    def test_min_steps_holds_plateau_while_err2_rises(self):
+        """A penalty phase: err2 first rises (mu starts), then falls.  Without ``min_steps``
+        the rise reads as a plateau after ``win`` steps; with it the phase runs on, and a
+        resumed phase still ends where the uninterrupted one does."""
+
+        mod = _sweep_module()
+
+        def step(n, st, hist):
+            s0 = int(st["lm"]["lm_step"]) if st.get("lm") is not None else 0
+            s1 = s0 + n
+            e = 5.0 + 2.0 * min(s1, 400) / 400 - 4.0 * (1.0 - np.exp(-max(0, s1 - 400) / 300))
+            return {"lm_step": s1, "lm_lam": 1e-3}, e, hist
+
+        kw = {**self.KW, "max_steps": 3000}
+        early = mod.run_phase(step, lambda *a: None, {"lm": None}, None, [(0, 5.0)], **kw)
+        self.assertEqual(early[:2], (300, "plateau"))
+        full: list = []
+        ref = mod.run_phase(step, lambda so, e, h, errs_, st: full.append(
+            (dict(so), list(errs_))), {"lm": None}, None, [(0, 5.0)], **kw, min_steps=600)
+        self.assertGreater(ref[0], 600)
+        self.assertEqual(ref[1], "plateau")
+        for cut in (2, 8, 11):  # resume before and after min_steps
+            so, errs = full[cut]
+            got = mod.run_phase(step, lambda *a: None, {"lm": so}, None, errs, **kw,
+                                min_steps=600)
+            self.assertEqual(got[:2], ref[:2], cut)
+        # the stall check is not held back by min_steps
+        stalled = mod.run_phase(self._fake(stall_at=120), lambda *a: None, {"lm": None}, None,
+                                None, **self.KW, min_steps=600)
+        self.assertEqual(stalled[:2], (120, "lm_stalled"))
+
+
+class SweepDriverTests(unittest.TestCase):
+    """Data-free checks of the sweep driver's optional research stages and file plumbing."""
+
+    def test_research_api(self):
+        mod = _sweep_module()
+        self.assertIs(mod.research_api("dfthcsos_gpu", "lm_fit_gpu", stage="x"),
+                      gpu.lm_fit_gpu)
+        self.assertIs(mod.research_api("dfthcsos_gpu", stage="x"), gpu)
+        with self.assertRaises(SystemExit) as cm:
+            mod.research_api("dfthcsos_no_such_module_xyz", "f", stage="polish")
+        self.assertIn("vqcc.dfthcsos_no_such_module_xyz.f", str(cm.exception))
+        self.assertIn("stage polish", str(cm.exception))
+        with self.assertRaises(SystemExit) as cm:
+            mod.research_api("dfthcsos_gpu", "no_such_function_xyz", stage="lmq")
+        self.assertIn("no_such_function_xyz", str(cm.exception))
+
+    def _main(self, out, *extra):
+        mod = _sweep_module()
+        return mod, mod.main(["--shape", "2,3,2", "--src", str(Path(out) / "none.npz"),
+                              "--out", str(out), "--device", "cpu", *extra])
+
+    def test_missing_research_stage_fails_before_any_work(self):
+        import importlib.util
+
+        from vqcc import dfthcsos_compact as cmp
+
+        have = {"lmq": hasattr(cmp, "lm_quantize"),
+                "polish": importlib.util.find_spec("vqcc.dfthcsos_polish") is not None}
+        if all(have.values()):
+            self.skipTest("a research tree: both research APIs are present")
+        with tempfile.TemporaryDirectory() as tmp:
+            for stage, api, grid in (("lmq", "lm_quantize", "grid_b8.npz"),
+                                     ("polish", "hard_grid_descent", "grid_b8_pol.npz")):
+                if have[stage]:
+                    continue
+                out = Path(tmp) / stage
+                with self.assertRaises(SystemExit) as cm:
+                    self._main(out, "--stages", f"init,fit,{stage}")
+                self.assertIn(api, str(cm.exception))
+                self.assertFalse((out / "init.npz").exists())  # init did not run
+                # the stage's output exists: a reuse, no research API needed
+                np.savez(out / grid, U=np.zeros(1))
+                self.assertEqual(self._main(out, "--stages", stage)[1], 0)
+
+    def test_table_stage_without_grids_skips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "run"
+            _, rc = self._main(out, "--stages", "table")
+            self.assertEqual(rc, 0)
+            log = (out / "sweep.log").read_text()
+            self.assertIn("table b8: no grid_b8.npz, skipped", log)
+            self.assertIn("table b8_pol: no grid_b8_pol.npz, skipped", log)
+            res = out / "results.json"  # nothing recorded (written only when a stage records)
+            self.assertFalse(res.exists() and "table_b8" in res.read_text())
+
+    def test_official_tree_from_baseline_npz(self):
+        mod = _sweep_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "data" / "sample_submission" / "dfthcsos"
+            base.mkdir(parents=True)
+            edges = np.array([[0, 1], [1, 2], [1, 3]], dtype=np.int32)
+            np.savez(base / "submission.npz", tree_edges=edges, other=np.ones(2))
+            args = mod.argparse.Namespace(out=str(Path(tmp) / "run"), shape="2,3,2",
+                                          data_dir=str(Path(tmp) / "data"))
+            run = mod.Run(args)
+            tree = run.official_tree()
+            self.assertEqual(tree.dtype, np.int64)
+            np.testing.assert_array_equal(tree, edges)
+
+    def test_table_cmd_options_known_to_compact_table(self):
+        """Every option the table stage passes is one ``dfthcsos_compact_table.py --help`` lists
+        (data-free: the script is only asked for its help text)."""
+        import re
+
+        mod = _sweep_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            args = mod.argparse.Namespace(out=str(Path(tmp) / "run"), shape="2,3,2",
+                                          data_dir=str(Path(tmp) / "data"), brot=8)
+            run = mod.Run(args)
+            f, t, r = (run.out / n for n in ("grid_b8_fac.npz", "table_b8.npz", "table_b8.json"))
+            cmd = run._table_cmd(f, t, r)
+        self.assertEqual(Path(cmd[1]).name, "dfthcsos_compact_table.py")
+        opts = [c for c in cmd[2:] if c.startswith("--")]
+        self.assertEqual(opts, ["--brot", "--out", "--report", "--data-dir"])
+        help_text = subprocess.run(
+            [sys.executable, cmd[1], "--help"], capture_output=True, text=True, check=True,
+            cwd=ROOT, env=dict(os.environ, PYTHONPATH=str(ROOT))).stdout
+        listed = set(re.findall(r"--[a-z][a-z0-9-]*", help_text))
+        for opt in opts:
+            self.assertIn(opt, listed)
+
+    def test_lmq_resumes_from_its_checkpoint(self):
+        """The lmq stage passes an existing ``lmq_b<brot>_ckpt.npz`` to ``lm_quantize`` as
+        ``state=`` (fresh start without one); a state the quantizer rejects is an error, not a
+        silent restart (data-free: fake quantizer and model)."""
+        from unittest import mock
+
+        mod = _sweep_module()
+        r, b, c, n = 2, 3, 2, 4
+        u = np.ones((r, b, n)) / 2.0
+        w = np.ones((r, b, c))
+        seen: list = []
+
+        def fake_lmq(m, uu, ww, tree, brot, *, ckpt=None, state=None, **kw):
+            seen.append(state)
+            if state is not None and int(state["lmq_brot"]) != brot:
+                raise ValueError("lm_quantize state was written with a different configuration")
+            return uu, ww, np.zeros((r, b, n - 1), np.int64), 1.0, []
+
+        def no_state_lmq(m, uu, ww, tree, brot, *, ckpt=None, **kw):
+            raise AssertionError("must not restart over an existing checkpoint")
+
+        class FakeModel:
+            m2 = 1.0
+
+            @staticmethod
+            def err_mha(uu, ww):
+                return 1.0
+
+        def run_in(out, quantizer):
+            args = mod.argparse.Namespace(
+                out=str(out), shape=f"{r},{b},{c}", data_dir=None, brot=8, lmq_from="fit.npz",
+                lmq_mu=1e-7, lmq_stages=4, lmq_steps=2, lmq_cg=3, lmq_cg_dtype="float32",
+                aware=2, polish_rounds=0, polish_frac=0.05, lmq_wfinal=0)
+            run = mod.Run(args)
+            np.savez(run.out / "fit.npz", U=u, w=w, Woff=np.zeros((r, c)))
+            run._model = FakeModel()
+            run.official_tree = lambda: np.array([[0, 1], [1, 2], [1, 3]], np.int64)
+            with mock.patch.object(mod, "research_api", return_value=quantizer), \
+                    mock.patch("builtins.print"):
+                run.stage_lmq()
+            return run
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run = run_in(Path(tmp) / "fresh", fake_lmq)
+            self.assertIsNone(seen.pop())
+            self.assertTrue((run.out / "grid_b8.npz").exists())
+
+            out = Path(tmp) / "resume"
+            out.mkdir()
+            ck = out / "lmq_b8_ckpt.npz"
+            np.savez(ck, lmq_version=np.asarray(1), lmq_brot=np.asarray(8),
+                     lmq_stage=np.asarray(3), lmq_uh=u)
+            run = run_in(out, fake_lmq)
+            state = seen.pop()
+            self.assertEqual(int(state["lmq_stage"]), 3)
+            np.testing.assert_array_equal(state["lmq_uh"], u)
+            self.assertIn(f"lmq: resume from {ck.resolve()} stage 3",
+                          (out / "sweep.log").read_text())
+
+            out = Path(tmp) / "mismatch"
+            out.mkdir()
+            np.savez(out / "lmq_b8_ckpt.npz", lmq_brot=np.asarray(6), lmq_stage=np.asarray(1))
+            with self.assertRaises(ValueError):
+                run_in(out, fake_lmq)
+            self.assertFalse((out / "grid_b8.npz").exists())
+
+            with self.assertRaises(SystemExit) as cm:  # a quantizer that cannot resume
+                run_in(out, no_state_lmq)
+            self.assertIn("lmq_b8_ckpt.npz", str(cm.exception))
+
+    def test_out_inside_repo_refused(self):
+        mod = _sweep_module()
+        args = mod.argparse.Namespace(out=str(ROOT / "tmp_sweep_out_refused"), shape="2,3,2",
+                                      data_dir=None)
+        with self.assertRaises(SystemExit):
+            mod.Run(args)
+        self.assertFalse((ROOT / "tmp_sweep_out_refused").exists())
 
 
 class NoTorchTests(unittest.TestCase):
