@@ -116,7 +116,7 @@ the default salt: 0 / 0 errors, 5.53x (not a candidate; exact circuit sha256 `d2
 Default (approximate) circuit sha256
 `21c6b04dc314e3bff960ea7966e8b1db1aa2e00fa4ef597fa6a957205c592db1`. Nothing submitted.
 `DqiParams(**ROUND3B)` rebuilds main.  Geometric mean with invsqrt 11.075x and dfthcsos
-1.4131x: **5.2989x** (local calculation).
+1.4588x (PR #47): **5.3554x** (local calculation).
 
 ## Original dfthcsos generator (merged to main in PR #40)
 
@@ -147,6 +147,17 @@ planner pick J 11 / 6 ancillas / K 7 (128 angle qubits) instead of J 10 / 11 / K
 verifier on MS-A2, 3 salts PASS: error_1 5.00, error_2 19.53 mHa, lambda_eff 49.0449 (unchanged),
 T 65,340.009 (worst salt), Q 741, score 2,374,605,821.22, **1.4131x** (local). Geometric mean
 with invsqrt 11.075x and dqi 4.4959x (PR #45): **4.1284x** (local calculation).
+
+**dfthcsos round 4 (PR #47, merged):** same command and words as
+round 3; loader round 4 (one shared ladder for leaf pairs at any budget, extend / shrink holder
+transitions into idle ancillas, planner prices kept sets with both diff starts: 6 ancillas
+4,039 -> 3,963 Toffolis per file) plus a global per-group orthogonal column gauge of `W`/`H2_I`
+(`vqcc/dfthcsos_gauge.py`, `--gauge global`, 20 starts, accepted: Lambda_h2 285.63 -> 276.65;
+words, error_1, error_2, E_gap unchanged). Official verifier on MS-A2, salts `""`, `noetl-s1`,
+`noetl-s2` all PASS: J 11 / 6 ancillas / K 7, Lambda 289.6334, lambda_eff 48.2965, T 64,276
+(= 2 * 7 * 3,963 + 8,794), Q 741, score 2,300,290,111.36, **1.4588x** (local; was 1.4131x).
+`submission_sha256` 5fa348c7b71aa84c2df1c7dd612ac8abdf9ec995e85374aab086cb8cd6bbcc48. Geometric
+mean with invsqrt 11.075x and dqi 4.4959x: **4.1724x** (local calculation; was 4.1284x).
 
 ## Original invsqrt generator (merged to main in PR #38)
 

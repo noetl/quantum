@@ -25,16 +25,24 @@ literals.  Two things make this cheaper than the textbook one-ancilla-per-level 
   as ``a`` under the control and ``a XOR b`` under ``control AND b``; a fan-out under ``c >= 2``
   conjuncts costs ``c - 1`` Toffolis (an AND ladder over the first ``c - 1`` conjuncts, cleared
   with free ``CZ`` fixes, plus one ``CCX`` on one target bit, CNOT-conjugated onto every set
-  bit).  With a single-qubit parent that is one Toffoli per pair, as with the sibling trick, but it needs no
-  ancilla, so levels ``2 .. n-1`` are the only holder candidates.
+  bit).  With a single-qubit parent that is one Toffoli per pair, as with the sibling trick,
+  but it needs no ancilla, so levels ``2 .. n-1`` are the only holder candidates.
 * **Transitions.**  A holder is not cleared when its subtree is done: it lingers, and the next
   node materialised at the same level is reached by ``x ^= AND(old) XOR AND(new)`` when that is
   a single AND (one literal flipped, added or removed), ``len - 1`` Toffolis via a CCX, instead
-  of a clear plus a fresh ladder.  Children are walked in reflected Gray-code order so that
-  consecutive nodes differ in one literal.  The holder is cleared once at the end of its run by
-  ``HMR`` plus a *conditioned* multi-controlled ``Z`` over its ``c`` controls (``c - 2``
-  Toffoli-like gates on half of the shots), or, for selection-only controls, a deferred phase
-  polynomial (below).
+  of a clear plus a fresh ladder.  When the walk budget leaves room for one more qubit, a
+  holder whose next node has one literal more is *extended*: ``AND(holder, l)`` goes into a
+  fresh qubit (one Toffoli) and the old holder is cleared as usual; when the next node has
+  one literal fewer, it is *shrunk*: a fresh ladder builds the smaller AND, and the old holder
+  ``= new AND l`` is cleared by ``HMR`` plus a free ``CZ(new, l)``.  With every split in
+  XOR-difference form a holder two levels below its parent thus walks its three nodes
+  (``+b``, ``+a+b``, ``+a``) for three Toffolis, as cheap as two holder levels, so a holder at
+  every other level costs nothing extra: the deeper holders are idle (flushed) while it
+  moves, which is where the extra qubit comes from.  Children are walked in reflected
+  Gray-code order so that consecutive nodes differ in one literal.  The holder is cleared once
+  at the end of its run by ``HMR`` plus a *conditioned* multi-controlled ``Z`` over its ``c``
+  controls (``c - 2`` Toffoli-like gates on half of the shots), or, for selection-only
+  controls, a deferred phase polynomial (below).
 * **XOR-difference splits.**  At the split levels in ``diff`` (by default the levels that are
   not kept) the left half is loaded under the parent's control unchanged and ``left XOR right``
   under ``control AND b``: one literal fewer on the left, so the dropped region's nodes carry
@@ -444,14 +452,57 @@ class _Walker:
         q, p = big[extra.pop()]
         return list(small.values()) + [(q, 0 if p else 1)]
 
+    @staticmethod
+    def _extra(small, big):
+        """The literal ``l`` with ``big == small + [l]`` (same polarities), else ``None``."""
+
+        key = lambda q: getattr(q, "id", q)  # noqa: E731
+        ks = {key(q): bool(p) for q, p in small}
+        if len(big) != len(small) + 1:
+            return None
+        extra = [(q, p) for q, p in big if key(q) not in ks]
+        if len(extra) != 1:
+            return None
+        if any(ks.get(key(q)) != bool(p) for q, p in big if key(q) in ks):
+            return None
+        return extra[0]
+
+    def _extend(self, hx, old, sel_only: bool, lit):
+        """Holder ``hx = AND(old)`` -> a fresh holder of ``AND(old) AND lit`` (one Toffoli);
+        ``hx`` is then cleared as usual (its phase fix needs ``old`` only)."""
+
+        x = self.em.alloc()
+        self._and((hx, 1), lit, x)
+        self._clear(hx, old, sel_only)
+        return x
+
+    def _shrink(self, hx, new, lit):
+        """Holder ``hx = AND(new) AND lit`` -> a fresh holder of ``AND(new)``; ``hx`` is cleared
+        by ``HMR`` and a free ``CZ(new holder, lit)``."""
+
+        em = self.em
+        temps = self._ladder(new)
+        x = temps.pop()
+        self._unladder(new[:-1], temps)
+        bit = em.hmr(hx)
+        em.free(hx)
+        self._flip([lit])
+        em.push(bit)
+        em.cz(x, lit[0])
+        em.pop()
+        self._flip([lit])
+        em.free_bit(bit)
+        return x
+
     def _materialise(self, ctl, level: int, then) -> None:
         """Run ``then(single-qubit control)`` for the node ``ctl`` (``c >= 2`` conjuncts) at a
         kept ``level``.
 
         The holder is not cleared afterwards: it lingers, and the next node materialised at the
         same level is reached by a *transition* ``x ^= AND(old) ^ AND(new)`` when that is one
-        AND (the Gray-code walk makes consecutive nodes differ in one literal), instead of a
-        clear plus a fresh ``c - 1`` ladder, whichever is cheaper.
+        AND (the Gray-code walk makes consecutive nodes differ in one literal), by *extend* /
+        *shrink* (a fresh holder, see the module docstring) when the budget has room for it, or
+        by a clear plus a fresh ``c - 1`` ladder, whichever is priced cheapest.
         """
 
         ctrls = ctl.controls()
@@ -466,10 +517,26 @@ class _Walker:
             # with 3 .. DEFER_MAX_CONTROLS controls is cleared through the deferred phase
             # polynomial at a different (shared) cost.  It only affects which option is picked,
             # never correctness.
-            rebuild = max(0, len(old) - 2) / 2 + len(ctrls) - 1
-            if g is not None and max(0, len(g) - 1) <= rebuild:
+            clear = max(0, len(old) - 2) / 2
+            options = [(clear + len(ctrls) - 1, 3, "rebuild")]
+            if g is not None:
+                options.append((max(0, len(g) - 1), 0, "xor"))
+            ext = self._extra(old, ctrls)
+            if ext is not None and self._room(1):
+                # extend: AND(hx, l) into a fresh qubit, then clear hx
+                options.append((1 + clear, 1, "extend"))
+            shr = self._extra(ctrls, old)
+            if shr is not None and self._room(len(ctrls) - 1):
+                # shrink: a fresh AND(ctrls), then hx is cleared with a free CZ
+                options.append((len(ctrls) - 1, 2, "shrink"))
+            _, _, how = min(options)
+            if how == "xor":
                 self._xor_and(g, hx)
                 x = hx
+            elif how == "extend":
+                x = self._extend(hx, old, sel_only, ext)
+            elif how == "shrink":
+                x = self._shrink(hx, ctrls, shr)
             else:
                 self._clear(hx, old, sel_only)
         if x is None:
@@ -597,11 +664,9 @@ class _Walker:
 
         conj = ctl.controls()
         c = len(conj)
-        # TODO(dfth3 review #1): this ``_room`` check saves no ancillas (the fallback's
-        # ``_xor_and`` builds the same c - 1 ladder) and costs c - 1 extra Toffolis when a != 0;
-        # dropping it would change emitted circuits, so it is left for a separate change that
-        # re-measures TOFFOLI_BY_ANCILLA.
-        if c >= 2 and self._room(c - 1):
+        # one shared ladder for both halves (two separate ``_xor_and`` ladders would build the
+        # same c - 1 temporaries, so the peak is the same, at up to c - 1 more Toffolis)
+        if c >= 2:
             temps = self._ladder(conj)
             top = (temps[-1], 1)
             self._fan([top], a)
@@ -712,11 +777,10 @@ def count_loader(vals, num_addresses: int, n: int, kept, budget: int | None = No
                  diff=None) -> tuple[float, int]:
     """(expected Toffolis per shot, peak ancillas) of a loader over packed rows ``vals``.
 
-    ``budget`` (``None``: unlimited) only selects between two equally wide forms of the
-    leaf-pair load in ``_fan_pair`` (a shared ladder when ``c - 1`` more temporaries would fit
-    under the budget, two separate ``CCX`` ladders otherwise); it is a hint, not a cap, and
-    enforces nothing.  The returned peak may exceed ``budget``: only ``plan_loader`` (its
-    ``fits()`` check on the returned peak) enforces ``max_anc``.
+    ``budget`` (``None``: unlimited) is a hint, not a cap: a holder transition that needs extra
+    qubits (extend, shrink) is used only while the live ancillas plus those extra qubits stay
+    within ``budget``; nothing else is limited.  The returned peak may exceed ``budget``: only
+    ``plan_loader`` (its ``fits()`` check on the returned peak) enforces ``max_anc``.
     """
 
     em = _CountEmit()
@@ -733,10 +797,13 @@ def plan_loader(table, brot: int, sel_bits: int, max_anc: int | None = None,
     Candidate levels are ``2 .. sel_bits - 1`` (level 1 is a bare literal and the leaf level is
     loaded by ``_fan_pair`` without a holder).  ``max_anc=None`` keeps every level (the fewest
     Toffolis).  Otherwise a local search (add, drop or swap one level while the peak fits) runs
-    from a few seeds: a cheapest-drop descent to ``max_anc`` levels and the deepest ``r``
-    levels with or without one shallow level; ``exhaustive=True`` tries every subset (slow, for
-    tests/offline use) and returns at once: it skips the XOR-difference search and its plan has
-    ``diff=None`` (``default_diff``), whatever ``search_diff`` says.  Otherwise, with
+    from a few seeds: a cheapest-drop descent to ``max_anc`` levels, the deepest ``r`` levels
+    with or without one shallow level, and holders at every second or third level counted up
+    from the bottom; the local search runs from the 4 cheapest fitting seeds and stops once a
+    plan reaches the unlimited-budget cost of keeping every level.  Every kept set is priced with the better (fitting first) of two
+    XOR-difference sets, ``default_diff`` and "every split level"; the plan records the one
+    used.  ``exhaustive=True`` tries every subset (slow, for tests/offline use) and returns at
+    once, skipping the XOR-difference search whatever ``search_diff`` says.  Otherwise, with
     ``search_diff`` the XOR-difference split levels are then improved from the better of
     ``default_diff`` and "every level" by toggling one level at a time, while it fits and helps,
     for at most 4 toggles (a cap on planning time; the result need not be a local optimum).
@@ -748,9 +815,20 @@ def plan_loader(table, brot: int, sel_bits: int, max_anc: int | None = None,
     levels = tuple(range(2, n))
     memo: dict[frozenset, tuple[float, int]] = {}
 
+    all_diff = frozenset(range(1, n))
+    chosen: dict[frozenset, frozenset | None] = {}  # kept -> diff its cost was priced with
+
     def cost(kept: frozenset):
+        # each kept set is priced with the better (fitting first) of ``default_diff`` and
+        # "every split level in XOR-difference form"
         if kept not in memo:
-            memo[kept] = count_loader(vals, num_addresses, n, kept, max_anc)
+            best_d = None
+            for d in ((None,) if default_diff(n, kept) == all_diff else (None, all_diff)):
+                t, a = count_loader(vals, num_addresses, n, kept, max_anc, d)
+                rank = (max_anc is not None and a > max_anc, t, a)
+                if best_d is None or rank < best_d[0]:
+                    best_d = (rank, (t, a), d)
+            memo[kept], chosen[kept] = best_d[1], best_d[2]
         return memo[kept]
 
     def fits(kept: frozenset) -> bool:
@@ -770,7 +848,9 @@ def plan_loader(table, brot: int, sel_bits: int, max_anc: int | None = None,
         if best is None:
             raise ValueError(f"no loader fits in {max_anc} ancillas")
         (t, a), kept = best
-        return LoaderPlan(tuple(sorted(kept)), t, a, max_anc)
+        d = chosen[kept]
+        return LoaderPlan(tuple(sorted(kept)), t, a, max_anc,
+                          None if d is None else tuple(sorted(d)))
 
     cap = len(levels) if max_anc is None else max_anc
     seeds = [full]
@@ -786,12 +866,44 @@ def plan_loader(table, brot: int, sel_bits: int, max_anc: int | None = None,
             seeds += [bottom | {lv} for lv in levels if lv not in bottom and r < max_anc]
             if r < max_anc and any(fits(sd) for sd in seeds):
                 break
+        # holders at every second / third level counted up from the bottom (extend / shrink
+        # transitions make a gap of two levels free when the deeper holders are idle)
+        for step in (2, 3):
+            for top in (n - 1, n - 2):
+                spaced = [lv for lv in range(top, 1, -step)][:max_anc]
+                for r in range(max_anc, 0, -1):  # shorter prefixes too, in case none fits
+                    sd = frozenset(spaced[:r]) & full
+                    if sd:
+                        seeds.append(sd)
+                    if fits(sd):
+                        break
+        if not any(fits(sd) for sd in seeds):
+            # tight budgets: holder chains from the bottom with gaps of two or three levels
+            def chains(top):
+                out, stack = [], [(top,)]
+                while stack:
+                    ch = stack.pop()
+                    out.append(ch)  # every prefix: the top end of a chain may not fit
+                    if len(ch) == max_anc:
+                        continue
+                    stack += [ch + (ch[-1] - g,) for g in (3, 2) if ch[-1] - g >= 2]
+                return out
+            for top in (n - 1, n - 2):
+                seeds += [frozenset(ch) & full for ch in chains(top) if frozenset(ch) & full]
+    # the unlimited-budget cost of keeping every level: nothing below it is expected, so the
+    # search stops once a fitting plan reaches it (a cap on planning time)
+    floor = (None if fits(full) else
+             min(count_loader(vals, num_addresses, n, full, None, d)[0]
+                 for d in (None, all_diff)))
     best = None
-    for seed in dict.fromkeys(seeds):
-        if not fits(seed):
-            continue
+    ordered = sorted((sd for sd in dict.fromkeys(seeds) if fits(sd)),
+                     key=lambda k: (cost(k), sorted(k)))[:4]  # the 4 cheapest seeds
+    for seed in ordered:
+        if best is not None and floor is not None and cost(best)[0] <= floor + 1e-9:
+            break
         cur = seed
-        while True:  # local search: add, drop or swap one level while it fits and helps
+        while floor is None or cost(cur)[0] > floor + 1e-9:  # local search: add, drop or
+            # swap one level while it fits and helps
             moves = [cur | {lv} for lv in levels if lv not in cur]
             moves += [cur - {lv} for lv in cur]
             moves += [(cur - {a}) | {b} for a in cur for b in levels if b not in cur]
@@ -807,7 +919,9 @@ def plan_loader(table, brot: int, sel_bits: int, max_anc: int | None = None,
     kept = best
     if not search_diff:
         t, a = cost(kept)
-        return LoaderPlan(tuple(sorted(kept)), t, a, max_anc)
+        d = chosen[kept]
+        return LoaderPlan(tuple(sorted(kept)), t, a, max_anc,
+                          None if d is None else tuple(sorted(d)))
     # then the XOR-difference split levels: toggle one level while it fits and helps
     dmemo: dict[frozenset, tuple[float, int]] = {}
 
