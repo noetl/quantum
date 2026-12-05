@@ -7,7 +7,7 @@ the team hub: Date, Run, Description, Local, LB, Notes. The hub's
 
 The experiments table in this file is empty: no runs have been logged here yet.
 This does not describe the Kaggle account. The repository has 5 Kaggle
-submissions (best public score so far 6.02943, submission 4; submission 5 public score PUBLIC_SCORE_PENDING); the account best is 21.37712. See
+submissions (best public score so far 6.02943, submission 4; submission 5 public score 7.68938); the account best is 21.37712. See
 [Status, Kaggle submissions](wiki/Status.md#kaggle-submissions). Do not invent
 a Local or LB value. Leave the cell as `—` until a verifier run or the Kaggle leaderboard
 returns a number.

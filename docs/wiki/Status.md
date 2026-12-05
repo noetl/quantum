@@ -54,7 +54,7 @@ official verifiers run on our machines; the public score is Kaggle's.
 | 2 | 59366385 | `806d75f` | — | — | 4.12838 |
 | 3 | 59381997 | `6710670` | 11.0899x / 9.5070x / 1.8471x | 5.7964x | 5.80839 |
 | 4 | 59386615 | `4eb05c6` | 11.0899x / 10.6517x / 1.8471x | 6.0202x | 6.02943 |
-| **5** | 59396549 | `fa23328` | 11.0899x / 10.6517x / 3.8312x | **7.6776x** | PUBLIC_SCORE_PENDING |
+| **5** | 59396549 | `fa23328` | 11.0899x / 10.6517x / 3.8312x | **7.6776x** | 7.68938 |
 
 **Submission 3** (main `6710670`, after PRs #48, #49, #50):
 
@@ -81,7 +81,7 @@ official verifiers run on our machines; the public score is Kaggle's.
 - dqi **10.6517x** (round 5), same circuit as submission 4, `dqi.kmb` sha256 `bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`.
 - dfthcsos **3.8312x** (brot 8 compact table from the GPU sweep; score 875,851,148.57, J 13 / 12 ancillas / K 6, T 35,600, Q 495), `submission_sha256` `f182514aee450266714b0fb9788c712c9365fa00e367c86d2df2c1e461c30884`. The input factorization table is kept outside the repo (sha256 `42e932a7c43659359ed250702517bb2bfa2fe3c4223bd22fd09ba4485c2443bd`).
 - `submission.zip` sha256 `ba4a78ff845afd5c4fae711dddcbd65868fe34b8e2efdd64c44eeb98d3c960b2`, 30,185,543 bytes, 9 entries (not in the repo).
-- Local geomean **7.6776x**. Submitted 2026-12-05 15:05 UTC, Kaggle ref 59396549, public score PUBLIC_SCORE_PENDING.
+- Local geomean **7.6776x**. Submitted 2026-12-05 15:05 UTC, Kaggle ref 59396549, public score 7.68938.
 
 ## Track A details (our optimizer)
 
