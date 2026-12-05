@@ -145,10 +145,18 @@ def _save_table_refusal(save_table: Path, outs: list[Path]) -> bool:
 
 GAUGE_ERROR_TOL_HA = 1e-6  # error_1/error_2 may move by float32 rounding only
 GAUGE_LAMBDA_MARGIN_HA = 0.02  # the optimizer keeps Lambda >= 49.02
+#: The gauge must leave E_gap unchanged up to float32 rounding of W/H2_I: relative 1e-5 (about
+#: 4e-5 Ha at E_gap 4.06; the round-4 headline moved 4.055117010 -> 4.055116862, 3.6e-8 relative).
+GAUGE_E_GAP_REL_TOL = 1e-5
 
 
 def _gauge_decision(base: dict, new: dict, limits: dict) -> tuple[bool, str]:
-    """Accept the gauged arrays only if lambda_eff drops and nothing else gets worse."""
+    """Accept the gauged arrays only if lambda_eff drops and the gauge invariants hold.
+
+    The gauge is exact in real arithmetic, so error_1/error_2 must stay within
+    ``GAUGE_ERROR_TOL_HA`` and E_gap within ``GAUGE_E_GAP_REL_TOL`` (relative) of the pre-gauge
+    values, besides staying feasible; anything else means the arrays changed more than a gauge
+    should and the original table is kept."""
 
     try:
         b_eff, n_eff = float(base["lambda_eff"]), float(new["lambda_eff"])
@@ -162,8 +170,11 @@ def _gauge_decision(base: dict, new: dict, limits: dict) -> tuple[bool, str]:
             checks.append((nv <= limits["frobenius"], f"{key} {nv:.6f} over the limit"))
         checks.append((float(new["Lambda"]) > limits["lambda"],
                        f"Lambda {float(new['Lambda']):.6f} <= {limits['lambda']}"))
-        checks.append((float(new["E_gap"]) > limits["e_gap"],
-                       f"E_gap {float(new['E_gap']):.6f} <= {limits['e_gap']}"))
+        n_gap, b_gap = float(new["E_gap"]), float(base["E_gap"])
+        checks.append((n_gap > limits["e_gap"], f"E_gap {n_gap:.6f} <= {limits['e_gap']}"))
+        checks.append((abs(n_gap - b_gap) <= GAUGE_E_GAP_REL_TOL * abs(b_gap),
+                       f"E_gap moved {n_gap - b_gap:+.3e} Ha from {b_gap:.9f} (relative > "
+                       f"{GAUGE_E_GAP_REL_TOL:g}; a gauge must leave it unchanged)"))
     except (KeyError, TypeError, ValueError) as exc:
         return False, f"metrics incomplete ({exc!r})"
     for ok, why in checks:
@@ -441,6 +452,11 @@ def _main(argv: list[str] | None = None) -> int:
               f"{gauge_entry.get('lambda_h2_after')}: "
               f"{'accepted' if gauge_entry['accepted'] else 'kept the table'} "
               f"({gauge_entry.get('reason')})", flush=True)
+    submitted_fp = {
+        "factorization_sha256": provider.factorization_info(
+            weights["W"], weights["H2_I"])["factorization_sha256"],
+        "weights_sha256": provider.table_fingerprint(
+            words, tree_edges, weights["W"], weights["H2_I"])["weights_sha256"]}
     sel_bits = qrom.selection_bits(words.shape[0])
     shape_rbc = tuple(table["info"]["shape_RBC"])
     predicted = None
@@ -545,7 +561,19 @@ def _main(argv: list[str] | None = None) -> int:
             "salts": [r["salt"] for r in runs],
             "words_table": table["info"],
             "shape_RBC": list(shape_rbc),
+            # factorization_sha256 and words_table.weights_sha256 hash the INPUT table (before
+            # the gauge); the submitted_* hashes are of the W/H2_I actually in submission.npz.
             "factorization_sha256": table["info"].get("factorization_sha256"),
+            "submitted_factorization_sha256": submitted_fp["factorization_sha256"],
+            "submitted_weights_sha256": submitted_fp["weights_sha256"],
+            "hash_scope": {
+                "factorization_sha256": "input table W/H2_I (float32), before the gauge",
+                "words_table.weights_sha256": "input table W/H2_I (float32) + tree_edges "
+                                              "(int64), before the gauge",
+                "submitted_factorization_sha256": "submitted W/H2_I (float32), after the gauge "
+                                                  "if accepted",
+                "submitted_weights_sha256": "submitted W/H2_I (float32) + tree_edges (int64), "
+                                            "after the gauge if accepted"},
             "c_truncate": table["info"].get("c_truncate"),
             "c_refit_iters": args.c_refit_iters if args.c_truncate is not None else None,
             "blas_threads_pinned_for_table": BLAS_PINNED,

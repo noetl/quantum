@@ -42,6 +42,19 @@ lambda_eff 48.2965 (was 49.0449); T_total 64,276 = 2 * 7 * 3,963 + 8,794 at ever
 5fa348c7b71aa84c2df1c7dd612ac8abdf9ec995e85374aab086cb8cd6bbcc48. Test suite (MS-A2, at
 `2db020e`): 370 OK (1 skipped).
 
+Which hash is which: `submission_sha256` covers the submitted files (circuits and
+`submission.npz`, so the post-gauge `W`/`H2_I`). The report's `factorization_sha256` and
+`words_table.weights_sha256` hash the **input** table, before the gauge; with the gauge accepted
+they do not describe the submitted arrays. The report keys `submitted_factorization_sha256`
+(`W`, `H2_I` float32) and `submitted_weights_sha256` (`W`, `H2_I` float32 + `tree_edges` int64)
+hash the arrays actually submitted (equal to the input hashes when the gauge is off or not
+accepted); `hash_scope` in the report spells this out. Their values for this headline are to be
+recorded from the next official run (the run above predates these keys).
+
+The gauge is accepted only if lambda_eff drops, error_1/error_2 move by at most 1e-6 Ha and
+E_gap stays within 1e-5 relative of the pre-gauge value (this run: 4.055117010 -> 4.055116862),
+besides all limits; otherwise the table is submitted unchanged and the report says why.
+
 ### Previous headline: 1.4131x (PR #46)
 
 ```
@@ -317,11 +330,13 @@ python tasks/dfthcsos/generate.py --words-npz ~/scratch/vqcc-runs/dfthcsos/words
 `--batch-size auto` / `--ancillas auto` minimise the predicted `T_total * Q_total` over `(J, ancilla
 budget)` with the measured Toffoli-vs-ancilla table above (`vqcc/dfthcsos_plan.py`; respects
 `12 + J*brot + anc <= 128`) and print the predicted table; explicit integers still work. It picks
-J 9 / 8 ancillas at brot 12, J 10 / 6 at brot 11, **J 11 / 6 at brot 10**, J 11 / 10 at brot 9
-(round 3; before the round-3 loader: J 9 / 11, J 10 / 11 and J 11 / 11 at brot 11, 10, 9). The
+J 9 / 6 ancillas at brot 12, J 10 / 6 at brot 11, **J 11 / 6 at brot 10**, J 11 / 6 at brot 9
+(round 4 loader, `tests/test_dfthcsos_plan.py`; the round-3 loader gave J 9 / 8, J 10 / 6,
+J 11 / 6, J 11 / 10; before it: J 9 / 11, J 10 / 11 and J 11 / 11 at brot 11, 10, 9). The
 words come back as decoded `U` (`(R, B, 76)` float32), with `W`, `H2_I`, `tree_edges` from the table
 and `H1_I`, `Hsym_lower` from the baseline; the JSON report records `words_table` (`words_sha256`,
-`weights_sha256`, metrics) and `auto_prediction`; `params.words` is `baseline12`, `nearest`,
+input-table `weights_sha256`, metrics), `submitted_factorization_sha256` /
+`submitted_weights_sha256` (post-gauge) and `auto_prediction`; `params.words` is `baseline12`, `nearest`,
 `codex` or `words-npz` (the actual source).
 
 `--salts` defaults to `"",noetl-s1,noetl-s2`; a reduced run (`--shots-per-address`), installed

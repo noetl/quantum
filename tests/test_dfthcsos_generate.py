@@ -308,6 +308,12 @@ class GeneratorTests(unittest.TestCase):
                           (table["tree_edges"], np.int64)):
                 digest.update(np.ascontiguousarray(a, dtype=dt).tobytes())
             self.assertEqual(info["weights_sha256"], digest.hexdigest())
+            # gauge not accepted: the submitted hashes equal the input-table hashes
+            self.assertEqual(report["submitted_weights_sha256"], info["weights_sha256"])
+            self.assertEqual(report["submitted_factorization_sha256"],
+                             report["factorization_sha256"])
+            self.assertIn("before the gauge", report["hash_scope"]["factorization_sha256"])
+            self.assertIn("after the gauge", report["hash_scope"]["submitted_weights_sha256"])
             self.assertEqual(info["metrics"]["err2_mHa"], 18.1)
             # the stubbed words module has no evaluator: the gauge keeps the table, says why
             self.assertEqual(report["gauge"]["mode"], "global")
@@ -391,6 +397,9 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(report["params"]["brot"], 11)
             self.assertEqual(report["shape_RBC"], [2, 3, 4])
             self.assertEqual(len(report["factorization_sha256"]), 64)
+            # words-npz tables are not gauged: submitted == input factorization hash
+            self.assertEqual(report["submitted_factorization_sha256"],
+                             report["factorization_sha256"])
             with np.load(tmp / "o" / "d.dev" / "submission.npz") as z:
                 np.testing.assert_array_equal(z["W"], table["W"])
                 self.assertEqual(z["U"].shape, (2, 3, 76))
@@ -666,6 +675,18 @@ class GaugeStepTests(unittest.TestCase):
             accepted, reason = dec(self.BASE, bad, self.LIMITS)
             self.assertFalse(accepted)
             self.assertIn(why, reason)
+        # a feasible E_gap that moved more than a gauge can is rejected (keep the table)
+        moved = dict(ok, E_gap=3.95 * (1 + 3e-5))
+        accepted, reason = dec(self.BASE, moved, self.LIMITS)
+        self.assertFalse(accepted)
+        self.assertIn("E_gap moved", reason)
+        moved_down = dict(ok, E_gap=3.95 - 1e-3)  # still far above the 3.9149 floor
+        self.assertFalse(dec(self.BASE, moved_down, self.LIMITS)[0])
+        # float32-rounding-sized moves (the round-4 headline: 4.055117010 -> 4.055116862) pass
+        head = dict(self.BASE, E_gap=4.055117010)
+        self.assertEqual(dec(head, dict(head, lambda_eff=48.3, Lambda=294.0,
+                                        E_gap=4.055116862), self.LIMITS), (True, "accepted"))
+        self.assertTrue(dec(self.BASE, dict(ok, E_gap=3.95 * (1 - 9e-6)), self.LIMITS)[0])
         over = dict(self.BASE, error_1=0.0205)
         self.assertFalse(dec(over, dict(over, lambda_eff=48.0), self.LIMITS)[0])
         self.assertFalse(dec(self.BASE, {"lambda_eff": 1.0}, self.LIMITS)[0])
