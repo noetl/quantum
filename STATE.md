@@ -253,7 +253,7 @@ work, not the Track A package.
     from this repository: 59333805 (2026-12-04 05:28 UTC, main `9b4142f`,
     public 2.92390), 59366385 (2026-12-04 23:59 UTC, main `806d75f`, public
     4.12838), 59381997 (2026-12-05 08:13 UTC, main `6710670`, public 5.80839),
-    59386615 (2026-12-05 10:29 UTC, main `4eb05c6`, public PUBLIC_SCORE_PENDING).
+    59386615 (2026-12-05 10:29 UTC, main `4eb05c6`, public 6.02943).
     Detail: [Status, Kaggle submissions](docs/wiki/Status.md#kaggle-submissions).
 - **The Track A and Track B packages have not been submitted.**
   - The Track A invsqrt-only package (≈ 1.0013) was staged and held. It
