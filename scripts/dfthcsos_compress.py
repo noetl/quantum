@@ -31,11 +31,13 @@ def main(argv=None) -> int:
     ap.add_argument("--targets", default="56,48,40,36,32,28,26,24")
     ap.add_argument("--per-drop-iters", type=int, default=150)
     ap.add_argument("--save-iters", type=int, default=1500)
+    ap.add_argument("--maxcor", type=int, default=30, help="L-BFGS memory of every refit")
     ap.add_argument("--out", required=True, help="output prefix (outside the repository)")
     a = ap.parse_args(argv)
     root = _data_dir(a.data_dir, ROOT)
-    targets = [int(t) for t in a.targets.split(",") if t]
-    fit.compress(root, a.C, targets, a.per_drop_iters, a.save_iters, os.path.expanduser(a.out))
+    targets = [int(t) for t in a.targets.split(",") if t]  # "" = only the C-truncated start
+    fit.compress(root, a.C, targets, a.per_drop_iters, a.save_iters, os.path.expanduser(a.out),
+                 maxcor=a.maxcor)
     return 0
 
 

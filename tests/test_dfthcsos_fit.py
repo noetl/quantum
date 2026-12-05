@@ -74,6 +74,8 @@ class FitTests(unittest.TestCase):
         before = fit.FitModel(m, 3, 4, 2).loss(u, w)
         u2, w2, e = fit.refit(m, u, w, 30, verbose=False)
         self.assertLess((e / 1e3) ** 2, before)
+        u3, w3, e3 = fit.refit(m, u, w, 30, verbose=False, maxcor=50)  # seed setting
+        self.assertLess((e3 / 1e3) ** 2, before)
 
     def test_packed_loss_and_gradient_equal_full(self):
         for seed, (r, b, c) in enumerate([(3, 4, 2), (2, 5, 3)]):
