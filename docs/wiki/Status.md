@@ -29,16 +29,16 @@ these circuits are listed under [Kaggle submissions](#kaggle-submissions). Detai
 | Task | Local ratio vs reference | Where |
 | :-- | :-- | :-- |
 | invsqrt | **11.0899x** (score 187,267.06; 11.075x / 187,519.10 after [PR #42](https://github.com/noetl/quantum/pull/42); 6.9384x after [PR #38](https://github.com/noetl/quantum/pull/38)) | [PR #48](https://github.com/noetl/quantum/pull/48), merged |
-| dfthcsos | **3.9490x** (score 849,737,398.19, GPU-fit compact (16,129,44) table "Lm5" at brot 8, J 13 / 12 ancillas / K 6, T 35,600, Q 495, lambda_eff 48.22, error_2 16.11 mHa, branch `feat/dfthcsos-lm5`; main: 3.8312x / 875,851,148.57 with table "q2", [PR #56](https://github.com/noetl/quantum/pull/56); CPU-reproducible path 3.4215x / 980,727,467.53 with the exact hard-grid word polish; 1.8471x / 1,816,668,149.27 at brot 10, PR #50; main before: 1.4588x / 2,300,290,111.36, `--c-truncate 30`, 3,963 Toffolis per file, after [PR #47](https://github.com/noetl/quantum/pull/47); 1.4131x after [PR #46](https://github.com/noetl/quantum/pull/46), 1.2932x after [PR #43](https://github.com/noetl/quantum/pull/43), 1.1994x after [PR #40](https://github.com/noetl/quantum/pull/40)) | branch `feat/dfthcsos-lm5` (Lm5, PR pending); [PR #56](https://github.com/noetl/quantum/pull/56) merged (brot 8 q2), [PR #55](https://github.com/noetl/quantum/pull/55) merged (GPU sweep driver), [PR #50](https://github.com/noetl/quantum/pull/50) merged (brot 10) |
+| dfthcsos | **3.9490x** (score 849,737,398.19, GPU-fit compact (16,129,44) table "Lm5" at brot 8, J 13 / 12 ancillas / K 6, T 35,600, Q 495, lambda_eff 48.22, error_2 16.11 mHa, [PR #58](https://github.com/noetl/quantum/pull/58), not yet submitted to Kaggle; before PR #58: 3.8312x / 875,851,148.57 with table "q2", [PR #56](https://github.com/noetl/quantum/pull/56), merged, submitted as Kaggle submission 5; CPU-reproducible path 3.4215x / 980,727,467.53 with the exact hard-grid word polish; 1.8471x / 1,816,668,149.27 at brot 10, PR #50; main before: 1.4588x / 2,300,290,111.36, `--c-truncate 30`, 3,963 Toffolis per file, after [PR #47](https://github.com/noetl/quantum/pull/47); 1.4131x after [PR #46](https://github.com/noetl/quantum/pull/46), 1.2932x after [PR #43](https://github.com/noetl/quantum/pull/43), 1.1994x after [PR #40](https://github.com/noetl/quantum/pull/40)) | [PR #58](https://github.com/noetl/quantum/pull/58) (Lm5, open); [PR #56](https://github.com/noetl/quantum/pull/56) merged (brot 8 q2), [PR #55](https://github.com/noetl/quantum/pull/55) merged (GPU sweep driver), [PR #50](https://github.com/noetl/quantum/pull/50) merged (brot 10) |
 | dqi | **10.6517x** (round 5, packed J-fraction with block-Moebius chunks, `decoder="pmjb"`: Q 1,084, T 1,631,621, worst-salt score 2,294,428,734,636.88, 0 value errors, phase errors 0 / 1 / 0 from a documented approximation (4.5e-6/shot decoder failures on 4 x 10^6 shots; expected verifier errors 0.32 per run = 0.18 value + 0.14 phase); before: round 4 slot-free BM, 9.5070x, Q 1,770, T 676,398, [PR #49](https://github.com/noetl/quantum/pull/49); 4.4959x after [PR #45](https://github.com/noetl/quantum/pull/45)) | [PR #53](https://github.com/noetl/quantum/pull/53), merged |
-| **Geometric mean** | **7.7555x** (local calculation = cbrt(11.0899 x 10.6517 x 3.9490), dfthcsos brot 8 GPU table Lm5, PR pending; main: 7.6776x with q2 3.8312x, PR #56; 7.3936x with the CPU path 3.4215x) | |
+| **Geometric mean** | **7.7555x** (local calculation = cbrt(11.0899 x 10.6517 x 3.9490), dfthcsos brot 8 GPU table Lm5, PR #58, not yet submitted to Kaggle; before PR #58: 7.6776x with q2 3.8312x, PR #56, merged, submitted as Kaggle submission 5 (public 7.68938); 7.3936x with the CPU path 3.4215x; before PR #56: 6.0202x with 1.8471x) | |
 
 The leaderboard score is the geometric mean of the three per-task ratios (per this page), so this
 is the number comparable to the Track A and B rows above, not a Kaggle measurement.
 
 ## Submission status
 
-- **Account `kadyapam` (team kadyapam): 12 submissions, 2026-10-23 to 2026-12-05 UTC, best public score 21.37712 (Kaggle, 2026-10-27, fused public notebook).** 8 in October 2026 from public notebooks, made by Dimitri with a separate approach, outside this repository (their messages credit other teams' public circuits). 4 in December 2026 from this repository's original generators, listed in [Kaggle submissions](#kaggle-submissions) below.
+- **Account `kadyapam` (team kadyapam): 13 submissions, 2026-10-23 to 2026-12-05 UTC, best public score 21.37712 (Kaggle, 2026-10-27, fused public notebook).** 8 in October 2026 from public notebooks, made by Dimitri with a separate approach, outside this repository (their messages credit other teams' public circuits). 5 in December 2026 from this repository's original generators, listed in [Kaggle submissions](#kaggle-submissions) below.
 - **The Track A and Track B packages from this repository have not been submitted.** Original-generator submissions are in [Kaggle submissions](#kaggle-submissions) below. The Track A package (≈ 1.0013) is held, because it would not change the account's position. The Track B package is staged for the owner's decision.
 - A public notebook is needed only for the Milestone and Longest Leader prizes, not to submit.
 
@@ -53,7 +53,8 @@ official verifiers run on our machines; the public score is Kaggle's.
 | 1 | 59333805 | `9b4142f` | — | — | 2.92390 |
 | 2 | 59366385 | `806d75f` | — | — | 4.12838 |
 | 3 | 59381997 | `6710670` | 11.0899x / 9.5070x / 1.8471x | 5.7964x | 5.80839 |
-| **4** | 59386615 | `4eb05c6` | 11.0899x / 10.6517x / 1.8471x | **6.0202x** | 6.02943 |
+| 4 | 59386615 | `4eb05c6` | 11.0899x / 10.6517x / 1.8471x | 6.0202x | 6.02943 |
+| **5** | 59396549 | `fa23328` | 11.0899x / 10.6517x / 3.8312x | **7.6776x** | 7.68938 |
 
 **Submission 3** (main `6710670`, after PRs #48, #49, #50):
 
@@ -72,6 +73,17 @@ official verifiers run on our machines; the public score is Kaggle's.
 - dfthcsos **1.8471x**, same circuit as submission 3, `submission_sha256` `fa19ec77a57b7899ec2425b76fac7a8b72d1330768b2835ea3b6d8c1c59d2d0f`. The input factorization table is kept outside the repo (sha256 `a08dad7dd7d7b19affb790d5b4ffaceb4a592e975a5db200d23ac283ffcf3c67`).
 - `submission.zip` sha256 `26ba72afffdf78b807dbea1e2b5c9658a9cee78792595534b68ad1943d2d00ee`, 30,309,312 bytes, 10 entries (not in the repo).
 - Local geomean **6.0202x**. Submitted 2026-12-05 10:29 UTC, Kaggle ref 59386615, public score 6.02943.
+
+**Submission 5** (main `fa23328`, after PR #56 dfthcsos brot 8 and PR #55 GPU sweep driver):
+
+- Built on MS-A2 from main `fa23328`; official verifier at salts `""`, `noetl-s1`, `noetl-s2`: all PASS, `official_full` for every task.
+- invsqrt **11.0899x**, same circuit as submissions 3 and 4, `invsqrt.kmb` sha256 `096b972509146552b6a843c070838cc4fa6af6dd76595651ab00b71c48f96d7b`.
+- dqi **10.6517x** (round 5), same circuit as submission 4, `dqi.kmb` sha256 `bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`.
+- dfthcsos **3.8312x** (brot 8 compact table from the GPU sweep; score 875,851,148.57, J 13 / 12 ancillas / K 6, T 35,600, Q 495), `submission_sha256` `f182514aee450266714b0fb9788c712c9365fa00e367c86d2df2c1e461c30884`. The input factorization table is kept outside the repo (sha256 `42e932a7c43659359ed250702517bb2bfa2fe3c4223bd22fd09ba4485c2443bd`).
+- `submission.zip` sha256 `ba4a78ff845afd5c4fae711dddcbd65868fe34b8e2efdd64c44eeb98d3c960b2`, 30,185,543 bytes, 9 entries (not in the repo).
+- Local geomean **7.6776x**. Submitted 2026-12-05 15:05 UTC, Kaggle ref 59396549, public score 7.68938.
+
+The dfthcsos Lm5 table (3.9490x, local geomean 7.7555x, [PR #58](https://github.com/noetl/quantum/pull/58)) has not been submitted to Kaggle yet.
 
 ## Track A details (our optimizer)
 

@@ -26,12 +26,13 @@ quantization. Official verifier on MS-A2 (`official_full: true`, salts `""`, `no
 error_2 16.105 mHa, E_gap 4.0871, Lambda 286.94 in the table -> 286.50 after `--gauge global`
 (gauge log: Lambda_h2 273.97 -> 273.53), lambda_eff 48.2203; T_total 35,600 (angles 25,524 +
 heuristic 10,076), Q_total 495 (persistent 191, temporary 304, as on the CPU path); **score
-849,737,398.19 = 3.9490x** the reference (main 3.8312x with the q2 table, PR #56; CPU path
-3.4215x). Floors: Lambda > 49, E_gap > 3.914898, error_2 < 20 mHa (3.9 mHa of margin, against
+849,737,398.19 = 3.9490x** the reference (before PR #58: 3.8312x with the q2 table, PR #56; CPU path
+3.4215x). Not yet submitted to Kaggle: Kaggle submission 5 (ref 59396549, main
+fa23328, public 7.68938) used the q2 table, 3.8312x. Floors: Lambda > 49, E_gap > 3.914898, error_2 < 20 mHa (3.9 mHa of margin, against
 0.69 on the CPU path).
 Geometric mean with the current main invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #53):
-**7.7555x** (local calculation = cbrt(11.0899 x 10.6517 x 3.9490); main: 7.6776x with q2
-3.8312x; 7.3936x with the CPU path 3.4215x).
+**7.7555x** (local calculation = cbrt(11.0899 x 10.6517 x 3.9490); before PR #58: 7.6776x with q2
+3.8312x, submitted as Kaggle submission 5; 7.3936x with the CPU path 3.4215x).
 
 Hashes of the verified artifact (the table cannot be committed: it is derived from the licensed
 data):
@@ -116,7 +117,7 @@ Lambda_h2 385.28 -> 368.05 (accepted), Lambda 381.0095, lambda_eff 55.6536; T_to
 `submission_sha256` cf686021a932a032a7eef1fe017ad898c4581dc35b0c2210c9defb26f8b16612,
 `submitted_weights_sha256` 37a3c989aae6a547d215a1e714fe5bef30c696008db16474f078e70866e0c654.
 Geometric mean with the current main invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #53): **7.3936x** (local
-calculation = cbrt(11.0899 x 10.6517 x 3.4215); main: 6.0202x with 1.8471x).
+calculation = cbrt(11.0899 x 10.6517 x 3.4215); before PR #56: 6.0202x with 1.8471x).
 
 What changed against brot 10: (1) the LM fit continues with an LCU-norm penalty (lower Lambda
 and lower quantization sensitivity); (2) the rows are snapped to the 8-bit grid progressively
