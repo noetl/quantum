@@ -31,6 +31,8 @@ Lambda_h2 385.28 -> 368.05 (accepted), Lambda 381.0095, lambda_eff 55.6536; T_to
 980,727,467.53 = 3.4215x** the reference (was 1,816,668,149.27 = 1.8471x at brot 10).
 `submission_sha256` cf686021a932a032a7eef1fe017ad898c4581dc35b0c2210c9defb26f8b16612,
 `submitted_weights_sha256` 37a3c989aae6a547d215a1e714fe5bef30c696008db16474f078e70866e0c654.
+Geometric mean with the current main invsqrt 11.0899x and dqi 9.5070x: **7.1186x** (local
+calculation = cbrt(11.0899 x 9.5070 x 3.4215); was 5.7963x with 1.8471x).
 
 What changed against brot 10: (1) the LM fit continues with an LCU-norm penalty (lower Lambda
 and lower quantization sensitivity); (2) the rows are snapped to the 8-bit grid progressively
@@ -54,14 +56,29 @@ change at brot 8.
 
 Provenance, honestly: steps A-C were research runs (dfth5 job) that were stopped and restarted
 by hand from copied checkpoints, with code before the coherent LM checkpoints, so the LM
-damping restarted at 1e-2 at steps 450 and 1020; the script resumes with the carried damping
-instead. A-C are therefore the recipe, not a bit-exact replay (the seed is not bit-exact
-either, see below). The verified step-C state (`m16p5_s1090.npz`, sha256 2dad9c58...),
+damping restarted at 1e-2 at steps 450 and 1020. The script starts each of A-C as a new LM run
+from the previous phase's U/w (`--lm-restart`, damping 1e-2), like the research runs, but the
+hand-made phase boundaries are not replayed exactly: A-C are the recipe, not a bit-exact
+replay (the seed is not bit-exact either, see below). A continued LM state (`--init resume`
+without `--lm-restart`) is versioned and validated: it stores `lambda_penalty`, `penalty_eps`,
+the CG budget and the frozen/mask arrays, and a resume with a different objective is refused. The verified step-C state (`m16p5_s1090.npz`, sha256 2dad9c58...),
 table D (f65b7537...) and table E (836cda94...) are kept on MS-A2 under `~/scratch/dfth8/`.
 **Steps D-F are bit-exact from the step-C state** (MS-A2, 6 threads, this branch): re-running
 D on `m16p5_s1090.npz` gives a byte-identical table (f65b7537..., grid file 1663442d...), E on
 it gives a byte-identical polished table (836cda94...), and `generate.py` on that reproduces
 `submission_sha256` cf686021... (3 salts PASS).
+
+Fingerprint and safeguards of the brot-8 path: input state `m16p5_s1090.npz` 2dad9c58..., LM
+quantized table f65b7537..., polished table **836cda94...**, `submission_sha256` cf686021...
+Step D checkpoints `lm_quantize` after every stage and polish round (versioned configuration,
+source fingerprint, stage/polish cursor; `--lmq-ckpt` / `--lmq-resume`, resumed = uninterrupted).
+Intended zero words (the explicit-tree contract of `build_table`) are frozen through
+`lm_quantize` (pinned vector components, zero words at every snap) and the polish (excluded
+moves); both assert them at the end. On the official tree the contract does not apply (as in
+`build_table`), so nothing is frozen in this recipe. After every polish sweep the incremental
+caches are rebuilt from the words and weights and the drift is logged (8 rounds on this table:
+|f drift| <= 6.1e-14 on f ~ 4e-4, cache entries <= 6.7e-16). A saved table keeps its stored tree in `dfthcsos_compact_table.py` (`--tree auto` =
+`input`); moving it to another tree needs an explicit `--tree`.
 
 ## Previous headline: 1.8471x the reference (compact factorization, brot 10)
 
@@ -334,7 +351,9 @@ of 2,127 Toffolis each. error_1 5.13 mHa, error_2 19.68 mHa, E_gap 4.1156, gauge
 8,164, Q_total 804 = 197 + 607. **Score 1,816,668,149.27 = 1.8471x** the reference
 (`submission_sha256` fa19ec77a57b7899ec2425b76fac7a8b72d1330768b2835ea3b6d8c1c59d2d0f). The same
 fit at brot 8 would give about 3.2x (Q 495: the heuristic temporary workspace halves at brot 8
-for B >= 129), but it quantizes to error_2 of about 58 mHa.
+for B >= 129), but `build_table`'s quantizer alone takes it to error_2 of about 58 mHa; the
+brot-8 headline above gets 19.31 mHa with the penalized LM fit, LM progressive quantization and
+the exact hard-grid polish.
 
 ## Baseline-word results (official verifier, MS-A2, `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`)
 
@@ -525,9 +544,10 @@ kickmix, fixture data or unpinned verifier files make the output a `*.dev` direc
   enough room to pay for the lost quality elsewhere.
 * **Smaller R*B is the big lever** but needs a much better continuous factorization first.
 * **brot 8 with B >= 129** (merging groups) halves the inner-QROAM temporary register (Michael
-  Rustad's observation). The (16,129,44) fit would score about 3.2x at brot 8 (Q 495), but it
-  quantizes to error_2 of about 58 mHa: it needs quantization-aware fitting, not a longer
-  continuous fit. brot 9 on the same fit gives error_2 32.2 mHa (1.89x if it were feasible).
+  Rustad's observation). Done: the headline 3.4215x (quantization-aware LM quantization plus the
+  exact hard-grid polish; `build_table`'s quantizer alone gave about 58 mHa). Left: error_2 has
+  only 0.69 mHa of margin; more polish rounds, radius 2, or a Lambda penalty in the polish refits
+  could buy margin or a lower lambda_eff.
 * Cheaper loaders for the same table (round 3 brought 6 ancillas from 4,704 to 4,039; the floor
   at 11 ancillas moved from 3,974 to 3,963).
 
