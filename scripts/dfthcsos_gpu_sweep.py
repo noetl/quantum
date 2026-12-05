@@ -11,8 +11,9 @@ Runs inside a research tree that holds the compact-factorization code
 ``fit``    GPU LM phases ``--phases mu:max_steps,...`` (e.g. ``0:3000,1e-7:2000,5e-7:3000``)
            in chunks; a phase ends at ``max_steps`` or when err2 improves by less than
            ``--plateau WINDOW:REL`` (relative, over WINDOW steps).  Low precision CG
-           (``--cg-dtype``) for the phases, then ``--polish-steps`` float64-CG steps at the
-           last ``mu``.  -> ``fit_<k>.npz`` per phase, ``fit.npz`` (with recomputed offsets).
+           (``--cg-dtype``) for the phases (no plateau stop before ``--min-phase-steps``),
+           then ``--polish-steps`` float64-CG steps at the last ``mu``.  -> ``fit_<k>.npz``
+           per phase, ``fit.npz`` (with recomputed offsets).
 ``lmq``    the LM progressive row quantizer of the compact module at ``--brot`` with its
            ``lm_fit`` routed to :func:`vqcc.dfthcsos_gpu.lm_fit_gpu` (frozen rows), then
            ``--lmq-wfinal`` float64 weight-only GPU steps on the grid -> ``grid_b<brot>.npz``.
@@ -60,13 +61,17 @@ def lam_h2(w) -> float:
     return 0.25 * float(np.sum(np.abs(np.asarray(w)).sum(axis=1) ** 2))
 
 
-def phase_end(so, errs, done, *, win, rel):
+def phase_end(so, errs, done, *, win, rel, min_steps=0):
     """End-of-phase predicate after a chunk: ``"lm_stalled"`` when the fitter's damping
     ``so["lm_lam"]`` exceeds 1e6, ``"plateau"`` when err2 at ``done`` (the last plateau sample)
-    improved by less than ``rel`` (relative) over ``win`` steps, else ``None``."""
+    improved by less than ``rel`` (relative) over ``win`` steps, else ``None``.  No plateau
+    stop before ``min_steps`` steps of the phase (err2 rises for a while when a penalty
+    ``mu`` starts, which would otherwise read as a plateau)."""
 
     if float(so.get("lm_lam", 0.0)) > 1e6:
         return "lm_stalled"
+    if done < min_steps:
+        return None
     if not errs or int(errs[-1][0]) != done:
         return None
     e = errs[-1][1]
@@ -76,7 +81,8 @@ def phase_end(so, errs, done, *, win, rel):
     return None
 
 
-def run_phase(step, on_chunk, st, history, errs, *, max_steps, chunk, win, rel):
+def run_phase(step, on_chunk, st, history, errs, *, max_steps, chunk, win, rel,
+              min_steps=0):
     """One fit phase in LM chunks with plateau / stall detection (resumable, data-free).
 
     ``step(n, st, history) -> (state_out, err2, history)`` runs up to ``n`` LM steps from the
@@ -88,21 +94,22 @@ def run_phase(step, on_chunk, st, history, errs, *, max_steps, chunk, win, rel):
     history).  ``on_chunk(state_out, err2, history, errs, st)`` runs after every chunk (the
     checkpoint; it is written before the end checks).  A restored state is first checked with
     :func:`phase_end`, so a checkpoint of the chunk that ended the phase is not stepped again.
-    Returns ``(steps done, end reason, history)``.
+    ``min_steps``: no plateau stop before that many steps (see :func:`phase_end`).  Returns
+    ``(steps done, end reason, history)``.
     """
 
     errs = list(errs or [])
     done = int(st["lm"]["lm_step"]) if st.get("lm") is not None else 0
     reason = None
     if st.get("lm") is not None:  # resume: the saved chunk may already have ended the phase
-        reason = phase_end(st["lm"], errs, done, win=win, rel=rel)
+        reason = phase_end(st["lm"], errs, done, win=win, rel=rel, min_steps=min_steps)
     while reason is None and done < max_steps:
         so, e, history = step(min(chunk, max_steps - done), st, history)
         done = int(so["lm_step"])
         st["lm"] = so
         errs.append((done, e))
         on_chunk(so, e, history, errs, st)
-        reason = phase_end(so, errs, done, win=win, rel=rel)
+        reason = phase_end(so, errs, done, win=win, rel=rel, min_steps=min_steps)
     return done, reason or "max_steps", history
 
 
@@ -253,7 +260,8 @@ class Run:
             st = {"u": u, "w": w, "lm": state}
             done, reason, history = run_phase(step, on_chunk, st, history, errs,
                                               max_steps=max_steps, chunk=self.args.chunk,
-                                              win=win, rel=rel)
+                                              win=win, rel=rel,
+                                              min_steps=self.args.min_phase_steps)
             u, w = st["u"], st["w"]
             e = self.model().err_mha(u, w)
             fr[f"phase{k}"] = {"mu": mu, "steps": done, "err2": e, "lam_h2": lam_h2(w),
@@ -388,9 +396,11 @@ def main(argv=None) -> int:
     ap.add_argument("--stages", default="init,fit,lmq,table")
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--init-wsteps", type=int, default=30, help="weight-only LM after init")
-    ap.add_argument("--phases", default="0:4000,1e-7:3000,5e-7:4000", help="mu:max_steps,...")
-    ap.add_argument("--plateau", default="300:0.003",
+    ap.add_argument("--phases", default="0:1500,1e-7:1500,5e-7:8000", help="mu:max_steps,...")
+    ap.add_argument("--plateau", default="400:0.002",
                     help="WINDOW:REL end a phase when err2 fell < REL (relative) in WINDOW steps")
+    ap.add_argument("--min-phase-steps", type=int, default=400,
+                    help="no plateau stop before this many steps (err2 rises when mu starts)")
     ap.add_argument("--chunk", type=int, default=50, help="LM steps between plateau checks")
     ap.add_argument("--cg-dtype", default="float32", choices=("float32", "float64"))
     ap.add_argument("--cg32", type=int, default=66, help="CG iterations with float32 matvecs")
