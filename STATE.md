@@ -127,8 +127,12 @@ stages are mirrored.  No Lam/Bt registers: Q 1,084.  Local official run on MS-A2
 (`official_full: true`, 3 salts, 102,400 shots each, default `DqiParams()`, commit 7625f99):
 Q 1,084, T 1,631,621, 0 value errors, phase errors 0 / 1 / 0, worst-salt score
 2,294,428,734,636.88, **10.6517x** the reference (round 4: 9.5070x).  The phase error is a
-documented approximation (7e-6 per shot on 10^6 verifier-distributed shots: cap-1 J, one chunk
-growth per shot).  Circuit sha256
+documented approximation (cap-1 J, one chunk growth per shot), measured on 4 x 10^6
+verifier-distributed shots (4 seeds): decoder failures 4.5e-6/shot (95% CI 2.7e-6..7.1e-6, a
+conservative mask-free rate) = 1.75e-6 value (dirty) + 2.75e-6 clean wrong decodes, each a
+verifier phase error with probability 1/2; expected verifier errors 0.32 per 102,400-shot run
+(0.18 value + 0.14 phase).  Reversibility and zero-release hold on model-clean shots; a dirty
+shot is a value error.  Circuit sha256
 `bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`. Nothing submitted.
 `DqiParams(**ROUND4)` rebuilds round 4.  Geometric mean with invsqrt 11.075x and dfthcsos
 1.4588x: **5.5623x** (local calculation).
