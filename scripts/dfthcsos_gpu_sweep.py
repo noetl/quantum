@@ -34,26 +34,36 @@ derived from competition data.
 ``grid_b<brot>_pol.npz``) -> ``table_<tag>.npz`` / ``.json``; the official verifier needs
 ``kickmix`` (x86 only), so on an aarch64 GPU host run that stage on another machine.
 
-Example: the b8 recipe found by this sweep (q1 3.6843x, q2 3.8312x official PASS).  One long
-fit of shape (16,129,44) from the C30 65-group seed (run ``16_129_44_L``); q1 takes
-``fit_1.npz`` (end of the mu 1e-7 phase, err2 6.976 mHa), q2 the phase-2 checkpoint at step
-2550 (mu 5e-7, err2 6.708 mHa).  ``$SEED`` is the C30 65-group seed npz (``--src`` is
-required by every invocation), ``$RUNS`` a directory outside the repository::
+Example: the b8 recipe found by this sweep (official PASS: q1 3.6843x, q2 3.8312x, q3
+3.9009x).  One long fit of shape (16,129,44) from the C30 65-group seed (run ``16_129_44_L``);
+q1 takes ``fit_1.npz`` (end of the mu 1e-7 phase, err2 6.976 mHa), q2 the phase-2 checkpoint
+at step 2550 (mu 5e-7, err2 6.708 mHa).  ``$SEED`` is the C30 65-group seed npz (``--src`` is
+required by every invocation), ``$RUNS`` a directory outside the repository; the first
+command starts from an empty ``--out``::
 
     python scripts/dfthcsos_gpu_sweep.py --shape 16,129,44 --src $SEED \\
-        --out $RUNS/16_129_44_L --stages fit --phases 0:5000,1e-7:3000,5e-7:10000 \\
+        --out $RUNS/16_129_44_L --stages init,fit --phases 0:5000,1e-7:3000,5e-7:10000 \\
         --plateau 400:0.002 --min-phase-steps 600
-    # q1: LMQ b8 (40 x 20 GPU LM steps, aware 2) + polish at mu 1e-7 on the phase-1 fit
+    # q1: LMQ b8 (40 x 20 GPU LM steps, aware 2) at mu 1e-7 on the phase-1 fit
     python scripts/dfthcsos_gpu_sweep.py --shape 16,129,44 --src $SEED --out $RUNS/q1 \\
-        --stages lmq,polish --lmq-from $RUNS/16_129_44_L/fit_1.npz --lmq-mu 1e-7
+        --stages lmq --lmq-from $RUNS/16_129_44_L/fit_1.npz --lmq-mu 1e-7
     # q2: the same at mu 5e-7 on the phase-2 step-2550 checkpoint
     python scripts/dfthcsos_gpu_sweep.py --shape 16,129,44 --src $SEED --out $RUNS/q2 \\
-        --stages lmq,polish --lmq-from <phase-2 step-2550 fit npz> --lmq-mu 5e-7
-    # on an x86 host, per run (q1 shown): the tables, then the official circuit
+        --stages lmq --lmq-from <phase-2 step-2550 fit npz> --lmq-mu 5e-7
+    # on an x86 host, per run (q1 shown): the table, then the official circuit
     python scripts/dfthcsos_gpu_sweep.py --shape 16,129,44 --src $SEED --out $RUNS/q1 \\
         --stages table
-    python tasks/dfthcsos/generate.py --factorization $RUNS/q1/table_<tag>.npz --brot 8 \\
+    python tasks/dfthcsos/generate.py --factorization $RUNS/q1/table_b8.npz --brot 8 \\
         --batch-size auto --ancillas auto --gauge global
+
+The verified q1/q2 artifacts are these LMQ-grid tables ``table_b8.npz``.  Optional: ``--stages
+polish`` then ``--stages table`` on the same ``--out`` adds ``table_b8_pol.npz`` from the
+hard-grid polish; it did not beat the LMQ grid (q2: polish 3.789x predicted, LMQ 3.7925x).
+q3 is a branch run: the driver has no flag to start from another run's checkpoint, so its
+``init.npz`` was a copy of the ``U``/``w``/``Woff`` of a later 16_129_44_L phase-2 checkpoint
+(err2 ~6.42), then ``--stages fit --phases 2e-6:1500`` (plateau stop at err2 6.689, lam_h2
+143.9) with the fp64 polish (``--polish-steps 60``) and ``--stages lmq`` at mu 2e-6 (grid
+err2 16.455, lam_h2 143.6) -> table_b8.npz -> official PASS 3.9009x.  A plain sweep point::
 
     python scripts/dfthcsos_gpu_sweep.py --shape 8,129,44 --src comp_R65_C30.npz \\
         --out ~/projects/quantum-gpu/runs/sweep/8_129_44 --stages init,fit,lmq
@@ -364,6 +374,17 @@ class Run:
             self.log(f"lmq: reuse {gpath}")
             return
         lm_quantize = research_api("dfthcsos_compact", "lm_quantize", stage="lmq")
+        ck = self.out / f"lmq_b{a.brot}_ckpt.npz"
+        state = None
+        if ck.exists():  # resume; lm_quantize raises ValueError on another config or source
+            import inspect
+
+            if "state" not in inspect.signature(lm_quantize).parameters:
+                raise SystemExit(f"{ck} exists but this tree's lm_quantize cannot resume it (no "
+                                 f"state=): move the checkpoint aside to restart the stage")
+            state = _load(ck)
+            k = int(state["lmq_stage"]) if "lmq_stage" in state else "?"
+            self.log(f"lmq: resume from {ck} stage {k}")
         st = _load(self.out / a.lmq_from)
         u, w, woff = st["U"], st["w"], st["Woff"]
         r, b, c = self.shape
@@ -399,7 +420,7 @@ class Run:
                 None, u, w, tree, a.brot, stages=a.lmq_stages, steps=a.lmq_steps,
                 cg_iters=a.lmq_cg, lambda_penalty=mu, polish_rounds=a.polish_rounds,
                 polish_frac=a.polish_frac, gauge=False, aware=a.aware, model=_Shim(),
-                log=self.log, ckpt=self.out / f"lmq_b{a.brot}_ckpt.npz")
+                log=self.log, ckpt=ck, **({} if state is None else {"state": state}))
         finally:
             cm.lm_fit = cpu_lm
         e_q = e

@@ -723,6 +723,76 @@ class SweepDriverTests(unittest.TestCase):
         for opt in opts:
             self.assertIn(opt, listed)
 
+    def test_lmq_resumes_from_its_checkpoint(self):
+        """The lmq stage passes an existing ``lmq_b<brot>_ckpt.npz`` to ``lm_quantize`` as
+        ``state=`` (fresh start without one); a state the quantizer rejects is an error, not a
+        silent restart (data-free: fake quantizer and model)."""
+        from unittest import mock
+
+        mod = _sweep_module()
+        r, b, c, n = 2, 3, 2, 4
+        u = np.ones((r, b, n)) / 2.0
+        w = np.ones((r, b, c))
+        seen: list = []
+
+        def fake_lmq(m, uu, ww, tree, brot, *, ckpt=None, state=None, **kw):
+            seen.append(state)
+            if state is not None and int(state["lmq_brot"]) != brot:
+                raise ValueError("lm_quantize state was written with a different configuration")
+            return uu, ww, np.zeros((r, b, n - 1), np.int64), 1.0, []
+
+        def no_state_lmq(m, uu, ww, tree, brot, *, ckpt=None, **kw):
+            raise AssertionError("must not restart over an existing checkpoint")
+
+        class FakeModel:
+            m2 = 1.0
+
+            @staticmethod
+            def err_mha(uu, ww):
+                return 1.0
+
+        def run_in(out, quantizer):
+            args = mod.argparse.Namespace(
+                out=str(out), shape=f"{r},{b},{c}", data_dir=None, brot=8, lmq_from="fit.npz",
+                lmq_mu=1e-7, lmq_stages=4, lmq_steps=2, lmq_cg=3, lmq_cg_dtype="float32",
+                aware=2, polish_rounds=0, polish_frac=0.05, lmq_wfinal=0)
+            run = mod.Run(args)
+            np.savez(run.out / "fit.npz", U=u, w=w, Woff=np.zeros((r, c)))
+            run._model = FakeModel()
+            run.official_tree = lambda: np.array([[0, 1], [1, 2], [1, 3]], np.int64)
+            with mock.patch.object(mod, "research_api", return_value=quantizer), \
+                    mock.patch("builtins.print"):
+                run.stage_lmq()
+            return run
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run = run_in(Path(tmp) / "fresh", fake_lmq)
+            self.assertIsNone(seen.pop())
+            self.assertTrue((run.out / "grid_b8.npz").exists())
+
+            out = Path(tmp) / "resume"
+            out.mkdir()
+            ck = out / "lmq_b8_ckpt.npz"
+            np.savez(ck, lmq_version=np.asarray(1), lmq_brot=np.asarray(8),
+                     lmq_stage=np.asarray(3), lmq_uh=u)
+            run = run_in(out, fake_lmq)
+            state = seen.pop()
+            self.assertEqual(int(state["lmq_stage"]), 3)
+            np.testing.assert_array_equal(state["lmq_uh"], u)
+            self.assertIn(f"lmq: resume from {ck.resolve()} stage 3",
+                          (out / "sweep.log").read_text())
+
+            out = Path(tmp) / "mismatch"
+            out.mkdir()
+            np.savez(out / "lmq_b8_ckpt.npz", lmq_brot=np.asarray(6), lmq_stage=np.asarray(1))
+            with self.assertRaises(ValueError):
+                run_in(out, fake_lmq)
+            self.assertFalse((out / "grid_b8.npz").exists())
+
+            with self.assertRaises(SystemExit) as cm:  # a quantizer that cannot resume
+                run_in(out, no_state_lmq)
+            self.assertIn("lmq_b8_ckpt.npz", str(cm.exception))
+
     def test_out_inside_repo_refused(self):
         mod = _sweep_module()
         args = mod.argparse.Namespace(out=str(ROOT / "tmp_sweep_out_refused"), shape="2,3,2",
