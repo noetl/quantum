@@ -105,6 +105,11 @@ class SlotFreeCircuit(unittest.TestCase):
         self.check(4095, 6, 12, 20, seed=6, inverse="codex", bm_depth=2, bm_dslack=None,
                    bm_sslack=None, expect_all_ok=True)
 
+    def test_exact_dreg_width(self):
+        """bm_dbits=None: the exact width (6 bits for n = 8) on the same circuit path."""
+        self.check(31, 8, 5, 80, seed=7, bm_depth=3, bm_dslack=None, bm_sslack=None,
+                   bm_dbits=None, expect_all_ok=True)
+
     def test_variant(self):
         v = DqiParams(bm="slotfree").variant()
         self.assertEqual((v["bm"], v["bm_depth"], v["bm_dslack"], v["bm_sslack"]),
@@ -145,7 +150,8 @@ class SlotFreeFullInstance(unittest.TestCase):
 
     def test_default_is_slotfree_depth1(self):
         p = DqiParams()
-        self.assertEqual((p.bm_impl, p.bm_depth, p.bm_dslack, p.bm_sslack), ("slotfree", 1, 1, 0))
+        self.assertEqual((p.bm_impl, p.bm_depth, p.bm_dslack, p.bm_sslack, p.bm_dbits),
+                         ("slotfree", 1, 1, 0, 7))
 
     def test_forward_cost_and_peak(self):
         from vqcc.dqi_slotfree_model import SlotFreeOptions, dwin, swin, uwin
@@ -156,22 +162,25 @@ class SlotFreeFullInstance(unittest.TestCase):
         swaps = sum(swin(r, t, o) + 1 for r in range(70))
         self.assertEqual((products, swaps), (2727, 1364))
         # products x 42 + per round: inverse 66 + masked inverse 69, CSWAPs (swap window + push
-        # 12), M 12, zero tests 2 x 11 + 1 AND, two comparators 7 + controlled comparator 8,
-        # controlled increment 9
-        per_round = 66 + 69 + 12 + 12 + 23 + 7 + 7 + 8 + 9
+        # 12), M = cswap(A, 1/A) twice 24, zero tests 2 x 11 + 1 AND, two 7-bit comparators 6 +
+        # controlled comparator 7, controlled 7-bit increment 8
+        per_round = 66 + 69 + 12 + 24 + 23 + 6 + 6 + 7 + 8
         self.assertEqual(c.operation_statistics().num_toffoli_like,
                          products * 42 + swaps * 12 + 70 * per_round)
-        self.assertEqual(c.operation_statistics().num_toffoli_like, 145812)
-        # alloc: S 840 + Lam 432 + Bt 432 + Dreg 8 + stack 12 = 1,724; round peak + A 12 + s, f
-        # + readable streamed inverse 30 + M 12 + multiplier ancilla 1
-        self.assertEqual(c.num_qubits, 1724 + 12 + 2 + 30 + 12 + 1)
+        self.assertEqual(c.operation_statistics().num_toffoli_like, 146372)
+        # alloc: S 840 + Lam 432 + Bt 432 + Dreg 7 + stack 12 = 1,723; round working peak 47
+        # (no M register: M lives in A's qubits)
+        self.assertEqual(c.num_qubits, 1723 + 47)
+        exact = build_dqi_circuit(DqiParams(bm_dbits=None), stop_after="bm_forward")
+        self.assertEqual((exact.operation_statistics().num_toffoli_like, exact.num_qubits),
+                         (146372 + 70 * 4, 1771))
 
     def test_total(self):
         c = build_dqi_circuit(DqiParams())
-        # forward 145,812; Omega 2 x 28,062; Chien 4095 x 80; the reverse pass mirrors the forward
-        # (its A product replaces the forward's, M compute 12 both ways) except that f is erased
-        # by del_and instead of computed by init_and: -1 per round
+        # forward 146,372; Omega 2 x 28,062; Chien 4095 x 80; the reverse pass mirrors the forward
+        # (its A product replaces the forward's MBU erase) except that f is erased by del_and
+        # instead of computed by init_and: -1 per round
         self.assertEqual(c.operation_statistics().num_toffoli_like,
-                         2 * 145812 + 2 * 28062 + 4095 * 80 - 70)
-        self.assertEqual(c.operation_statistics().num_toffoli_like, 675278)
-        self.assertEqual(c.num_qubits, 1781)
+                         2 * 146372 + 2 * 28062 + 4095 * 80 - 70)
+        self.assertEqual(c.operation_statistics().num_toffoli_like, 676398)
+        self.assertEqual(c.num_qubits, 1770)

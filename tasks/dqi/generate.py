@@ -66,6 +66,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="BM family (DqiParams.bm); auto = the current default")
     ap.add_argument("--bm-depth", type=int, default=None,
                     help="slot-free push-stack depth (DqiParams.bm_depth)")
+    ap.add_argument("--bm-dbits", default=None,
+                    help="slot-free D-register width (DqiParams.bm_dbits; 'exact' = no wrap)")
     ap.add_argument("--batch-size", type=int)
     ap.add_argument("--max-workers", type=int)
     ap.add_argument("--kickmix", choices=("official", "installed"), default="official",
@@ -110,6 +112,8 @@ def main(argv: list[str] | None = None) -> int:
     bm_kw = {"bm": args.bm} if args.bm != "auto" else {}
     if args.bm_depth is not None:
         bm_kw["bm_depth"] = args.bm_depth
+    if args.bm_dbits is not None:
+        bm_kw["bm_dbits"] = None if args.bm_dbits == "exact" else int(args.bm_dbits)
     params = DqiParams(m=args.m, n=args.n, degree=args.degree, inverse=args.inverse, **bm_kw)
     reduced = args.num_shots is not None
     salts = args.salts.split(",")

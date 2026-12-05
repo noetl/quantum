@@ -8,7 +8,12 @@ without a simulator.
 Why a new BM.  The round-3 decoder keeps every discrepancy ("slot", 840 qubits) and every swap
 flag (69) as garbage until the reverse pass.  Here the BM state is only ``(Lam, Bt, D, stack)``:
 
-* ``D = r - 2L`` (signed, stored offset by 128 in 8 bits: ``Dreg = D + 128``) replaces ``L``.
+* ``D = r - 2L`` (signed, stored offset in ``dbits`` bits: ``Dreg = D + 2^(dbits-1)``, see :func:`dgeom`) replaces ``L``.
+  Range: ``D >= -36`` and ``D <= 70 - 2*nu``.  The default 7 bits (``dbits=7``; exact: 8) wrap
+  only for ``nu <= 3`` errors (verifier probability 7e-21), and only in the last rounds, where the
+  discrepancies are already 0: a false push then pushes 0 (harmless), and the round fails (Dirty)
+  only if it also sees ``Bt_0 != 0`` (11 of 30,000 random 2-error inputs; 0 for nu = 0, 1, 3 in
+  20,000 each, ``scripts/dqi_dreg_wrap.py``).
 * Tie -> REPLACE: a round with ``Delta != 0`` replaces (length change, ``B := Lam``) when
   ``D >= -1`` instead of the textbook ``D >= 0``.  At ``D = -1`` (``2L = r + 1``) the new length
   ``r + 1 - L`` equals ``L``, so both choices are valid BM runs; replacing keeps ``D`` in
@@ -27,12 +32,14 @@ Per round ``r`` (forward), with the registers the circuit uses::
     A   = Dl * Lam_0                               fresh (alpha)
     s   = (D <= -2)                                fresh qubit; = push flag
     f   = (A != 0) and not s                       fresh qubit; replace flag
-    Y   = 1/A (inverse handle);  M = f ? Y : A     M uncomputed after the update
+    Y   = 1/A (readable in-place inverse);  if f: swap(A, Y)   A's qubits hold M = f ? 1/A : A
     if f: swap(Lam_i, Bt_i), i <= swin(r)
     Lam_i ^= M * Bt_i, i <= uwin(r)
+    if f: swap(A, Y) back;  delete Y
     if s: rotate the stack by one; swap(A, stack[0])           (push alpha; 0 on a zero round)
+    s erased (comparator again)
     G   = f ? 1/Lam_0 : 0  (masked inverse);  now A == Bt_0 * G  -> A MBU-erased
-    s erased (comparator again);  D update;  f erased: f == (Bt_0 != 0) and (D_new <= 0)
+    D update;  f erased: f == (Bt_0 != 0) and (D_new <= 0)
     Bt := x * Bt                                    cyclic relabel, no gates
 
 Why the erasures are exact (promise: syndromes of <= t errors, exact windows):
@@ -72,15 +79,22 @@ import dataclasses
 
 from vqcc.dqi_decoder_model import Field, Params
 
-DBITS = 8
-DOFF = 128  # Dreg = D + 128 (mod 256); replace = bitwise NOT, D <= -2 <=> Dreg < 127
-
-
 @dataclasses.dataclass(frozen=True)
 class SlotFreeOptions:
     depth: int = 1
     dslack: int | None = 1
     sslack: int | None = 0
+    dbits: int | None = 7  # Dreg width; None = exact (no wrap for any input)
+
+
+def dgeom(n: int, o: SlotFreeOptions) -> tuple[int, int, int]:
+    """``(bits, off, mask)`` of the D register: ``Dreg = D + off (mod 2^bits)``, off = 2^(bits-1).
+
+    Replace = bitwise NOT (D -> -D-1); push round ``D <= -2 <=> Dreg < off - 1``; the reverse
+    replace test ``D_new <= 0 <=> Dreg < off + 1``.  Exact width: D stays in [-(n+1), n]."""
+
+    bits = o.dbits if o.dbits is not None else (n + 1).bit_length() + 1
+    return bits, 1 << (bits - 1), (1 << bits) - 1
 
 
 def dwin(r: int, t: int, o: SlotFreeOptions) -> int:
@@ -119,7 +133,7 @@ def initial_state(p: Params, o: SlotFreeOptions) -> State:
     lam[0] = 1
     bt = [0] * W
     bt[1 % W] = 1
-    return State(lam, bt, DOFF, [0] * o.depth)
+    return State(lam, bt, dgeom(p.n, o)[1], [0] * o.depth)
 
 
 def _disc(f: Field, lam, S, r, top):
@@ -133,6 +147,7 @@ def forward_round(f: Field, st: State, S, r: int, o: SlotFreeOptions, info=None)
     p = f.p
     t, W = p.t, p.t + 1
     lam, bt = st.lam, st.bt
+    _, DOFF, DMASK = dgeom(p.n, o)
     dl = _disc(f, lam, S, r, dwin(r, t, o))
     A = f.mul(dl, lam[0])
     s = st.dreg < DOFF - 1
@@ -149,7 +164,7 @@ def forward_round(f: Field, st: State, S, r: int, o: SlotFreeOptions, info=None)
     G = f.inv(lam[0]) if fl else 0
     if A != f.mul(bt[0], G):
         raise Dirty(f"round {r}: A erasure (stack overflow?)")
-    st.dreg = (~st.dreg & 0xFF) if fl else (st.dreg + 1) & 0xFF
+    st.dreg = (~st.dreg & DMASK) if fl else (st.dreg + 1) & DMASK
     if fl != (bt[0] != 0 and st.dreg < DOFF + 1):
         raise Dirty(f"round {r}: replace-flag erasure")
     st.bt = [bt[(k - 1) % W] for k in range(W)]
@@ -162,8 +177,9 @@ def reverse_round(f: Field, st: State, S, r: int, o: SlotFreeOptions) -> None:
     t, W = p.t, p.t + 1
     st.bt = [st.bt[(k + 1) % W] for k in range(W)]
     lam, bt = st.lam, st.bt
+    _, DOFF, DMASK = dgeom(p.n, o)
     fl = bt[0] != 0 and st.dreg < DOFF + 1
-    st.dreg = (~st.dreg & 0xFF) if fl else (st.dreg - 1) & 0xFF
+    st.dreg = (~st.dreg & DMASK) if fl else (st.dreg - 1) & DMASK
     s = st.dreg < DOFF - 1
     G = f.inv(lam[0]) if fl else 0
     A = f.mul(bt[0], G)

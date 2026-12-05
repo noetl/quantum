@@ -42,9 +42,13 @@ def weight_probs(p: Params) -> np.ndarray:
 
 
 def parse(opt: str) -> SlotFreeOptions:
-    d, a, b = (x.strip() for x in opt.split(","))
+    """``depth,dslack,sslack[,dbits]`` (None = exact)."""
+
+    parts = [x.strip() for x in opt.split(",")]
     conv = (lambda v: None if v == "None" else int(v))
-    return SlotFreeOptions(depth=int(d), dslack=conv(a), sslack=conv(b))
+    dbits = conv(parts[3]) if len(parts) > 3 else 7
+    return SlotFreeOptions(depth=int(parts[0]), dslack=conv(parts[1]), sslack=conv(parts[2]),
+                           dbits=dbits)
 
 
 _PROBS = None

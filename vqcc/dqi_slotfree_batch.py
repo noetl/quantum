@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 
 from vqcc.dqi_decoder_model import Field
-from vqcc.dqi_slotfree_model import DOFF, SlotFreeOptions, dwin, swin, uwin
+from vqcc.dqi_slotfree_model import SlotFreeOptions, dgeom, dwin, swin, uwin
 
 
 class Tables:
@@ -53,6 +53,7 @@ def forward(f: Field, S: np.ndarray, o: SlotFreeOptions):
     p = f.p
     t, W = p.t, p.t + 1
     tb = Tables(f)
+    _, DOFF, DMASK = dgeom(p.n, o)
     N = S.shape[0]
     lam = np.zeros((N, W), dtype=np.int64)
     lam[:, 0] = 1
@@ -89,7 +90,7 @@ def forward(f: Field, S: np.ndarray, o: SlotFreeOptions):
         A = np.where(s, old, A)
         G = np.where(fl, tb.inv(lam[:, 0]), 0)
         dirty |= A != tb.mul(bt[:, 0], G)
-        dreg = np.where(fl, ~dreg & 0xFF, (dreg + 1) & 0xFF)
+        dreg = np.where(fl, ~dreg & DMASK, (dreg + 1) & DMASK)
         dirty |= fl != ((bt[:, 0] != 0) & (dreg < DOFF + 1))
         min_d = np.minimum(min_d, dreg - DOFF)
         bt = np.roll(bt, 1, axis=1)
