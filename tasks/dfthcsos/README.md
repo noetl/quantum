@@ -29,13 +29,13 @@ log: Lambda_h2 275.36 -> 275.21), lambda_eff 48.3720; T_total 31,666 (angles 22,
 heuristic 9,226), Q_total 495 (persistent 191, temporary 304, as on the CPU path); **score
 758,215,188.25 = 4.4257x** the reference (ratio 4.425656; before: 4.4181x with the first
 verified R=14 table b6; 3.9490x with the R=16 table Lm5, PR #58;
-3.8312x with q2, PR #56; CPU path 3.4215x). Not yet submitted to Kaggle: Kaggle submission 6
+3.8312x with q2, PR #56; CPU path 3.4215x). Merged in PR #60 (main `1153900`) and submitted as Kaggle submission 7 (ref 59403585, public PUBLIC_SCORE_PENDING); Kaggle submission 6
 (ref 59399693, main c027669, public 7.76736) used the Lm5 table, 3.9490x; submission 5 (ref
 59396549, main fa23328, public 7.68938) used the q2 table, 3.8312x. Floors: Lambda > 49, E_gap > 3.914898, error_2 < 20 mHa. **error_2 has 0.89 mHa of
 margin** (19.107 against 20), against 0.54 mHa for b6, 3.9 mHa for Lm5 (R=16) and 0.69 on the
 CPU path: the table passes, with little room left at this shape.
 Geometric mean with the current main invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #53):
-**8.0558x** (local calculation = cbrt(11.0899 x 10.6517 x 4.4257); before: 8.0512x with b6
+**8.0558x** (local calculation = cbrt(11.0899 x 10.6517 x 4.4257); PR #60, main `1153900`, submitted as Kaggle submission 7, ref 59403585, public PUBLIC_SCORE_PENDING; before: 8.0512x with b6
 4.4181x, not submitted; 7.7555x with Lm5
 3.9490x, PR #58, main `c027669`, submitted as Kaggle submission 6 (public 7.76736); 7.6776x with q2 3.8312x, the main headline from PR #56
 until PR #58, submitted as Kaggle submission 5; 7.3936x with the
@@ -117,7 +117,7 @@ Reproducibility, honestly:
   takes days.
 * The verified artifact is the table identified by its sha256 above (not committable: the
   competition license). This table was generated and verified directly at main `cc8df6b`
-  code (this branch's code is identical; the change is docs-only) on MS-A2: official verifier
+  code (the PR #60 code at main `1153900` is identical; that change was docs-only) on MS-A2: official verifier
   PASS at the 3 salts, `official_full: true`. Step 6 is deterministic from the table: the b6
   table re-generated at main `c027669` code reproduced every hash of its first run.
 * Lineage: the LCU-norm penalty ladder on the R=16 fit family, all official PASS at 3 salts:

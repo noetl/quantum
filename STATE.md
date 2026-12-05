@@ -133,13 +133,13 @@ conservative mask-free rate) = 1.75e-6 value (dirty) + 2.75e-6 clean wrong decod
 verifier phase error with probability 1/2; expected verifier errors 0.32 per 102,400-shot run
 (0.18 value + 0.14 phase).  Reversibility and zero-release hold on model-clean shots; a dirty
 shot is a value error.  Circuit sha256
-`bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`. This `dqi.kmb` was submitted in Kaggle submissions 4, 5 and 6 (refs 59386615, 59396549, 59399693, see "Submission status" below).
+`bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`. This `dqi.kmb` was submitted in Kaggle submissions 4, 5, 6 and 7 (refs 59386615, 59396549, 59399693, 59403585, see "Submission status" below).
 `DqiParams(**ROUND4)` rebuilds round 4.  Geometric mean with invsqrt 11.0899x (PR #48) and dfthcsos
 1.8471x (PR #50): **6.0202x** (local calculation; main from PR #53 to PR #56, was 5.7963x with
 round 4; 7.6776x with dfthcsos brot 8 GPU table q2 3.8312x, PR #56, the main headline from
 PR #56 until PR #58, submitted as Kaggle submission 5; 7.7555x with the GPU table Lm5
-3.9490x, PR #58, merged (main `c027669`), submitted as Kaggle submission 6 (ref 59399693, public 7.76736); 8.0558x with the R=14 GPU table 14_Lm5 4.4257x, branch
-`feat/dfthcsos-r14-b8`, not yet submitted to Kaggle (8.0512x with the first R=14 table b6 4.4181x); 7.3936x with the CPU-reproducible path
+3.9490x, PR #58, merged (main `c027669`), submitted as Kaggle submission 6 (ref 59399693, public 7.76736); 8.0558x with the R=14 GPU table 14_Lm5 4.4257x, PR #60,
+merged (main `1153900`), submitted as Kaggle submission 7 (ref 59403585, public PUBLIC_SCORE_PENDING) (8.0512x with the first R=14 table b6 4.4181x); 7.3936x with the CPU-reproducible path
 3.4215x).
 
 ## Original dfthcsos generator (merged to main in PR #40)
@@ -204,8 +204,8 @@ baseline shape's (59.6 vs 48.3), but T drops from 64,276 to 37,942. Geometric me
 11.0899x (PR #48, merged) and dqi 9.5070x (PR #49, merged): **5.7963x** (local calculation = cbrt(11.0899 x
 9.5070 x 1.8471); before PR #50: 5.3578x).
 
-**dfthcsos compact brot 8 at R=14 (branch `feat/dfthcsos-r14-b8`, docs only; not yet
-submitted to Kaggle).** Headline: GPU-fit table **14_Lm5**, **4.4257x** (local). Shape
+**dfthcsos compact brot 8 at R=14 (PR #60, merged, main `1153900`, docs only; submitted as
+Kaggle submission 7, ref 59403585, public PUBLIC_SCORE_PENDING).** Headline: GPU-fit table **14_Lm5**, **4.4257x** (local). Shape
 (14,129,44) (14 groups instead of 16), same brot 8 and loader; GPU LM fits on the DGX Spark with
 the sweep driver (`scripts/dfthcsos_gpu_sweep.py`, PR #55): run "14_129_44" from the C30
 65-group seed, fp32 CG, phases `0:5000,1e-7:3000,5e-7:6000` (phase 0: err2 8.825 mHa, lam_h2
@@ -220,13 +220,13 @@ error_2 19.107 mHa (0.89 mHa of margin, against 0.54 for b6 and 3.9 for Lm5 at R
 4.0889, Lambda 288.31 -> 288.17 (gauge), lambda_eff 48.3720, T 31,666 (angles 22,440 +
 heuristic 9,226), Q 495, score 758,215,188.25. `submission_sha256`
 b0d32a20852c059a686bf86cdf436483ecb873f388a0d6be3f167f4fb06fead1 (generated and verified
-directly at main `cc8df6b` code, which is this branch's code; fp32 GPU fits are not bit-exact,
+directly at main `cc8df6b` code, which is the PR #60 code (main `1153900`); fp32 GPU fits are not bit-exact,
 generate is deterministic from the table). The first verified R=14 table, b6 4.4181x (branch
 from the phase-1 end, error_2 19.463, margin 0.54 mHa), is superseded. R=14 wins on T (35,600
 -> 31,666) at a similar lambda_eff; the strong penalty cuts the b8 quantization noise from
 about 19.9 mHa (unpenalised R=14) to about 17.1 mHa in quadrature, just under the 20 mHa
 limit. Geometric mean with invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #53): **8.0558x**
-(local calculation = cbrt(11.0899 x 10.6517 x 4.4257); before: 8.0512x with b6, not submitted;
+(local calculation = cbrt(11.0899 x 10.6517 x 4.4257); submitted as Kaggle submission 7, ref 59403585, public PUBLIC_SCORE_PENDING; before: 8.0512x with b6, not submitted;
 7.7555x with Lm5, PR #58, submitted as Kaggle submission 6 (ref 59399693, public 7.76736); 7.6776x with q2, submitted as Kaggle submission 5, public 7.68938).
 Details: `tasks/dfthcsos/README.md`, "Headline result".
 
@@ -280,8 +280,8 @@ E_gap 4.0865, gauge accepted (Lambda 381.01), lambda_eff 55.654, T 35,600, Q 495
 cf686021a932a032a7eef1fe017ad898c4581dc35b0c2210c9defb26f8b16612 (polished table sha256
 836cda94...; steps D-F bit-exact from the recorded step-C state, A-C a recipe). Geometric mean
 with the current main invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #53): 7.3936x (local
-calculation = cbrt(11.0899 x 10.6517 x 3.4215)). Current main `cc8df6b` (code as `c027669`): 7.7555x local (invsqrt
-11.0899x, dqi 10.6517x, dfthcsos Lm5 3.9490x after PR #58, Kaggle submission 6, public 7.76736); this branch: 8.0558x (14_Lm5 4.4257x; b6 4.4181x gave 8.0512x);
+calculation = cbrt(11.0899 x 10.6517 x 3.4215)). Current main `1153900` (PR #60): 8.0558x local (invsqrt
+11.0899x, dqi 10.6517x, dfthcsos 14_Lm5 4.4257x, Kaggle submission 7, public PUBLIC_SCORE_PENDING; b6 4.4181x gave 8.0512x); main `c027669` (PR #58): 7.7555x with Lm5 3.9490x, Kaggle submission 6, public 7.76736;
 from PR #56 until PR #58 (main `fa23328`): 7.6776x with q2 3.8312x; before PR #56: 6.0202x
 with 1.8471x.
 
@@ -323,26 +323,28 @@ tolerance 0.9027 (0.9026934), reaction depth 799, **11.0899x** better than the r
 `tasks/invsqrt/README.md`. The generators now publish atomically (`publish_pair`), and the
 canonical fingerprint parser handles conditional bit writers. The ratios above are local
 official-verifier runs. The round 3 circuit (`096b9725...`) was submitted as `invsqrt.kmb` in
-Kaggle submissions 3, 4, 5 and 6 (refs 59381997, 59386615, 59396549, 59399693, see "Submission status" below). It is original-generator
+Kaggle submissions 3, 4, 5, 6 and 7 (refs 59381997, 59386615, 59396549, 59399693, 59403585, see "Submission status" below). It is original-generator
 work, not the Track A package.
 
 ## Submission status
 
-- **Account `kadyapam` (team kadyapam) has 14 submissions (2026-10-23 to
+- **Account `kadyapam` (team kadyapam) has 15 submissions (2026-10-23 to
   2026-12-05 UTC), best public leaderboard score 21.37712 (Kaggle, 2026-10-27,
   fused public notebook).**
   - 8 in October 2026, from public notebooks. They were made by Dimitri
     with a separate approach, outside this repository. Their messages credit
     other teams' public circuits (mrmeows, SomeJoint, heliosli and others).
     Nothing in this repo produced them, and the repo cannot reproduce them.
-  - 6 in December 2026, the original-generator packages (`tasks/*/generate.py`)
+  - 7 in December 2026, the original-generator packages (`tasks/*/generate.py`)
     from this repository: 59333805 (2026-12-04 05:28 UTC, main `9b4142f`,
     public 2.92390), 59366385 (2026-12-04 23:59 UTC, main `806d75f`, public
     4.12838), 59381997 (2026-12-05 08:13 UTC, main `6710670`, public 5.80839),
     59386615 (2026-12-05 10:29 UTC, main `4eb05c6`, public 6.02943),
     59396549 (2026-12-05 15:05 UTC, main `fa23328`, local 7.6776x, public
     7.68938), 59399693 (2026-12-05 16:26 UTC, main `c027669`, local 7.7555x,
-    public 7.76736; best repository submission, previous best 7.68938).
+    public 7.76736), 59403585 (2026-12-05 18:27 UTC, main `1153900`, local
+    8.0558x, public PUBLIC_SCORE_PENDING; best repository submission, previous
+    best 7.76736).
     Detail: [Status, Kaggle submissions](docs/wiki/Status.md#kaggle-submissions).
 - **The Track A and Track B packages have not been submitted.**
   - The Track A invsqrt-only package (≈ 1.0013) was staged and held. It
