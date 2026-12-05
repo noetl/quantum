@@ -35,7 +35,8 @@ margin** (19.463 against 20), against 3.9 mHa for Lm5 and 0.69 on the CPU path: 
 passes, but there is little room left at this shape.
 Geometric mean with the current main invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #53):
 **8.0512x** (local calculation = cbrt(11.0899 x 10.6517 x 4.4181); before: 7.7555x with Lm5
-3.9490x, PR #58; 7.6776x with q2 3.8312x, submitted as Kaggle submission 5; 7.3936x with the
+3.9490x, PR #58, current main `c027669`; 7.6776x with q2 3.8312x, the main headline from PR #56
+until PR #58, submitted as Kaggle submission 5; 7.3936x with the
 CPU path 3.4215x).
 
 Why R=14 wins: fewer groups cut T_total from 35,600 (Lm5) to 31,666 at a similar lambda_eff
@@ -103,10 +104,12 @@ Reproducibility, honestly:
   penalty and quantizer), not a byte replay of the GPU run, and at CPU speed the 9,500-step fit
   takes days.
 * The verified artifact is the table identified by its sha256 above (not committable: the
-  competition license). From that table, step 6 is deterministic: re-generating it at main
-  c027669 (this branch's code; the change is docs-only) on MS-A2 reproduces `submission_sha256`
-  414ae0e9... (official verifier PASS at the 3 salts, `official_full: true`, every hash
-  identical to the first run, made with main's code).
+  competition license). From that table, step 6 is deterministic, confirmed: re-generating the
+  b6 table at main `c027669` code (this branch's code; the change is docs-only) on MS-A2
+  reproduces every hash of the first run (`submission_sha256` 414ae0e9...,
+  `factorization_sha256`, `submitted_factorization_sha256`, `submitted_weights_sha256` and the
+  per-file hashes), with the official verifier PASS at the 3 salts and `official_full: true`.
+  The first run used dfth8 code `502968b`.
 * Lineage: the LCU-norm penalty ladder on the R=16 fit family, all official PASS at 3 salts:
   q1 3.6843x (mu 1e-7), q2 3.8312x (mu 5e-7; PR #56, `submission_sha256` f182514a..., table
   42e932a7...), m2 3.9009x (mu 2e-6), m5 3.9424x (mu 6e-6 on the m2 fit), Lm5 3.9490x (PR #58,

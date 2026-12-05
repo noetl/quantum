@@ -51,7 +51,7 @@ the packaging gate. It is not an optimizer.
   invsqrt 11.0899x (round 3, PR #48, merged; 11.075x in PR #42; 6.9384x in PR #38), dfthcsos 4.4181x (GPU-fit compact (14,129,44) table b6 at brot 8, branch `feat/dfthcsos-r14-b8`, not yet submitted to Kaggle, error_2 margin 0.54 mHa; before: 3.9490x with the (16,129,44) table Lm5, PR #58, merged, not submitted; before PR #58: 3.8312x with table q2, PR #56, merged, submitted as submission 5; CPU-reproducible path 3.4215x; 1.8471x at brot 10, PR #50, merged; main before: 1.4588x in PR #47; 1.4131x in PR #46, 1.2932x in PR #43, 1.1994x in PR #40), dqi 10.6517x (round 5, packed J-fraction, block-Moebius chunks, Q 1,084,
   T 1,631,621, PR #53, merged; 9.5070x in round 4, PR #49; 4.4959x in PR #45; 3.0038x in PR #41),
   geometric mean 8.0512x with the R=14 table b6 4.4181x (not yet submitted to Kaggle); 7.7555x
-  with the Lm5 table 3.9490x (PR #58, not submitted); before PR #58: 7.6776x on main (dfthcsos brot 8 q2 3.8312x, PR #56, merged; submitted as submission 5,
+  with the Lm5 table 3.9490x (PR #58, current main `c027669`, not submitted); before PR #58: 7.6776x on main from PR #56 until PR #58 (dfthcsos brot 8 q2 3.8312x, PR #56, merged; submitted as submission 5,
   public 7.68938); 7.3936x with the CPU path 3.4215x; 6.0202x before PR #56; 5.7963x before
   PR #53; 5.3578x before PR #50.
   See `STATE.md` and `tasks/*/README.md`.

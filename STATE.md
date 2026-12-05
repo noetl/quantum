@@ -136,9 +136,9 @@ shot is a value error.  Circuit sha256
 `bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`. This `dqi.kmb` was submitted in Kaggle submissions 4 and 5 (refs 59386615, 59396549, see "Submission status" below).
 `DqiParams(**ROUND4)` rebuilds round 4.  Geometric mean with invsqrt 11.0899x (PR #48) and dfthcsos
 1.8471x (PR #50): **6.0202x** (local calculation; main from PR #53 to PR #56, was 5.7963x with
-round 4; 7.6776x with dfthcsos brot 8 GPU table q2 3.8312x, PR #56, merged, current main,
-submitted as Kaggle submission 5; 7.7555x with the GPU table Lm5 3.9490x, PR #58, not
-submitted to Kaggle; 8.0512x with the R=14 GPU table b6 4.4181x, branch
+round 4; 7.6776x with dfthcsos brot 8 GPU table q2 3.8312x, PR #56, the main headline from
+PR #56 until PR #58, submitted as Kaggle submission 5; 7.7555x with the GPU table Lm5
+3.9490x, PR #58, current main `c027669`, not submitted to Kaggle; 8.0512x with the R=14 GPU table b6 4.4181x, branch
 `feat/dfthcsos-r14-b8`, not yet submitted to Kaggle; 7.3936x with the CPU-reproducible path
 3.4215x).
 
@@ -218,7 +218,8 @@ error_2 19.463 mHa (only 0.54 mHa of margin, against 3.9 for Lm5), E_gap 4.0862,
 290.01 -> 289.34 (gauge), lambda_eff 48.4549, T 31,666 (angles 22,440 + heuristic 9,226), Q
 495, score 759,514,674.61. `submission_sha256`
 414ae0e9ec363d811e2fb9bcaa0b058f81d52c78ef2336f2f8f733d32003881c (table sha256 7c07906b...;
-generate is deterministic from the table, re-verified at main c027669; fp32 GPU fits are not
+generate is deterministic from the table: re-generated at main `c027669` code on MS-A2, every
+hash identical to the first run (made with dfth8 code `502968b`); fp32 GPU fits are not
 bit-exact). R=14 wins on T (35,600 -> 31,666) at a similar lambda_eff; the strong penalty cuts
 the b8 quantization noise from about 19.9 mHa (unpenalised R=14) to about 17.2 mHa in
 quadrature, just under the 20 mHa limit. Geometric mean with invsqrt 11.0899x (PR #48) and dqi
@@ -277,8 +278,10 @@ E_gap 4.0865, gauge accepted (Lambda 381.01), lambda_eff 55.654, T 35,600, Q 495
 cf686021a932a032a7eef1fe017ad898c4581dc35b0c2210c9defb26f8b16612 (polished table sha256
 836cda94...; steps D-F bit-exact from the recorded step-C state, A-C a recipe). Geometric mean
 with the current main invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #53): 7.3936x (local
-calculation = cbrt(11.0899 x 10.6517 x 3.4215)). Current main `fa23328`: 7.6776x local (invsqrt
-11.0899x, dqi 10.6517x, dfthcsos 3.8312x after PR #56); before PR #56: 6.0202x with 1.8471x.
+calculation = cbrt(11.0899 x 10.6517 x 3.4215)). Current main `c027669`: 7.7555x local (invsqrt
+11.0899x, dqi 10.6517x, dfthcsos Lm5 3.9490x after PR #58); this branch: 8.0512x (b6 4.4181x);
+from PR #56 until PR #58 (main `fa23328`): 7.6776x with q2 3.8312x; before PR #56: 6.0202x
+with 1.8471x.
 
 ## Original invsqrt generator (merged to main in PR #38)
 
