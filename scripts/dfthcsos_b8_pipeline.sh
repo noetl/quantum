@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Brot-8 compact dfthcsos table: from the brot-10 pipeline's LM state to a verified brot-8
-# submission.  Run scripts/dfthcsos_compact_pipeline.sh WORK_DIR first (steps 1-3 at least:
+# Brot-8 compact dfthcsos table, CPU-reproducible path (3.4215x): from the brot-10 pipeline's LM
+# state to a verified brot-8 submission.  The branch headline is the GPU-fit table q2, 3.8312x,
+# which this script does not build (see tasks/dfthcsos/README.md, "Headline result").
+# Run scripts/dfthcsos_compact_pipeline.sh WORK_DIR first (steps 1-3 at least:
 # WORK_DIR/m16/state_s350.npz), then
 #
 #   DATA=/path/to/competition-data scripts/dfthcsos_b8_pipeline.sh WORK_DIR
@@ -20,11 +22,11 @@
 # the research runs did; a continued LM state is validated against its stored objective, so a
 # phase that changes mu could not continue it anyway.  D checkpoints after every stage/round
 # (b8/aq8.lmq.npz) and resumes from it if interrupted.
-# Provenance (tasks/dfthcsos/README.md, section "Headline result: 3.4215x the reference (compact
-# factorization at brot 8)"): the verified table came from research runs whose phases A-C were
-# stopped and restarted by hand, so A-C are the recipe,
-# not a bit-exact replay; D-F were re-run from the recorded step-C state and reproduce the
-# verified files (table sha256 836cda94...).
+# Provenance (tasks/dfthcsos/README.md, section "CPU-reproducible path: 3.4215x the reference
+# (compact factorization at brot 8)"): the verified table came from research runs whose
+# phases A-C were stopped and restarted by hand, so A-C are the recipe, not a bit-exact replay;
+# D-F were re-run from the recorded step-C state and reproduce the verified files (table sha256
+# 836cda94...).
 set -euo pipefail
 
 WORK=${1:?usage: DATA=... $0 WORK_DIR}
