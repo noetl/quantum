@@ -9,6 +9,8 @@ Home for the NoETL entry in
 > prize-eligible). Submission status: account `kadyapam` has 11 submissions: 8 in October from public notebooks, made by Dimitri outside this repo (best 21.37712, Kaggle), and 3 in December of this repo's original-generator packages (refs 59333805, 59366385, 59381997; best public 5.80839). The Track A and Track B packages have not been submitted. Dashboard: **[Status](Status)** ·
 > [Current Problems](Current-Problems) · [Decisions Log](Decisions-Log).
 > Canonical source: [`STATE.md`](https://github.com/noetl/quantum/blob/main/STATE.md).
+>
+> Submission status updated 2026-12-05 (UTC): see the Kaggle submissions table in [Status](Status#kaggle-submissions) and STATE.md.
 
 This wiki matches this tree: verifier JSON score parsing, the default local CLI run (`tests/test_playbook_cli.py`, eleven steps), and the per-task optimization loop (`playbooks/vqcc_optimize.yaml`).
 The spec contract is `specs/001-noetl-pipeline/spec.md` at main

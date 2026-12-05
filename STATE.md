@@ -1,6 +1,6 @@
 # VQCC state: the single source of truth
 
-**As of 2026-12-04 (UTC).** This file is the canonical snapshot. The wiki
+**As of 2026-12-05 (UTC).** This file is the canonical snapshot. The wiki
 [Status](https://github.com/noetl/quantum/wiki/Status) page, issues
 [#19](https://github.com/noetl/quantum/issues/19),
 [#9](https://github.com/noetl/quantum/issues/9) and
@@ -98,8 +98,8 @@ asserted per step in the classical model), a 66-AND inverse (rank-15 GF(64) prod
 streamed inverse (30 semantic qubits + one rolling AND ancilla).  Local official run on MS-A2
 (`official_full: true`, 3 salts, 102,400 shots each, 0 value / 0 phase errors): Q 2,676,
 T 637,226, eps+ 8.66e-4, R 1.19126, score 5,435,912,212,891.75, **4.4959x** the reference.
-Circuit sha256 `7a359348a6963839fade2fe70ca380bab8b675b183205876a96970cda2fbca0a`. Nothing
-submitted.
+Circuit sha256 `7a359348a6963839fade2fe70ca380bab8b675b183205876a96970cda2fbca0a`. Submitted in
+Kaggle submission 2 (ref 59366385, main 806d75f, public score 4.12838).
 
 Round 4 (branch `feat/dqi-round4`, PR #49): slot-free Berlekamp-Massey (signed length
 counter `D = r - 2L`, tie -> replace, `Lam_0 * delta = 1` so no `b`, reverse-recoverable replace
@@ -116,7 +116,7 @@ the default salt: 0 / 0 errors, 5.53x (not a candidate; exact circuit sha256 `d2
 Default (approximate) circuit sha256
 `21c6b04dc314e3bff960ea7966e8b1db1aa2e00fa4ef597fa6a957205c592db1`. This `dqi.kmb` was submitted in Kaggle
 submission 3 (ref 59381997, public score 5.80839; see "Submission status" below).
-`DqiParams(**ROUND3B)` rebuilds main.  Geometric mean with invsqrt 11.0899x (PR #48, merged) and dfthcsos
+`DqiParams(**ROUND3B)` rebuilds the round 3b circuit (main `806d75f`; main now defaults to round 4).  Geometric mean with invsqrt 11.0899x (PR #48, merged) and dfthcsos
 1.4588x (PR #47, merged): **5.3578x** (local calculation; before PR #49: 4.1743x).
 
 ## Original dfthcsos generator (merged to main in PR #40)
