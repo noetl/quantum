@@ -16,33 +16,35 @@ heuristic(R, B, C, brot)` and `Q_total = 90 + J * brot + max(544, angles_temp)` 
 shape (`R, B, C = 65, 60, 60`). Constraints: every ANGLE_k has at most 128 qubits, `error_1,
 error_2 <= 20 mHa`, `Lambda > 49.0`, `E_gap > 3.914898`.
 
-## Headline result: 4.4181x the reference (GPU-fit compact table "b6" at R=14, brot 8)
+## Headline result: 4.4257x the reference (GPU-fit compact table "14_Lm5" at R=14, brot 8)
 
 A smaller compact (14, 129, 44) shape (14 groups instead of 16; B, C, brot 8 and the loader as on
 the CPU-reproducible path below), from an LCU-norm-penalised LM fit made on a GPU (the engine
 merged in PR #52, driven by the sweep driver merged in PR #55) with a strong final penalty
 (mu 6e-6), then quantized to the 8-bit grid with the same progressive LM row quantization.
 Official verifier on MS-A2 (`official_full: true`, salts `""`, `noetl-s1`, `noetl-s2` all
-PASS): brot 8, J 13, ancilla budget 13, K 6, 124 angle qubits; error_1 10.861 mHa, error_2
-19.463 mHa, E_gap 4.0862, Lambda 290.01 in the table -> 289.34 after `--gauge global` (gauge
-log: Lambda_h2 277.05 -> 276.38), lambda_eff 48.4549; T_total 31,666 (angles 22,440 +
+PASS): brot 8, J 13, ancilla budget 13, K 6, 124 angle qubits; error_1 11.592 mHa, error_2
+19.107 mHa, E_gap 4.0889, Lambda 288.31 in the table -> 288.17 after `--gauge global` (gauge
+log: Lambda_h2 275.36 -> 275.21), lambda_eff 48.3720; T_total 31,666 (angles 22,440 +
 heuristic 9,226), Q_total 495 (persistent 191, temporary 304, as on the CPU path); **score
-759,514,674.61 = 4.4181x** the reference (before: 3.9490x with the R=16 table Lm5, PR #58;
+758,215,188.25 = 4.4257x** the reference (ratio 4.425656; before: 4.4181x with the first
+verified R=14 table b6; 3.9490x with the R=16 table Lm5, PR #58;
 3.8312x with q2, PR #56; CPU path 3.4215x). Not yet submitted to Kaggle: Kaggle submission 6
 (ref 59399693, main c027669, public 7.76736) used the Lm5 table, 3.9490x; submission 5 (ref
-59396549, main fa23328, public 7.68938) used the q2 table, 3.8312x. Floors: Lambda > 49, E_gap > 3.914898, error_2 < 20 mHa. **error_2 has only 0.54 mHa of
-margin** (19.463 against 20), against 3.9 mHa for Lm5 and 0.69 on the CPU path: the table
-passes, but there is little room left at this shape.
+59396549, main fa23328, public 7.68938) used the q2 table, 3.8312x. Floors: Lambda > 49, E_gap > 3.914898, error_2 < 20 mHa. **error_2 has 0.89 mHa of
+margin** (19.107 against 20), against 0.54 mHa for b6, 3.9 mHa for Lm5 (R=16) and 0.69 on the
+CPU path: the table passes, with little room left at this shape.
 Geometric mean with the current main invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #53):
-**8.0512x** (local calculation = cbrt(11.0899 x 10.6517 x 4.4181); before: 7.7555x with Lm5
+**8.0558x** (local calculation = cbrt(11.0899 x 10.6517 x 4.4257); before: 8.0512x with b6
+4.4181x, not submitted; 7.7555x with Lm5
 3.9490x, PR #58, main `c027669`, submitted as Kaggle submission 6 (public 7.76736); 7.6776x with q2 3.8312x, the main headline from PR #56
 until PR #58, submitted as Kaggle submission 5; 7.3936x with the
 CPU path 3.4215x).
 
 Why R=14 wins: fewer groups cut T_total from 35,600 (Lm5) to 31,666 at a similar lambda_eff
-(48.45 against 48.22). The price is quantization noise: unpenalised, R=14 adds about 19.9 mHa of
+(48.37 against 48.22). The price is quantization noise: unpenalised, R=14 adds about 19.9 mHa of
 b8 noise; the strong penalty (mu 6e-6 in the last fit phase and in the quantizer) cuts it to
-about 17.2 mHa in quadrature (sqrt(19.490^2 - 9.124^2) from the grid and continuous err2), just
+about 17.1 mHa in quadrature (sqrt(19.107^2 - 8.530^2) from the grid and continuous err2), just
 enough for error_2 < 20 mHa. R=12 stays infeasible (penalised noise 22.3 mHa).
 
 Hashes of the verified artifact (the table cannot be committed: it is derived from the licensed
@@ -50,11 +52,11 @@ data):
 
 | item | sha256 |
 | --- | --- |
-| input table `table_b8.npz` | `7c07906b73274028078cbfccb122dd194f04698d1e008737de4bbee44832c169` |
-| `factorization_sha256` | `b0e3f2a0cdc9ddf8065195255cd0b2a57c6739b5f6e3697b4f86ee6429550a81` |
-| `submitted_factorization_sha256` | `949f1530a20820e4378c825f70c801d4becbcb4e8c7573c1d5d61af7d8d1b19c` |
-| `submitted_weights_sha256` | `8ca13956aa3c3d0d1422b6f377ab991b17e7a11c45d0dd78ebbbeee96c5147cb` |
-| `submission_sha256` | `414ae0e9ec363d811e2fb9bcaa0b058f81d52c78ef2336f2f8f733d32003881c` |
+| input table `table_b8.npz` | `1a9763d7c6ceb2758369dddf05b7bc8b70301ac9f1f2f4779ad264d122ff1970` |
+| `factorization_sha256` | `99f33885942ebfa7641641ab41460a9365fd41e27c8287170f3a2dcc1cf42421` |
+| `submitted_factorization_sha256` | `4a1974810889975795b7232776b5a0aef2c72a69bb686e9e1056765bd616f565` |
+| `submitted_weights_sha256` | `f3cff8b1aedd461d8df4ce4ff307c0ea61f8fcb4aff723e4cd3508e9fe3cfe1c` |
+| `submission_sha256` | `b0d32a20852c059a686bf86cdf436483ecb873f388a0d6be3f167f4fb06fead1` |
 
 Recipe (GPU fits on the DGX Spark with the sweep driver, then MS-A2 for the table, generate and
 verify):
@@ -62,31 +64,35 @@ verify):
 | step | what | result |
 | --- | --- | --- |
 | 1 init | merge init of shape (14,129,44) from the C30 65-group seed `comp_R65_C30.npz` (the CPU path's seed; `--init-wsteps 30`, `--eig-per-dir 3`, the driver defaults) | |
-| 2 fit (GPU) | run "14_129_44": LM, fp32 CG matvecs, LCU-norm penalty phases `0:5000,1e-7:3000,5e-7:6000` (mu:max_steps; plateau `400:0.002`, min 600 steps per phase), `--polish-steps 100`; only its first two phases are used | phase 0 (mu 0, 5000 steps): err2 8.825 mHa, lam_h2 471.8; phase 1 (mu 1e-7, 3000 steps) -> `fit_1.npz`: err2 8.229 mHa, lam_h2 262.8 |
-| 3 fit (GPU) | branch run "14_129_44_b6": `init.npz` = step 2's `fit_1.npz`; one phase `6e-6:1500` (plateau `400:0.002`, min 600 steps), then 60 fp64-CG polish steps | ran all 1500 steps: err2 9.157 mHa, lam_h2 137.1; after the polish 9.124 mHa, lam_h2 136.8 |
-| 4 quantize (GPU) | LM quantization (`lmq` stage) at brot 8: 40 stages x 20 LM steps, error-aware snapping `aware 2`, mu 6e-6 (the last phase's mu), fp32 CG 44 iterations | grid err2 19.490 mHa, lam_h2 136.5 (no polish) |
-| 5 table | compact table (`table` stage: `scripts/dfthcsos_compact_table.py`, official `evaluate`), on x86 (MS-A2) | `table_b8.npz` (7c07906b...): e1 10.861, e2 19.463 mHa, Lambda 290.01, predicted 4.4130x |
-| 6 generate | `python tasks/dfthcsos/generate.py --factorization table_b8.npz --brot 8 --batch-size auto --ancillas auto --gauge global --data-dir <data>` | J 13 / ancilla budget 13 / K 6, T 31,666, Q 495, score 759,514,674.61 (3 salts) |
+| 2 fit (GPU) | run "14_129_44": LM, fp32 CG matvecs, LCU-norm penalty phases `0:5000,1e-7:3000,5e-7:6000` (mu:max_steps; plateau `400:0.002`, min 600 steps per phase), `--polish-steps 100`; used up to the phase-2 checkpoint at step 4000 (the branch point) | phase 0 (mu 0, 5000 steps): err2 8.825 mHa, lam_h2 471.8; phase 1 (mu 1e-7, 3000 steps): err2 8.229 mHa, lam_h2 262.8; phase 2 (mu 5e-7) checkpoint `fit_2_ckpt.npz` at step 4000: err2 7.725 mHa, lam_h2 ~161 |
+| 3 fit (GPU) | branch run "14_Lm5": `init.npz` = step 2's phase-2 checkpoint at step 4000 (the driver reads only its `U`/`w`/`Woff`); one phase `6e-6:1500` (plateau `400:0.002`, min 600 steps), then 60 fp64-CG polish steps | ran all 1500 steps: err2 8.549 mHa, lam_h2 135.5; after the polish 8.530 mHa, lam_h2 135.3 |
+| 4 quantize (GPU) | LM quantization (`lmq` stage) at brot 8: 40 stages x 20 LM steps, error-aware snapping `aware 2`, mu 6e-6 (the last phase's mu), fp32 CG 44 iterations | grid err2 19.107 mHa, lam_h2 135.4 (no polish) |
+| 5 table | compact table (`table` stage: `scripts/dfthcsos_compact_table.py`, official `evaluate`), on x86 (MS-A2) | `table_b8.npz` (1a9763d7...): Lambda 288.31, predicted 4.4245x |
+| 6 generate | `python tasks/dfthcsos/generate.py --factorization table_b8.npz --brot 8 --batch-size auto --ancillas auto --gauge global --data-dir <data>` | J 13 / ancilla budget 13 / K 6, T 31,666, Q 495, score 758,215,188.25 = 4.4257x (3 salts) |
 
 With the GPU sweep driver in main (`scripts/dfthcsos_gpu_sweep.py`, PR #55; `$SEED` is the C30
 65-group seed, `$RUNS` a directory outside the repository; the `lmq` stage needs the research
 `lm_quantize` API, see the driver's docstring):
 
 ```
-# steps 1-2: init + phases -> $RUNS/14_129_44/fit_1.npz (end of the mu 1e-7 phase)
+# steps 1-2: init + phases; phase 2 (mu 5e-7) checkpoints $RUNS/14_129_44/fit_2_ckpt.npz
 python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED --out $RUNS/14_129_44 \
     --stages init,fit --phases 0:5000,1e-7:3000,5e-7:6000 --plateau 400:0.002 \
     --min-phase-steps 600 --cg-dtype float32 --polish-steps 100
-# step 3: branch from the phase-1 fit (the fit stage starts from <out>/init.npz)
-mkdir -p $RUNS/14_129_44_b6 && cp $RUNS/14_129_44/fit_1.npz $RUNS/14_129_44_b6/init.npz
-python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED --out $RUNS/14_129_44_b6 \
+# step 3: branch from phase 2 at step 4000.  The fit stage starts from <out>/init.npz and
+# reads only its U, w and Woff; the phase checkpoint holds them (its LM resume keys are ignored
+# there), so it is copied as it is, with no extraction step.  The checkpoint is rewritten after
+# every 50-step chunk (--chunk), so copy it while sweep.log shows
+# "fit phase 2 (mu 5e-07): step 4000" (the run goes on past it).
+mkdir -p $RUNS/14_Lm5 && cp $RUNS/14_129_44/fit_2_ckpt.npz $RUNS/14_Lm5/init.npz
+python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED --out $RUNS/14_Lm5 \
     --stages fit --phases 6e-6:1500 --plateau 400:0.002 --min-phase-steps 600 --polish-steps 60
 # step 4: b8 LM quantization at mu 6e-6 (40 x 20, aware 2, fp32 CG 44)
-python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED --out $RUNS/14_129_44_b6 \
+python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED --out $RUNS/14_Lm5 \
     --stages lmq --brot 8 --lmq-stages 40 --lmq-steps 20 \
     --aware 2 --lmq-cg 44 --lmq-cg-dtype float32 --lmq-mu 6e-6
-# step 5, on an x86 host (official kickmix): -> $RUNS/14_129_44_b6/table_b8.npz
-python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED --out $RUNS/14_129_44_b6 \
+# step 5, on an x86 host (official kickmix): -> $RUNS/14_Lm5/table_b8.npz
+python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED --out $RUNS/14_Lm5 \
     --stages table --brot 8
 ```
 
@@ -96,27 +102,28 @@ Reproducibility, honestly:
   `scripts/dfthcsos_gpu_sweep.py` (phase checkpoints, `--min-phase-steps`, multistart, the
   `polish`/`table` stages and `lmq` resume), in main since PR #55. fp32 GPU CG is not bit-exact
   across hardware and drivers, so a rerun gives a statistically similar, not a byte-identical,
-  table; with 0.54 mHa of error_2 margin, a rerun can also land above 20 mHa.
+  table; with 0.89 mHa of error_2 margin, a rerun can also land above 20 mHa.  The branch
+  point is a mid-phase checkpoint copied by hand at step 4000 (see the commands above).
 * The same stages exist on the CPU: `python -m vqcc.dfthcsos_compact --shape 14,129,44 --init
   merge` then `--init resume --lm-steps N --lm-cg 66 --lambda-penalty MU --lm-restart` per
   phase, then `scripts/dfthcsos_compact_table.py STATE --brot 8 --lm-quantize 40 --lm-steps 20
   --aware 2 --lambda-penalty 6e-6 --one-body 4,6`. These are equivalent stages (same loss,
-  penalty and quantizer), not a byte replay of the GPU run, and at CPU speed the 9,500-step fit
+  penalty and quantizer), not a byte replay of the GPU run, and at CPU speed the 13,500-step fit
   takes days.
 * The verified artifact is the table identified by its sha256 above (not committable: the
-  competition license). From that table, step 6 is deterministic, confirmed: re-generating the
-  b6 table at main `c027669` code (this branch's code; the change is docs-only) on MS-A2
-  reproduces every hash of the first run (`submission_sha256` 414ae0e9...,
-  `factorization_sha256`, `submitted_factorization_sha256`, `submitted_weights_sha256` and the
-  per-file hashes), with the official verifier PASS at the 3 salts and `official_full: true`.
-  The first run used dfth8 code `502968b`.
+  competition license). This table was generated and verified directly at main `cc8df6b`
+  code (this branch's code is identical; the change is docs-only) on MS-A2: official verifier
+  PASS at the 3 salts, `official_full: true`. Step 6 is deterministic from the table: the b6
+  table re-generated at main `c027669` code reproduced every hash of its first run.
 * Lineage: the LCU-norm penalty ladder on the R=16 fit family, all official PASS at 3 salts:
   q1 3.6843x (mu 1e-7), q2 3.8312x (mu 5e-7; PR #56, `submission_sha256` f182514a..., table
   42e932a7...), m2 3.9009x (mu 2e-6), m5 3.9424x (mu 6e-6 on the m2 fit), Lm5 3.9490x (PR #58,
   `submission_sha256` 35dbea11..., table b6265cf2...). The gains level off near 3.95x at R=16
   (mu 1.5e-5 gives only lam_h2 132.4 at grid err2 16.80 mHa). Smaller R is where the T saving
   is: R=12 is not viable at b8 (penalised quantization noise 22.3 mHa); R=14 is viable only with
-  the strong mu 6e-6 penalty (b6, 4.4181x, 0.54 mHa of error_2 margin).
+  the strong mu 6e-6 penalty: b6 4.4181x (the first verified R=14 table, branched from the
+  phase-1 end, 0.54 mHa of error_2 margin), then 14_Lm5 4.4257x (branched from the phase-2
+  checkpoint at step 4000: a better fit, 0.89 mHa of margin).
 
 ## CPU-reproducible path: 3.4215x the reference (compact factorization at brot 8)
 
@@ -707,11 +714,12 @@ checkpoint resumes on the GPU and a GPU checkpoint resumes on the CPU (checked b
   enough room to pay for the lost quality elsewhere.
 * **Smaller R*B is the big lever** but needs a much better continuous factorization first.
 * **brot 8 with B >= 129** (merging groups) halves the inner-QROAM temporary register (Michael
-  Rustad's observation). Done: the headline 4.4181x (GPU fit "b6" at R=14: a penalised LM fit,
-  a branch phase at mu 6e-6 from its mu 1e-7 fit, then LM row quantization alone, error_2
-  19.46 mHa; the R=16 Lm5 3.9490x, PR #58, and q2 3.8312x, PR #56, are its predecessors) and the
+  Rustad's observation). Done: the headline 4.4257x (GPU fit "14_Lm5" at R=14: a penalised LM fit,
+  a branch phase at mu 6e-6 from its mu 5e-7 phase checkpoint, then LM row quantization alone,
+  error_2 19.11 mHa; R=14 b6 4.4181x, the R=16 Lm5 3.9490x, PR #58, and q2 3.8312x, PR #56, are
+  its predecessors) and the
   CPU-reproducible 3.4215x (quantization-aware LM quantization plus the exact hard-grid polish;
-  `build_table`'s quantizer alone gave about 58 mHa). Left: b6 keeps only 0.54 mHa of error_2
+  `build_table`'s quantizer alone gave about 58 mHa). Left: 14_Lm5 keeps only 0.89 mHa of error_2
   margin, so R=14 has little room for a stronger penalty; R=12 needs a lower b8 quantization
   noise (22.3 mHa penalised); the polish with a Lambda penalty in its refits is untried on the
   GPU tables.
