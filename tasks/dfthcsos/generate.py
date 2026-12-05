@@ -12,6 +12,11 @@
         --brot 11 --batch-size auto --ancillas auto
     python tasks/dfthcsos/generate.py --kickmix installed --shots-per-address 4   # dev run
 
+``--words codex`` tables (incl. ``--c-truncate``) then get a global per-group orthogonal column
+gauge of ``W``/``H2_I`` (``--gauge global``, the default; ``vqcc/dfthcsos_gauge.py``): it lowers
+Lambda_h2 without changing the words or circuits, and is kept only if the official metrics,
+recomputed on the float32 arrays, show a lower lambda_eff with error_1/error_2 unchanged.
+
 Same fail-closed behaviour as ``tasks/dqi/generate.py`` (shared helpers in
 ``vqcc/generate_common.py``).  The family (``angle_k_*.kmb`` + ``submission.npz``) is built into a
 temporary directory and checked with the OFFICIAL ``<data>/verifiers/dfthcsos/verify.py`` once
@@ -35,6 +40,7 @@ copied into the repository.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import sys
@@ -79,6 +85,7 @@ from vqcc.official_verifier import FIXTURE_MARKER, OFFICIAL_SCRIPTS  # noqa: E40
 REFERENCE_SCORE = 3355599588.3155375
 QUBIT_CAP = 128
 DEFAULT_SHOTS = 64
+GAUGE_STARTS = 20  # --gauge-starts default (see vqcc/dfthcsos_gauge.py)
 DEFAULT_SALTS = ",noetl-s1,noetl-s2"  # the empty salt is the verifier's default seeding
 PROFILES = ("fast", "balanced", "thorough")
 OFFICIAL_KICKMIX_SHA256 = "c66b3216c4029e0cdfd09054306aa0feadf53ab2f50c1164e37f752874e5005e"
@@ -136,6 +143,101 @@ def _save_table_refusal(save_table: Path, outs: list[Path]) -> bool:
     return True
 
 
+GAUGE_ERROR_TOL_HA = 1e-6  # error_1/error_2 may move by float32 rounding only
+GAUGE_LAMBDA_MARGIN_HA = 0.02  # the optimizer keeps Lambda >= 49.02
+#: The gauge must leave E_gap unchanged up to float32 rounding of W/H2_I: relative 1e-5 (about
+#: 4e-5 Ha at E_gap 4.06; the round-4 headline moved 4.055117010 -> 4.055116862, 3.6e-8 relative).
+GAUGE_E_GAP_REL_TOL = 1e-5
+
+
+def _gauge_decision(base: dict, new: dict, limits: dict) -> tuple[bool, str]:
+    """Accept the gauged arrays only if lambda_eff drops and the gauge invariants hold.
+
+    The gauge is exact in real arithmetic, so error_1/error_2 must stay within
+    ``GAUGE_ERROR_TOL_HA`` and E_gap within ``GAUGE_E_GAP_REL_TOL`` (relative) of the pre-gauge
+    values, besides staying feasible; anything else means the arrays changed more than a gauge
+    should and the original table is kept."""
+
+    try:
+        b_eff, n_eff = float(base["lambda_eff"]), float(new["lambda_eff"])
+        checks = [
+            (n_eff < b_eff, f"lambda_eff {n_eff:.6f} not below {b_eff:.6f}"),
+        ]
+        for key in ("error_1", "error_2"):
+            nv, bv = float(new[key]), float(base[key])
+            checks.append((abs(nv - bv) <= GAUGE_ERROR_TOL_HA,
+                           f"{key} moved {nv - bv:+.3e} Ha (> {GAUGE_ERROR_TOL_HA:g})"))
+            checks.append((nv <= limits["frobenius"], f"{key} {nv:.6f} over the limit"))
+        checks.append((float(new["Lambda"]) > limits["lambda"],
+                       f"Lambda {float(new['Lambda']):.6f} <= {limits['lambda']}"))
+        n_gap, b_gap = float(new["E_gap"]), float(base["E_gap"])
+        checks.append((n_gap > limits["e_gap"], f"E_gap {n_gap:.6f} <= {limits['e_gap']}"))
+        checks.append((abs(n_gap - b_gap) <= GAUGE_E_GAP_REL_TOL * abs(b_gap),
+                       f"E_gap moved {n_gap - b_gap:+.3e} Ha from {b_gap:.9f} (relative > "
+                       f"{GAUGE_E_GAP_REL_TOL:g}; a gauge must leave it unchanged)"))
+    except (KeyError, TypeError, ValueError) as exc:
+        return False, f"metrics incomplete ({exc!r})"
+    for ok, why in checks:
+        if not ok:
+            return False, why
+    return True, "accepted"
+
+
+def _apply_gauge(weights: dict, words, tree_edges, brot: int, verifier_root: Path, *,
+                 starts: int, seed: int = 0, evaluate=None, polish=None) -> tuple[dict, dict]:
+    """Gauge ``W``/``H2_I`` (float32 via ``round_submitted_weights``); keep the table unless
+    ``_gauge_decision`` accepts the official metrics of the rounded arrays.  Returns the weights
+    to submit and the report entry; never raises (a failure keeps the table)."""
+
+    import numpy as np
+
+    from vqcc.formulas import E_GAP_FLOOR_HA, FROBENIUS_TOLERANCE_HA, LAMBDA_FLOOR_HA
+
+    entry: dict = {"mode": "global", "starts": int(starts), "seed": int(seed), "accepted": False}
+    try:
+        import time
+
+        from vqcc import dfthcsos_gauge as gauge
+        from vqcc import dfthcsos_words as dw
+
+        evaluate = evaluate or dw.evaluate
+        polish = polish or gauge.global_gauge_polish
+        t0 = time.perf_counter()
+
+        def metrics(w32, h32):
+            params = dict(weights, W=w32, H2_I=h32)
+            return evaluate(params, words, tree_edges, brot, verifier_root=verifier_root)
+
+        w_in = np.asarray(weights["W"], dtype=np.float32)
+        h_in = np.asarray(weights["H2_I"], dtype=np.float32)
+        native = np.asarray(h_in, dtype=np.float64) - np.sum(np.asarray(w_in, np.float64), axis=1)
+        before = gauge.lambda_h2(w_in, native)
+        base = metrics(w_in, h_in)
+        lambda_h1 = float(base["Lambda"]) - before
+        fit = polish(w_in, native, starts=int(starts), seed=int(seed),
+                     min_lambda_h2=LAMBDA_FLOOR_HA + GAUGE_LAMBDA_MARGIN_HA - lambda_h1)
+        w32, h32, native32 = dw.round_submitted_weights(fit.weights, fit.offsets)
+        entry.update(seconds=round(time.perf_counter() - t0, 1), lambda_h2_before=before,
+                     lambda_h2_optimizer=float(fit.lambda_h2), lambda_h2_after=gauge.lambda_h2(w32, native32),
+                     optimizer_improved=bool(fit.improved),
+                     metrics_before={k: base.get(k) for k in
+                                     ("lambda_eff", "Lambda", "error_1", "error_2", "E_gap")})
+        if not fit.improved:
+            entry["reason"] = f"optimizer: {fit.reason}"
+            return weights, entry
+        new = metrics(w32, h32)
+        entry["metrics_after"] = {k: new.get(k) for k in
+                                  ("lambda_eff", "Lambda", "error_1", "error_2", "E_gap")}
+        ok, why = _gauge_decision(base, new, {"frobenius": FROBENIUS_TOLERANCE_HA,
+                                              "lambda": LAMBDA_FLOOR_HA,
+                                              "e_gap": E_GAP_FLOOR_HA})
+        entry.update(accepted=ok, reason=why)
+        return (dict(weights, W=w32, H2_I=h32) if ok else weights), entry
+    except Exception as exc:  # noqa: BLE001 - an optional polish never blocks the table
+        entry["reason"] = f"skipped: {type(exc).__name__}: {exc}"
+        return weights, entry
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         return _main(argv)
@@ -186,6 +288,11 @@ def _main(argv: list[str] | None = None) -> int:
                          "Kaggle scores with); installed: this interpreter's (dev run)")
     ap.add_argument("--timeout", type=int, default=3600, help="seconds per verifier run")
     ap.add_argument("--overwrite", action="store_true", help="replace an existing --out")
+    ap.add_argument("--gauge", choices=("global", "off"), default="global",
+                    help="global per-group orthogonal column gauge of W/H2_I for --words codex "
+                         "tables (kept only if lambda_eff drops; words/circuits unchanged)")
+    ap.add_argument("--gauge-starts", type=int, default=GAUGE_STARTS, dest="gauge_starts",
+                    help=f"optimizer starts per group for --gauge global (default {GAUGE_STARTS})")
     args = ap.parse_args(argv)
     try:
         auto_j = str(args.batch_size).strip().lower() == "auto"
@@ -227,6 +334,9 @@ def _main(argv: list[str] | None = None) -> int:
             candidates.append(given_out.with_name(given_out.name + ".dev"))
         if _save_table_refusal(save_table, candidates):
             return 2
+    if args.gauge_starts < 1:
+        print("dfthcsos: refused. --gauge-starts must be >= 1. Nothing was written.")
+        return 2
     if args.profile not in PROFILES:
         print(f"dfthcsos: refused. unknown --profile {args.profile!r}; choose one of "
               f"{', '.join(PROFILES)}. Nothing was written.")
@@ -328,6 +438,25 @@ def _main(argv: list[str] | None = None) -> int:
     _restore_blas_threads()
     words, tree_edges, weights = table["words"], table["tree_edges"], table["weights"]
     words = np.asarray(words, dtype=np.int64)
+    if args.gauge == "off":
+        gauge_entry = {"mode": "off", "accepted": False}
+    elif table["info"].get("method") != "codex":
+        gauge_entry = {"mode": "global", "accepted": False,
+                       "reason": "only --words codex tables are gauged"}
+    else:
+        print(f"dfthcsos: global column gauge ({args.gauge_starts} starts per group) ...",
+              flush=True)
+        weights, gauge_entry = _apply_gauge(weights, words, tree_edges, args.brot,
+                                            root / "verifiers", starts=args.gauge_starts)
+        print(f"dfthcsos: gauge Lambda_h2 {gauge_entry.get('lambda_h2_before')} -> "
+              f"{gauge_entry.get('lambda_h2_after')}: "
+              f"{'accepted' if gauge_entry['accepted'] else 'kept the table'} "
+              f"({gauge_entry.get('reason')})", flush=True)
+    submitted_fp = {
+        "factorization_sha256": provider.factorization_info(
+            weights["W"], weights["H2_I"])["factorization_sha256"],
+        "weights_sha256": provider.table_fingerprint(
+            words, tree_edges, weights["W"], weights["H2_I"])["weights_sha256"]}
     sel_bits = qrom.selection_bits(words.shape[0])
     shape_rbc = tuple(table["info"]["shape_RBC"])
     predicted = None
@@ -432,11 +561,24 @@ def _main(argv: list[str] | None = None) -> int:
             "salts": [r["salt"] for r in runs],
             "words_table": table["info"],
             "shape_RBC": list(shape_rbc),
+            # factorization_sha256 and words_table.weights_sha256 hash the INPUT table (before
+            # the gauge); the submitted_* hashes are of the W/H2_I actually in submission.npz.
             "factorization_sha256": table["info"].get("factorization_sha256"),
+            "submitted_factorization_sha256": submitted_fp["factorization_sha256"],
+            "submitted_weights_sha256": submitted_fp["weights_sha256"],
+            "hash_scope": {
+                "factorization_sha256": "input table W/H2_I (float32), before the gauge",
+                "words_table.weights_sha256": "input table W/H2_I (float32) + tree_edges "
+                                              "(int64), before the gauge",
+                "submitted_factorization_sha256": "submitted W/H2_I (float32), after the gauge "
+                                                  "if accepted",
+                "submitted_weights_sha256": "submitted W/H2_I (float32) + tree_edges (int64), "
+                                            "after the gauge if accepted"},
             "c_truncate": table["info"].get("c_truncate"),
             "c_refit_iters": args.c_refit_iters if args.c_truncate is not None else None,
             "blas_threads_pinned_for_table": BLAS_PINNED,
             "table_metrics": table["info"].get("metrics"),
+            "gauge": gauge_entry,
             "plan": {"heuristic": heur, "J": args.batch_size, "max_anc": max_anc,
                      "auto_j": auto_j, "auto_anc": auto_anc},
             "auto_prediction": predicted[:8] if predicted else None,

@@ -239,6 +239,56 @@ class BasisSimLoaderTests(unittest.TestCase):
         table = rng.integers(0, 4, size=(1 << 10, 1), dtype=np.int64)
         self.check(table, 2, 10, (8, 9), None, (), 1)
 
+    def test_extend_and_shrink_transitions(self):
+        # gapped holder levels with every split in XOR-difference form: the walker moves a
+        # lingering holder by *extend* (AND(holder, literal) into a fresh qubit, then the old
+        # holder is cleared) and *shrink* (a fresh AND of the smaller set, then the old holder is
+        # cleared by a free CZ), as far as the walk budget leaves room for the extra qubits
+        rng = np.random.default_rng(11)
+        used = {"_extend": 0, "_shrink": 0}
+        originals = {k: getattr(q._Walker, k) for k in used}
+
+        def spy(name):
+            def wrapped(walker, *args):
+                used[name] += 1
+                return originals[name](walker, *args)
+            return wrapped
+
+        for k in used:
+            setattr(q._Walker, k, spy(k))
+        n = 9
+        all_diff = tuple(range(1, n))
+        cases = 0
+        try:
+            for rows in (512, 511, 385, 257, 130):
+                table = random_case_table(rng, rows, 2, 3) if rows < 300 else \
+                    rng.integers(0, 8, size=(rows, 2), dtype=np.int64)
+                for kept in ((3, 5, 7, 8), (2, 4, 6, 8), (4, 7, 8), (1, 3, 6, 8), (5, 7)):
+                    for budget in (4, 5, 6, 7, None):
+                        diff = all_diff if (cases % 3) else None
+                        with self.subTest(rows=rows, kept=kept, budget=budget, diff=diff):
+                            self.check(table, 3, n, kept, budget, diff, reps=2, seed=cases)
+                        cases += 1
+        finally:
+            for k, f in originals.items():
+                setattr(q._Walker, k, f)
+        self.assertGreater(used["_extend"], 0)
+        self.assertGreater(used["_shrink"], 0)
+
+    def test_planned_low_budgets_fit_and_use_transitions(self):
+        # planned loaders at budgets 4 .. 7 (edge lengths included) never exceed the budget
+        rng = np.random.default_rng(12)
+        for rows in (512, 509, 257, 300):
+            table = rng.integers(0, 16, size=(rows, 2), dtype=np.int64)
+            free = q.plan_loader(table, 4, 9, None).toffoli
+            for max_anc in (7, 6, 5, 4):
+                plan = q.plan_loader(table, 4, 9, max_anc)
+                with self.subTest(rows=rows, max_anc=max_anc):
+                    _, anc = self.check(table, 4, 9, plan.kept, plan.budget, plan.diff, 2)
+                    self.assertEqual(anc, plan.ancilla)
+                    self.assertLessEqual(anc, max_anc)
+                    self.assertGreaterEqual(plan.toffoli, free - 1e-9)
+
     def test_plan_loader_is_deterministic(self):
         rng = np.random.default_rng(10)
         table = rng.integers(0, 1 << 4, size=(300, 3), dtype=np.int64)
