@@ -16,10 +16,15 @@
 #   F  generate.py --brot 8 --gauge global, official verifier at 3 salts:
 #      J 13 / anc 12 / K 6, T 35,600, Q 495, lambda_eff 55.654,
 #      score 980,727,467.53 = 3.4215x                                          ~5 min
-# Provenance (see tasks/dfthcsos/README.md, "Brot 8"): the verified table came from research
-# runs whose phases A-C were stopped and restarted by hand (the LM damping restarted at 1e-2 at
-# each phase; here a resumed run carries it), so A-C are the recipe, not a bit-exact replay;
-# D-F were re-run from the recorded step-C state and reproduce the verified files.
+# Each of A-C starts a new LM run (--lm-restart: damping 1e-2) from the previous phase's U/w, as
+# the research runs did; a continued LM state is validated against its stored objective, so a
+# phase that changes mu could not continue it anyway.  D checkpoints after every stage/round
+# (b8/aq8.lmq.npz) and resumes from it if interrupted.
+# Provenance (tasks/dfthcsos/README.md, section "Headline result: 3.4215x the reference (compact
+# factorization at brot 8)"): the verified table came from research runs whose phases A-C were
+# stopped and restarted by hand, so A-C are the recipe,
+# not a bit-exact replay; D-F were re-run from the recorded step-C state and reproduce the
+# verified files (table sha256 836cda94...).
 set -euo pipefail
 
 WORK=${1:?usage: DATA=... $0 WORK_DIR}
@@ -46,7 +51,7 @@ lm() {  # lm FROM TO STEPS MU
     cp "$FIT/$1" "$FIT/state.npz"
     "${PY[@]}" -m vqcc.dfthcsos_compact --data-dir "$DATA" --shape $SHAPE --init resume \
         --src "$SEED" --out "$FIT" --lm-steps "$3" --lm-cg 60 --lbfgs-iters 0 --keep-woff \
-        --lambda-penalty "$4"
+        --lambda-penalty "$4" --lm-restart
     cp "$FIT/state.npz" "$FIT/$2"
   fi
 }
@@ -58,7 +63,8 @@ if [ ! -f "$B8/aq8.npz" ]; then
   stamp "D LM quantize brot 8"
   "${PY[@]}" scripts/dfthcsos_compact_table.py "$FIT/state_p5e7_s1090.npz" --brot 8 \
       --lm-quantize 20 --lm-steps 20 --aware 2 --lambda-penalty 5e-7 --one-body 4,6 \
-      --save-grid "$B8/aq8_grid.npz" --out "$B8/aq8.npz" | tee "$B8/aq8.log"
+      --save-grid "$B8/aq8_grid.npz" --lmq-ckpt "$B8/aq8.lmq.npz" --lmq-resume \
+      --out "$B8/aq8.npz" | tee "$B8/aq8.log"
 fi
 if [ ! -f "$B8/aq8_p1.npz" ]; then
   stamp "E hard-grid polish"

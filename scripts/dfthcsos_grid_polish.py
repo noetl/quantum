@@ -3,6 +3,7 @@
     python scripts/dfthcsos_grid_polish.py TABLE.npz --out POLISHED.npz [--rounds 6]
         [--radius 1] [--row-frac 1.0] [--refit-steps 20] [--lambda-penalty 0]
         [--one-body 4,6] [--profile thorough] [--grid-out GRID.npz] [--no-table]
+        [--keep-zero-words auto|on|off]
 
 TABLE.npz is a saved table (``words, tree_edges, W, H2_I, brot``; ``generate.py --words-npz``
 layout).  Its two-body words are polished by :func:`vqcc.dfthcsos_polish.hard_grid_descent`
@@ -10,7 +11,11 @@ layout).  Its two-body words are polished by :func:`vqcc.dfthcsos_polish.hard_gr
 grid factorization goes through ``build_table(factorization=...)`` (weight refit with the
 official two-body error, float32 rounding, identity-offset refit for Lambda/E_gap, per-group
 orthogonal gauge, one-body word search) and the official ``evaluate`` metrics are printed.
-Deterministic.  Outputs must be outside the repository (derived from competition data).
+The table's stored tree is kept.  ``--keep-zero-words`` (default ``auto``: on for a
+non-official, i.e. explicit, tree, the ``build_table`` sparsity contract) treats every zero
+two-body word of the input as an intended zero: the polish never moves it and asserts it is
+still zero.  Deterministic.  Outputs must be outside the repository (derived from competition
+data).
 """
 
 from __future__ import annotations
@@ -51,6 +56,8 @@ def main(argv=None) -> int:
     ap.add_argument("--profile", default="thorough", choices=("fast", "balanced", "thorough"))
     ap.add_argument("--grid-out", help="also save the polished grid factorization (U,w,Woff,words)")
     ap.add_argument("--no-table", action="store_true", help="polish only (no build_table)")
+    ap.add_argument("--keep-zero-words", default="auto", choices=("auto", "on", "off"),
+                    help="freeze the input's zero two-body words (auto: on for an explicit tree)")
     ap.add_argument("--data-dir", default=os.environ.get("VQCC_DATA_DIR") or os.environ.get("DATA"))
     args = ap.parse_args(argv)
 
@@ -68,11 +75,17 @@ def main(argv=None) -> int:
     from vqcc.dfthcsos_fit import load_target
 
     _, _, m = load_target(args.data_dir)
+    official = words_mod._build_inputs(args.data_dir)[4]  # noqa: SLF001
+    explicit = None if np.array_equal(official, tree) else tree
+    keep = args.keep_zero_words == "on" or (args.keep_zero_words == "auto" and explicit is not None)
+    zero_words = (two == 0) if keep else None
+    if keep:
+        print(f"intended zero words frozen: {int(zero_words.sum())}", flush=True)
     t0 = time.time()
     res = pol.hard_grid_descent(m, two, wz, tree, brot, rounds=args.rounds, radius=args.radius,
                                 row_frac=args.row_frac, refit_steps=args.refit_steps,
                                 cg_iters=args.lm_cg, lambda_penalty=args.lambda_penalty,
-                                min_gain=args.min_gain,
+                                min_gain=args.min_gain, zero_words=zero_words,
                                 ckpt=str(out.with_suffix(".ckpt.npz")),
                                 log=lambda s_: print(s_, flush=True))
     print(f"grid polish: err2 {res['err2']:.4f} mHa, word changes "
@@ -82,8 +95,6 @@ def main(argv=None) -> int:
         np.savez(_outside_repo(Path(args.grid_out)), words=res["words"], **fac)
     if args.no_table:
         return 0
-    official = words_mod._build_inputs(args.data_dir)[4]  # noqa: SLF001
-    explicit = None if np.array_equal(official, tree) else tree
     ob = tuple(int(v) for v in args.one_body.split(","))
     t1 = time.time()
     table = words_mod.build_table(args.data_dir, brot, args.profile, factorization=fac,
@@ -99,6 +110,8 @@ def main(argv=None) -> int:
              H2_I=table["H2_I"], brot=np.asarray(brot))
     rep = {"source": str(Path(args.table).resolve()), "table": str(out), "args": vars(args),
            "polish_history": res["history"], "polish_err2": res["err2"],
+           "polish_cache_drift": res["drift"],
+           "zero_words_frozen": None if zero_words is None else int(zero_words.sum()),
            "metrics": {k: (float(v) if not isinstance(v, bool) else v) for k, v in met.items()},
            "feasible": bool(table["feasible"]), "diagnostics": table.get("diagnostics")}
     out.with_suffix(".json").write_text(json.dumps(rep, indent=1, default=str))
