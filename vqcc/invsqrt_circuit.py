@@ -230,15 +230,18 @@ def _trim_b0(params: InvSqrtParams, tables: list[np.ndarray], with_ratio: bool =
             best_off[keys[better]] = centre[keys[better]] + delta
             best_delta[keys[better]] = delta
     # L4: intervals whose chosen delta sits at the edge of the search window (widen
-    # ``offsets`` if this is non-zero); last value, see REFIT_STATS
-    REFIT_STATS["trim_edge_hits"] = int((np.abs(best_delta[keys]) == params.offsets).sum())
+    # ``offsets`` if this is non-zero).  ``_EDGE_FLAGS`` is the per-interval flag of this call;
+    # the callers turn it into REFIT_STATS["trim_edge_hits"] for the SELECTED candidates.
+    edge = np.zeros(1 << k, dtype=bool)
+    edge[keys] = np.abs(best_delta[keys]) == params.offsets
     tables = [t.copy() for t in tables]
     tables[0] = np.maximum(tables[0] + best_off, 0)
     if not with_ratio:
+        REFIT_STATS["trim_edge_hits"] = int(edge.sum())
         return tables
     ratio_full = np.full(1 << k, np.inf)
     ratio_full[keys] = best_ratio
-    return tables, ratio_full
+    return tables, ratio_full, edge
 
 
 def _joint_round(params: InvSqrtParams, tables: list[np.ndarray]) -> list[np.ndarray]:
@@ -255,14 +258,17 @@ def _joint_round(params: InvSqrtParams, tables: list[np.ndarray]) -> list[np.nda
                 cand[2] = np.maximum(cand[2] + d2, 0)
             elif d2:
                 continue
-            cand, ratio = _trim_b0(params, cand, True)
+            cand, ratio, edge = _trim_b0(params, cand, True)
             if best is None:
-                best = [cand, ratio]
+                best = [cand, ratio, edge]
             else:
                 better = ratio < best[1]
                 for j in range(len(cand)):
                     best[0][j] = np.where(better, cand[j], best[0][j])
                 best[1] = np.where(better, ratio, best[1])
+                best[2] = np.where(better, edge, best[2])
+    # edge hits of the candidate SELECTED per interval (not of the last one tried)
+    REFIT_STATS["trim_edge_hits"] = int(best[2].sum())
     return best[0]
 
 
@@ -270,7 +276,7 @@ def refit_tables(params: InvSqrtParams) -> list[np.ndarray]:
     """Fit and trim the quantised coefficient tables from scratch (float64 Remez fit)."""
 
     tables = _fit_tables(params)
-    if params.joint > 0:
+    if params.joint > 0 and params.degree >= 1:   # degree 0 has no b_1 to round jointly
         return _joint_round(params, tables)
     return _trim_b0(params, tables)
 
@@ -297,10 +303,14 @@ def params_key(params: InvSqrtParams) -> dict:
     return key
 
 
-def platform_tag() -> str:
-    """Platform on which the float64 fit is bit-reproducible with the frozen file."""
+def freeze_env() -> dict:
+    """Environment in which the float64 fit is bit-reproducible with the frozen file: the
+    last bit of a fitted coefficient depends on libm / LAPACK, i.e. on numpy build, python and
+    libc (the frozen file is only compared bit-for-bit where this dict is equal)."""
 
-    return f"{platform.system()}-{platform.machine()}"
+    return {"python": platform.python_version(), "numpy": np.__version__,
+            "host": f"{platform.system()}-{platform.machine()}-"
+                    + "".join(platform.libc_ver()).replace(" ", "")}
 
 
 def frozen_path(params: InvSqrtParams) -> Path:
@@ -324,7 +334,7 @@ def freeze_tables(params: InvSqrtParams, path: Path | None = None) -> Path:
            "description": "quantised minimax coefficients b_0..b_d per interval, output of "
                           "vqcc/invsqrt_fit.py + trim; index = interval address A (unused "
                           "addresses below 2**(k-2) are 0)",
-           "frozen_on": platform_tag(),
+           "frozen_env": freeze_env(),
            "params": pk, "tables": tables, "sha256": tables_sha256(pk, tables)}
     path = path or frozen_path(params)
     path.parent.mkdir(parents=True, exist_ok=True)

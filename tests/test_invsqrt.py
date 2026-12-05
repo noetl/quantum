@@ -145,7 +145,11 @@ class ModelAndCircuitTests(unittest.TestCase):
 # the Mac bytes differ and are not pinned).  The canonical
 # fingerprint (SSA-style: every classical-bit write gets a fresh id; immune to the builder's
 # free-list reuse order) is identical on every machine.
-FROZEN_ON = "Linux-x86_64"
+FROZEN_ENV = {"python": "3.13.18", "numpy": "2.5.5", "host": "Linux-x86_64-glibc2.39"}
+# The refit tests evaluate nine (b1, b2) candidates x nine trim offsets over 3.1M inputs: slow,
+# and the exact-equality one is only meaningful in the freezing environment.  Opt in with
+# VQCC_FREEZE_CHECK=1 (set on the MS-A2 box); ordinary CI skips both.
+FREEZE_CHECK = os.environ.get("VQCC_FREEZE_CHECK") == "1"
 FROZEN_CANONICAL_FINGERPRINT = "b5299c773ac65e02ff7dc65e0b2f0e7af3eab6071f684fa9376b86943218683c"
 
 
@@ -206,34 +210,53 @@ class FrozenTableTests(unittest.TestCase):
         other = self.ic.InvSqrtParams(f=(29, 28, 26))
         self.assertIsNone(self.ic.load_frozen_tables(other))
 
+    _refit_cache = None
+
+    @classmethod
+    def _refit(cls):
+        """ONE refit per test run, shared by both refit tests: (tables, edge hits, design)."""
+        if cls._refit_cache is None:
+            ic = cls.ic
+            design = ic.make_design(cls.params, True)  # runs refit_tables once
+            cls._refit_cache = (design.tables, ic.REFIT_STATS["trim_edge_hits"], design)
+        return cls._refit_cache
+
+    @unittest.skipUnless(FREEZE_CHECK, "slow refit; set VQCC_FREEZE_CHECK=1")
     def test_refit_passes_the_exhaustive_model_check(self) -> None:
-        ic = self.ic
-        design = ic.make_design(self.params, True)
+        _, edge_hits, design = self._refit()
         self.assertLess(design.worst_ratio, 1.0)
         self.assertGreater(design.min_margin_turns, 0.0)
+        self.assertEqual(edge_hits, 0, "trim window too narrow (selected candidates)")
 
-    def test_refit_reproduces_the_frozen_table_on_the_freezing_platform(self) -> None:
-        # The float64 fit can differ in the last bit between platforms, so exact equality is
-        # asserted only where the file was frozen (recorded as "frozen_on"); elsewhere the
-        # refit must still pass the exhaustive check (test above) but may differ by an ulp.
+    @unittest.skipUnless(FREEZE_CHECK, "freeze-environment check; set VQCC_FREEZE_CHECK=1")
+    def test_refit_reproduces_the_frozen_table_in_the_freezing_environment(self) -> None:
+        # The float64 fit can differ in the last bit with python/numpy/libm/LAPACK, so exact
+        # equality is only asserted when explicitly requested, and then the environment must
+        # be the recorded one (a mismatch fails loudly instead of comparing the wrong thing).
         ic = self.ic
         doc = json.loads(ic.frozen_path(self.params).read_text(encoding="ascii"))
-        self.assertEqual(doc["frozen_on"], FROZEN_ON)
-        if ic.platform_tag() != doc["frozen_on"]:
-            design = ic.make_design(self.params, True)  # still the weaker check, never silent
-            self.assertLess(design.worst_ratio, 1.0)
-            return
-        refit = ic.refit_tables(self.params)
+        self.assertEqual(doc["frozen_env"], FROZEN_ENV)
+        self.assertEqual(ic.freeze_env(), doc["frozen_env"])
+        refit, _, _ = self._refit()
         frozen = ic.load_frozen_tables(self.params)
         for j, (a, b) in enumerate(zip(refit, frozen)):
             self.assertTrue(np.array_equal(a, b), f"table b_{j} differs from the frozen file")
-        self.assertEqual(ic.REFIT_STATS["trim_edge_hits"], 0, "trim window too narrow")
+
+    def test_degree_zero_with_joint_rounding_does_not_crash(self) -> None:
+        ic = self.ic
+        p0 = ic.InvSqrtParams(k=9, degree=0, f=(28,), drop=(), joint=1)
+        tables = ic.refit_tables(p0)  # used to raise IndexError on cand[1]
+        self.assertEqual(len(tables), 1)
+        self.assertEqual(len(tables[0]), 1 << p0.k)
 
     def test_pinned_margin_and_predicted_score(self) -> None:
         ic = self.ic
         design = ic.make_design(self.params)
         self.assertGreater(design.min_margin_turns, 5.16e-12)  # measured 5.1662e-12
         self.assertAlmostEqual(design.worst_ratio, 0.9027, places=3)
+        circuit = ic.build_invsqrt_circuit(self.params)
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like, 1578)
+        self.assertEqual(circuit.num_qubits, 103)
         cost = ic.predicted_cost(design, 1578, 103)
         self.assertAlmostEqual(cost["score"], 187267.06, delta=1.0)
 

@@ -1,7 +1,7 @@
 {
  "schema": 1,
  "description": "quantised minimax coefficients b_0..b_d per interval, output of vqcc/invsqrt_fit.py + trim; index = interval address A (unused addresses below 2**(k-2) are 0)",
- "frozen_on": "Linux-x86_64",
+ "frozen_env": {"python": "3.13.18", "numpy": "2.5.5", "host": "Linux-x86_64-glibc2.39"},
  "params": {
   "k": 9,
   "degree": 2,
