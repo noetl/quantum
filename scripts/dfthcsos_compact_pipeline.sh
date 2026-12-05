@@ -24,6 +24,7 @@
 #   fa19ec77a57b7899ec2425b76fac7a8b72d1330768b2835ea3b6d8c1c59d2d0f
 # Steps 1-3 are long floating-point optimizations; a different BLAS build or thread count can
 # change the last bits and therefore the hash (see tasks/dfthcsos/README.md, "Reproducing").
+# Two fresh runs on MS-A2 (seed 16.166 / 16.138) passed officially at 1.9491x / 1.7658x.
 set -euo pipefail
 
 WORK=${1:?usage: DATA=... $0 WORK_DIR}

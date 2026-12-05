@@ -60,7 +60,34 @@ branch's code.
 
 ### Reproducing: what is and is not bit-exact
 
-REPRO_PLACEHOLDER
+* **Steps 4 and 5 are bit-exact from the checkpoint.** Re-quantizing the verified run's
+  step-350 checkpoint at this branch's head gives a byte-identical table (`words`, `tree_edges`,
+  `W`, `H2_I`), and `generate.py` on it reproduces `submission_sha256` fa19ec77... (3 salts PASS,
+  MS-A2, 6 threads). `generate.py` pins BLAS threads for its table/gauge work.
+* **Steps 2 and 3 are bit-exact from the seed.** Starting from the verified run's own seed file,
+  the merge init at this head is identical (`U`, `w`, `Woff` equal, w-only 758.4019 mHa), and LM
+  step 10 gives 33.1818 mHa, as in the original log.
+* **Step 1 is not bit-exact.** The loss, gradient and C truncation equal the prototype's
+  bit for bit, but 1500 L-BFGS iterations magnify last-bit differences (BLAS threads and build,
+  machine). A re-run gives seed err2 16.166 mHa instead of 16.165. The merge clusters then change,
+  and the fit follows a different trajectory. So a reviewer will not get hash fa19ec77...
+  from scratch: that hash belongs to the specific verified run. The run is reproducible from its
+  checkpoint (above), not from the data alone.
+* **But a fresh run lands feasible**, and two fresh end-to-end runs of the script both passed the
+  official verifier (MS-A2, 6 threads, `official_full: true`, 3 salts):
+
+| seed (step 1) | LM 350 err2 | table error_1 / error_2 | lambda_eff | score | ratio | `submission_sha256` |
+| --- | --- | --- | --- | --- | --- | --- |
+| verified run, 16.165 | 12.829 | 5.129 / 19.677 | 59.552 | 1,816,668,149.27 | **1.8471x** | fa19ec77... |
+| script as committed (memory 30), 16.166 | 13.233 | 5.438 / 19.042 | 56.437 | 1,721,619,193.64 | 1.9491x | b1328c81... |
+| memory 50, 16.138 | 12.944 | 5.037 / 19.625 | 62.295 | 1,900,343,898.32 | 1.7658x | 21247801... |
+
+  Every run has J 11 / 6 ancillas / K 7, T 37,942, Q 804, so only lambda_eff (Lambda after the
+  gauge) moves. The score varies by about +-6% with the seed's last bits, and error_2 stayed
+  0.3-1.0 mHa under the limit. The headline stays at the verified 1.8471x run. The 1.9491x
+  from the committed script is an equally official local result that a later round can adopt.
+  Measured wall times of the fresh runs (machine shared, load ~35 on 32 cores): seed 17-25 min,
+  merge 7 min, LM 85-90 min, table 8-9 min, generate 4-8 min; about 2 h in total.
 
 ### Previous headline: 1.4588x (PR #47, round 4)
 

@@ -149,7 +149,9 @@ takes any shape (exact planner over every J, verifier-legal address order, gauge
 merge into 16 groups (B 129) -> 350 Levenberg-Marquardt steps (continuous err2 12.83 mHa) ->
 quantized at brot 10 on the official tree (thorough). One command regenerates it:
 `scripts/dfthcsos_compact_pipeline.sh WORK_DIR` (about 2 h at 6 BLAS threads; recipe, expected
-values and the reproducibility caveats in `tasks/dfthcsos/README.md`). Official verifier on
+values and the reproducibility caveats in `tasks/dfthcsos/README.md`: the table + generate
+steps are bit-exact from the verified checkpoint, the seed is not, and two fresh end-to-end runs
+both passed officially at 1.9491x and 1.7658x). Official verifier on
 MS-A2, salts `""`, `noetl-s1`, `noetl-s2` all PASS: L 2140 addresses, J 11 / 6 ancillas / K 7,
 2,127 Toffolis per (dense) file, error_1 5.13, error_2 19.68 mHa, E_gap 4.1156, gauge accepted
 (Lambda 432.92), lambda_eff 59.552, T 37,942 (= 2 * 7 * 2,127 + 8,164), Q 804, score
