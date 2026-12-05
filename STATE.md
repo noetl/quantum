@@ -116,7 +116,7 @@ the default salt: 0 / 0 errors, 5.53x (not a candidate; exact circuit sha256 `d2
 Default (approximate) circuit sha256
 `21c6b04dc314e3bff960ea7966e8b1db1aa2e00fa4ef597fa6a957205c592db1`. Nothing submitted.
 `DqiParams(**ROUND3B)` rebuilds main.  Geometric mean with invsqrt 11.0899x (PR #48, merged) and dfthcsos
-1.4588x (PR #47, merged): **5.3578x** (local calculation; main before this PR: 4.1743x).
+1.4588x (PR #47, merged): **5.3578x** (local calculation; before PR #49: 4.1743x).
 
 ## Original dfthcsos generator (merged to main in PR #40)
 
@@ -178,7 +178,7 @@ fa19ec77a57b7899ec2425b76fac7a8b72d1330768b2835ea3b6d8c1c59d2d0f. lambda_eff is 
 baseline shape's (59.6 vs 48.3), but T drops from 64,276 to 37,942. Geometric mean with invsqrt
 11.075x and dqi 4.4959x: **4.5139x** (local calculation; was 4.1724x). With invsqrt
 11.0899x (PR #48, merged) and dqi 9.5070x (PR #49, merged): **5.7963x** (local calculation = cbrt(11.0899 x
-9.5070 x 1.8471); main before this PR: 5.3578x).
+9.5070 x 1.8471); before PR #50: 5.3578x).
 
 ## Original invsqrt generator (merged to main in PR #38)
 
