@@ -101,6 +101,23 @@ T 637,226, eps+ 8.66e-4, R 1.19126, score 5,435,912,212,891.75, **4.4959x** the 
 Circuit sha256 `7a359348a6963839fade2fe70ca380bab8b675b183205876a96970cda2fbca0a`. Nothing
 submitted.
 
+Round 4 (branch `feat/dqi-round4`, PR #49): slot-free Berlekamp-Massey (signed length
+counter `D = r - 2L`, tie -> replace, `Lam_0 * delta = 1` so no `b`, reverse-recoverable replace
+flag, one-word push stack, adaptive windows; `vqcc/dqi_slotfree_model.py`), so the 910 slot/flag
+garbage qubits are gone.  Local official run on MS-A2 (`official_full: true`, 3 salts, 102,400
+shots each): Q 1,770, T 676,398, value errors 2 / 5 / 2 (salts `""` / `noetl-s1` /
+`noetl-s2`), 0 phase errors, worst-salt score 2,570,675,845,609.32, **9.5070x** the reference.
+The value errors are a documented approximation (push-stack depth 1; 3.2e-5 per shot measured on
+10^6 verifier-distributed shots).  "0 phase errors" is the verifier's classification: a phase
+error is counted only on value-clean shots, and a value-dirty shot can also carry a phase fault.
+The exact slot-free decoder needs stack depth t - 1 = 34 (proven and tight; depth 2 is NOT exact,
+Codex counterexample): `DqiParams(**SLOTFREE_EXACT)`, Q 2,167, T 790,214; one official run at
+the default salt: 0 / 0 errors, 5.53x (not a candidate; exact circuit sha256 `d2a92e3d...448a1`).
+Default (approximate) circuit sha256
+`21c6b04dc314e3bff960ea7966e8b1db1aa2e00fa4ef597fa6a957205c592db1`. Nothing submitted.
+`DqiParams(**ROUND3B)` rebuilds main.  Geometric mean with invsqrt 11.0899x (PR #48, merged) and dfthcsos
+1.4588x (PR #47, merged): **5.3578x** (local calculation; main before this PR: 4.1743x).
+
 ## Original dfthcsos generator (merged to main in PR #40)
 
 `tasks/dfthcsos/generate.py` builds our own `ANGLE_k` loaders (`vqcc/dfthcsos_qrom.py`: unary

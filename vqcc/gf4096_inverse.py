@@ -415,14 +415,16 @@ def _validate(field: km.GF2Field, x: Sequence[object]) -> None:
 # --------------------------------------------------------------------------------------
 # Streamed variant (round 3b, B4): only the semantic tower nodes are kept.
 #
-# Every node is a register ``z`` with ``z_o = sum_k [o in out_k] <lmask_k, L> * <rmask_k, R>
-# + (linear terms)`` over live registers L, R.  Computation streams each rank-one term through
+# Every node is a register ``z = N + Lin`` with the nonlinear part
+# ``N_o = sum_k [o in out_k] <lmask_k, L> * <rmask_k, R>`` and linear terms ``Lin`` over live
+# registers L, R.  Computation streams each rank-one term through
 # ONE rolling AND ancilla: expose the two forms on one wire each (CNOTs), ``init_and`` into the
 # ancilla, CNOT it into the output bits ``out_k``, ``del_and`` it at once (the ancilla still
 # equals the AND, so its HMR phase fix-up is the usual CZ), restore the forms.  Deletion (reverse
-# topological order, so L and R are still live and unchanged): undo the linear terms, HMR every
-# node bit (X basis, outcome m_o), then cancel the phase (-1)^(sum_o m_o z_o) =
-# prod_k (-1)^(c_k <l_k, L><r_k, R>) with the classical parity c_k = XOR_{o in out_k} m_o: one
+# topological order, so L and R are still live and unchanged): undo the linear terms (CNOTs), so
+# the register now holds N = z + Lin, HMR every node bit (X basis, outcome m_o), then cancel the
+# phase (-1)^(sum_o m_o N_o) = prod_k (-1)^(c_k <l_k, L><r_k, R>) (of N, not z: the linear terms
+# are already gone) with the classical parity c_k = XOR_{o in out_k} m_o: one
 # CZ per term between the two exposed form wires, classically controlled by c_k.  0 Toffoli.
 # Classical control uses only these HMR outcomes; no data qubit is measured in the Z basis.
 
@@ -589,9 +591,10 @@ def init_gf_inverse(
     once; deletion HMRs each node with classically controlled CZ phase fix-ups (see
     ``_node_delete``).  Same Toffoli count.
 
-    Zero maps to zero.  The returned handle owns all 78 extra qubits (66 when ``in_place``; plus
-    3 with ``mask``; 87 / 75 with ``gf64="karatsuba"``) and must eventually be passed to :func:`del_gf_inverse` with the same builder
-    and input register.
+    Zero maps to zero.  The returned handle owns the extra qubits: retained rank15 78 (66 when
+    ``in_place``), streamed rank15 42 (30 when ``in_place``; the rolling AND ancilla is only
+    transient), ``gf64="karatsuba"`` 87 / 75; plus 3 with ``mask`` in every case.  It must
+    eventually be passed to :func:`del_gf_inverse` with the same builder and input register.
     """
 
     _validate(field, x)
