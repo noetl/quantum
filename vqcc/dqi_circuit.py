@@ -77,15 +77,42 @@ class DqiParams:
     # (vqcc/dqi_pmjb_model.py, vqcc/dqi_pmjb_circuit.py; full instance only) | "bm": the
     # Berlekamp-Massey family selected by ``bm`` (round 4 = ``DqiParams(**ROUND4)``)
     decoder: str = "auto"
-    pmjb_m: int = 5  # block size of the pmjb J stage
+    # block size of the pmjb J stage (pmjb only; n = 70: 2..7, 9, 11..13, 17..22, see
+    # ``vqcc.dqi_pmjb_model.check_block_size``)
+    pmjb_m: int = 5
+
+    def __post_init__(self):
+        """Reject option combinations that would be silently ignored: a BM-only option (see
+        ``BM_ONLY``) with ``decoder="pmjb"``, ``pmjb_m`` with a decoder that resolves to "bm", an
+        unsupported ``pmjb_m``.  With ``decoder="auto"`` a BM-only option selects the BM family."""
+
+        if self.decoder not in ("auto", "bm", "pmjb"):
+            raise ValueError(f"unknown decoder {self.decoder!r}")
+        if self.decoder_impl == "pmjb":
+            if (self.m, self.n, self.degree) != (4095, 70, 12):
+                raise ValueError("decoder='pmjb' is built for the full instance only "
+                                 "(m 4095, n 70, degree 12)")
+            used = self.bm_options_set()
+            if used:
+                raise ValueError(f"decoder='pmjb' does not use the BM options {used}; pass "
+                                 "decoder='bm' (or leave decoder='auto') to build the BM decoder")
+            from vqcc.dqi_pmjb_model import check_block_size
+
+            check_block_size(self.n, self.pmjb_m)
+        elif self.pmjb_m != BM_FREE_PMJB_M:
+            raise ValueError(f"pmjb_m={self.pmjb_m!r} is a pmjb option, but the decoder resolves "
+                             "to 'bm'")
+
+    def bm_options_set(self) -> list[str]:
+        """The BM-only options (``BM_ONLY``) given a non-default value."""
+
+        return [k for k, v in BM_ONLY.items() if getattr(self, k) != v]
 
     @property
     def decoder_impl(self) -> str:
         if self.decoder == "auto":
             full = (self.m, self.n, self.degree) == (4095, 70, 12)
-            return "pmjb" if full and self.bm == "auto" else "bm"
-        if self.decoder not in ("bm", "pmjb"):
-            raise ValueError(f"unknown decoder {self.decoder!r}")
+            return "pmjb" if full and not self.bm_options_set() else "bm"
         return self.decoder
 
     @property
@@ -172,19 +199,27 @@ class DqiParams:
         return self.inverse_streamed == "on"
 
     def variant(self) -> dict:
-        """Every option as actually used (resolved "auto" values), for reports."""
+        """Every option as actually used (resolved "auto" values), for reports.  Only the
+        decoder family that is built reports its own options: pmjb reports ``pmjb_m`` and no BM
+        option (``BM_ONLY``); BM reports ``bm``, ``bm_bound``, ``omega_inverse`` and, for the
+        slot-free BM, its depth / slack / D width."""
 
         codex = self.inverse_impl == "codex"
-        return {"m": self.m, "n": self.n, "degree": self.degree, "inverse": self.inverse_impl,
-                "inverse_gf64": self.inverse_gf64_impl if codex else None,
-                "inverse_streamed": self.inverse_streamed_impl if codex else None,
-                "multiplier": self.mul_impl, "chien": self.chien_impl,
-                "omega_inverse": ("copy_recompute" if codex and self.inverse_streamed_impl
-                                  else self.omega_inverse_impl),
-                "bm_bound": self.bm_bound_impl, "bm": self.bm_impl, "decoder": self.decoder_impl,
-                **({"pmjb_m": self.pmjb_m} if self.decoder_impl == "pmjb" else {}),
-                **({"bm_depth": self.slotfree_options.depth, "bm_dslack": self.bm_dslack,
-                    "bm_sslack": self.bm_sslack, "bm_dbits": self.bm_dbits} if self.bm_impl == "slotfree" else {})}
+        out = {"m": self.m, "n": self.n, "degree": self.degree, "decoder": self.decoder_impl,
+               "inverse": self.inverse_impl,
+               "inverse_gf64": self.inverse_gf64_impl if codex else None,
+               "inverse_streamed": self.inverse_streamed_impl if codex else None,
+               "multiplier": self.mul_impl, "chien": self.chien_impl}
+        if self.decoder_impl == "pmjb":
+            out["pmjb_m"] = self.pmjb_m
+            return out
+        out.update({"omega_inverse": ("copy_recompute" if codex and self.inverse_streamed_impl
+                                      else self.omega_inverse_impl),
+                    "bm_bound": self.bm_bound_impl, "bm": self.bm_impl})
+        if self.bm_impl == "slotfree":
+            out.update({"bm_depth": self.slotfree_options.depth, "bm_dslack": self.bm_dslack,
+                        "bm_sslack": self.bm_sslack, "bm_dbits": self.bm_dbits})
+        return out
 
     @property
     def omega_inverse_impl(self) -> str:
@@ -195,6 +230,13 @@ class DqiParams:
         if self.omega_inverse == "readable" and self.inverse_impl != "codex":
             raise ValueError("omega_inverse='readable' needs the codex inverse")
         return self.omega_inverse
+
+
+BM_ONLY = dict(bm="auto", bm_bound="auto", omega_inverse="auto", bm_depth=1, bm_dslack=1,
+               bm_sslack=0, bm_dbits=7)
+"""The options only the BM family reads, with their defaults.  Any other value selects the BM
+decoder under ``decoder="auto"`` and is rejected with ``decoder="pmjb"``."""
+BM_FREE_PMJB_M = 5  # the pmjb_m default; any other value needs a decoder that resolves to pmjb
 
 
 ROUND2 = dict(multiplier="kickmix", chien="mu", omega_inverse="copy", bm_bound="full",
