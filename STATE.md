@@ -137,8 +137,10 @@ shot is a value error.  Circuit sha256
 `DqiParams(**ROUND4)` rebuilds round 4.  Geometric mean with invsqrt 11.0899x (PR #48) and dfthcsos
 1.8471x (PR #50): **6.0202x** (local calculation; main from PR #53 to PR #56, was 5.7963x with
 round 4; 7.6776x with dfthcsos brot 8 GPU table q2 3.8312x, PR #56, merged, current main,
-submitted as Kaggle submission 5; 7.7555x with the GPU table Lm5 3.9490x, PR #58, not yet
-submitted to Kaggle; 7.3936x with the CPU-reproducible path 3.4215x).
+submitted as Kaggle submission 5; 7.7555x with the GPU table Lm5 3.9490x, PR #58, not
+submitted to Kaggle; 8.0512x with the R=14 GPU table b6 4.4181x, branch
+`feat/dfthcsos-r14-b8`, not yet submitted to Kaggle; 7.3936x with the CPU-reproducible path
+3.4215x).
 
 ## Original dfthcsos generator (merged to main in PR #40)
 
@@ -202,8 +204,30 @@ baseline shape's (59.6 vs 48.3), but T drops from 64,276 to 37,942. Geometric me
 11.0899x (PR #48, merged) and dqi 9.5070x (PR #49, merged): **5.7963x** (local calculation = cbrt(11.0899 x
 9.5070 x 1.8471); before PR #50: 5.3578x).
 
-**dfthcsos compact brot 8 (q2 merged in PR #56 and submitted in Kaggle submission 5, ref
-59396549, public 7.68938; Lm5 in PR #58, not yet submitted to Kaggle).** Headline: GPU-fit table **Lm5**, **3.9490x** (local). Same (16,129,44) shape and
+**dfthcsos compact brot 8 at R=14 (branch `feat/dfthcsos-r14-b8`, docs only; not yet
+submitted to Kaggle).** Headline: GPU-fit table **b6**, **4.4181x** (local). Shape (14,129,44)
+(14 groups instead of 16), same brot 8 and loader; GPU LM fits on the DGX Spark with the sweep
+driver (`scripts/dfthcsos_gpu_sweep.py`, PR #55): run "14_129_44" from the C30 65-group seed,
+fp32 CG, phases `0:5000,1e-7:3000,5e-7:6000`, of which only the first two are used (phase 1
+end `fit_1.npz`: err2 8.229 mHa, lam_h2 262.8); branch run "14_129_44_b6" from that fit, one
+phase `6e-6:1500` (all 1500 steps: err2 9.157) + 60 fp64 polish steps (9.124, lam_h2 136.8);
+then LM row quantization at brot 8 on the GPU (40 x 20, aware 2, mu 6e-6, fp32 CG 44: grid
+err2 19.490 mHa, lam_h2 136.5); table + generate + official verifier on MS-A2, salts `""`,
+`noetl-s1`, `noetl-s2` all PASS: J 13 / ancilla budget 13 / K 6 (124 qubits), error_1 10.861,
+error_2 19.463 mHa (only 0.54 mHa of margin, against 3.9 for Lm5), E_gap 4.0862, Lambda
+290.01 -> 289.34 (gauge), lambda_eff 48.4549, T 31,666 (angles 22,440 + heuristic 9,226), Q
+495, score 759,514,674.61. `submission_sha256`
+414ae0e9ec363d811e2fb9bcaa0b058f81d52c78ef2336f2f8f733d32003881c (table sha256 7c07906b...;
+generate is deterministic from the table, re-verified at main c027669; fp32 GPU fits are not
+bit-exact). R=14 wins on T (35,600 -> 31,666) at a similar lambda_eff; the strong penalty cuts
+the b8 quantization noise from about 19.9 mHa (unpenalised R=14) to about 17.2 mHa in
+quadrature, just under the 20 mHa limit. Geometric mean with invsqrt 11.0899x (PR #48) and dqi
+10.6517x (PR #53): **8.0512x** (local calculation = cbrt(11.0899 x 10.6517 x 4.4181); before:
+7.7555x with Lm5, PR #58; 7.6776x with q2, submitted as Kaggle submission 5, public 7.68938).
+Details: `tasks/dfthcsos/README.md`, "Headline result".
+
+**Before the R=14 table: dfthcsos compact brot 8 Lm5 (PR #58, merged; not submitted to
+Kaggle).** GPU-fit table **Lm5**, **3.9490x** (local). Same (16,129,44) shape and
 loader; one GPU LM fit on the DGX Spark (PR #52 engine, GPU sweep driver
 `scripts/dfthcsos_gpu_sweep.py` merged in PR #55; fp32 CG, LCU-norm penalty phases
 `0:5000,1e-7:3000,5e-7:10000` run to the end + 100 fp64 polish steps: err2 5.933 mHa, lam_h2
@@ -221,10 +245,11 @@ bit-exact). Geometric mean with invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #
 (the same run's phase-2 checkpoint at step 2550, LMQ at mu 5e-7; `submission_sha256`
 f182514a..., table 42e932a7...), merged in PR #56, main geomean **7.6776x** before PR #58;
 q2 is the table submitted in Kaggle submission 5 (ref 59396549, main fa23328, public 7.68938).
-The Lm5 table (3.9490x, 7.7555x) has not been submitted to Kaggle yet. Penalty ladder on
+The Lm5 table (3.9490x, 7.7555x) was not submitted to Kaggle. Penalty ladder on
 the same R=16 fit family (all official PASS at 3 salts): q1 3.6843x (mu 1e-7), q2 3.8312x
 (5e-7), m2 3.9009x (2e-6), m5 3.9424x (6e-6 on the m2 fit), Lm5 3.9490x; it levels off near
-3.95x at R=16, and small R is not viable at b8 (quantization noise ~22-23 mHa at R=12).
+3.95x at R=16. R=12 is not viable at b8 (penalised quantization noise 22.3 mHa); R=14 is
+viable only with the strong mu 6e-6 penalty (the b6 table above).
 
 **Before PR #58: dfthcsos compact brot 8 q2 (PR #56, merged; submitted in Kaggle submission 5, ref
 59396549, public 7.68938).** GPU-fit table **q2**, **3.8312x** (local). Same (16,129,44) shape and loader; one GPU LM fit on the DGX Spark

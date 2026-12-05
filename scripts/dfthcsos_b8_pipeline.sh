@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Brot-8 compact dfthcsos table, CPU-reproducible path (3.4215x): from the brot-10 pipeline's LM
-# state to a verified brot-8 submission.  The headline is the GPU-fit table Lm5, 3.9490x,
+# state to a verified brot-8 submission.  The headline is the GPU-fit R=14 table b6, 4.4181x,
 # which this script does not build (see tasks/dfthcsos/README.md, "Headline result").
 # Run scripts/dfthcsos_compact_pipeline.sh WORK_DIR first (steps 1-3 at least:
 # WORK_DIR/m16/state_s350.npz), then

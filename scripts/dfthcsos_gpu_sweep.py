@@ -68,7 +68,28 @@ q3 is a branch run: the driver has no flag to start from another run's checkpoin
 ``init.npz`` was a copy of the ``U``/``w``/``Woff`` of a later 16_129_44_L phase-2 checkpoint
 (err2 ~6.42), then ``--stages fit --phases 2e-6:1500`` (plateau stop at err2 6.689, lam_h2
 143.9) with the fp64 polish (``--polish-steps 60``) and ``--stages lmq`` at mu 2e-6 (grid
-err2 16.455, lam_h2 143.6) -> table_b8.npz -> official PASS 3.9009x.  A plain sweep point::
+err2 16.455, lam_h2 143.6) -> table_b8.npz -> official PASS 3.9009x.
+
+The current headline, R=14 table b6 (official PASS 4.4181x, error_2 19.463 mHa: only 0.54 mHa of
+margin; see ``tasks/dfthcsos/README.md``), is a branch run of the same kind at shape
+(14,129,44): a run whose first two phases only are used (``fit_1.npz``, mu 1e-7, err2 8.229),
+then one strong-penalty phase at mu 6e-6 (all 1500 steps, err2 9.157; fp64 polish 9.124) and
+``lmq`` at the same mu (grid err2 19.490, lam_h2 136.5)::
+
+    python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED \
+        --out $RUNS/14_129_44 --stages init,fit --phases 0:5000,1e-7:3000,5e-7:6000 \
+        --plateau 400:0.002 --min-phase-steps 600 --cg-dtype float32 --polish-steps 100
+    mkdir -p $RUNS/14_129_44_b6 && cp $RUNS/14_129_44/fit_1.npz $RUNS/14_129_44_b6/init.npz
+    python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED --out $RUNS/14_129_44_b6 \
+        --stages fit --phases 6e-6:1500 --plateau 400:0.002 --min-phase-steps 600 \
+        --polish-steps 60
+    python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED --out $RUNS/14_129_44_b6 \
+        --stages lmq --brot 8 --aware 2 --lmq-cg 44 --lmq-cg-dtype float32 --lmq-mu 6e-6
+    # on an x86 host: the table, then generate.py --brot 8 --gauge global as above
+    python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED --out $RUNS/14_129_44_b6 \
+        --stages table --brot 8
+
+A plain sweep point::
 
     python scripts/dfthcsos_gpu_sweep.py --shape 8,129,44 --src comp_R65_C30.npz \\
         --out ~/projects/quantum-gpu/runs/sweep/8_129_44 --stages init,fit,lmq
