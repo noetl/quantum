@@ -444,6 +444,15 @@ def save_state(path, u, w, woff, err2, history, extra=None) -> None:
     os.replace(tmp, path)
 
 
+def _with_mask(extra, mask):
+    """Checkpoint extras plus the top-level ``mask`` key (booleans) when there is a mask: the
+    key every masked CPU and GPU checkpoint carries (:func:`vqcc.dfthcsos_lmstate.state_mask`)."""
+
+    if mask is None:
+        return extra
+    return {**(extra or {}), "mask": np.asarray(mask) != 0}
+
+
 def lbfgs_fit(m, u, w, iters: int, *, chunk: int = 500, mask=None, woff=None,
               ckpt=None, history=None, log=print, maxcor: int = 30,
               min_rel_gain: float = 0.0, model: FitModel | None = None):
@@ -486,7 +495,7 @@ def lbfgs_fit(m, u, w, iters: int, *, chunk: int = 500, mask=None, woff=None,
         hist.append((it0 + done, e_new, t_off + time.time() - t0))
         log(f"  lbfgs it {it0 + done} err2 {e_new:.4f} mHa ({t_off + time.time() - t0:.0f}s)")
         if ckpt:
-            save_state(ckpt, uu, ww, woff, e_new, hist)
+            save_state(ckpt, uu, ww, woff, e_new, hist, extra=_with_mask(None, mask))
         gain = (e - e_new) / max(e, 1e-30)
         e = e_new
         if res.nit < n_it or gain < min_rel_gain:
@@ -579,7 +588,7 @@ def adam_fit(m, u, w, steps: int, *, lr: float = 2e-3, lr_end: float = 1e-4,
                 f"({t_off + time.time() - t0:.0f}s)")
             if ckpt:
                 save_state(ckpt, *normalize_state(*model.unpack(x)), woff, _err(fx), hist,
-                           extra=resume_keys(fx))
+                           extra=_with_mask(resume_keys(fx), mask))
     fl = mm.fg(x)[0]
     if state_out is not None:
         state_out.clear()
@@ -682,7 +691,8 @@ def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=N
     (older state files) the run starts from ``(u, w)`` with the ``lam`` argument, as before.
     The schema (write and validation) is :mod:`vqcc.dfthcsos_lmstate`, shared with the GPU
     ``lm_fit_gpu``: a checkpoint from either fitter resumes on the other.
-    ``state_out``, if given, is filled with the final optimizer keys.
+    ``state_out``, if given, is filled with the final optimizer keys.  With a ``mask`` the
+    checkpoints also carry it as the top-level ``mask`` key (as the GPU fitters' do).
     """
 
     r, b, c = np.asarray(w).shape
@@ -812,7 +822,7 @@ def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=N
                 f"lam {lam:.2e} ({t_off + time.time() - t0:.0f}s)")
             if ckpt:
                 save_state(ckpt, *normalize_state(uh, w), woff, _err(f), hist,
-                           extra=resume_keys(step))
+                           extra=_with_mask(resume_keys(step), mask))
         if stopping:
             break
     if state_out is not None:
@@ -1315,7 +1325,7 @@ def _load_npz(path):
         return {k: np.array(z[k]) for k in z.files}
 
 
-def main(argv=None) -> int:
+def _parser():
     import argparse
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
@@ -1358,10 +1368,49 @@ def main(argv=None) -> int:
     ap.add_argument("--keep-woff", action="store_true",
                     help="final save keeps the state's Woff instead of re-deriving it from --src "
                          "(what the intermediate checkpoints hold; used by the compact pipeline)")
-    args = ap.parse_args(argv)
+    ap.add_argument("--drop-mask", action="store_true",
+                    help="--init resume: ignore the state's component mask (mask / lm_mask "
+                         "keys) and unpin those components; continuing its LM state then "
+                         "needs --lm-restart")
+    return ap
+
+
+def _prepare_resume(args, ckpt):
+    """``(state, mask, lm_state)`` of ``--init resume`` from ``ckpt`` (no target, no data).
+
+    ``mask`` is the state's component mask (top-level ``mask`` or the LM state's ``lm_mask``,
+    :func:`vqcc.dfthcsos_lmstate.state_mask`; ``None`` with ``--drop-mask``): every optimizer
+    phase and the pruning rounds start from it.  ``lm_state`` is the LM state ``--lm-steps``
+    continues (``None``: a new LM run), validated here against this run's objective, so a
+    mismatch fails before the target is loaded.  Without ``--init resume`` all three are
+    ``None``."""
+
+    if args.init != "resume":
+        return None, None, None
+    st = _load_npz(ckpt)
+    try:
+        mask = lmstate.state_mask(st, np.shape(st["U"]))
+        if args.drop_mask:
+            mask = None
+        lm_state = None
+        if args.lm_steps:
+            r, b, n = np.shape(st["U"])
+            cfg = _lm_config(r, b, n, args.lambda_penalty, 1e-8, args.lm_cg, None, mask)
+            # the LM keys describe the file's own iterate: only if no Adam phase runs first
+            lm_state = lmstate.select_lm_state(st, resume=not args.adam_steps,
+                                               restart=args.lm_restart, cfg=cfg)
+    except ValueError as exc:
+        raise SystemExit(f"--init resume {ckpt}: {exc}") from None
+    return st, mask, lm_state
+
+
+def main(argv=None) -> int:
+    args = _parser().parse_args(argv)
 
     r2, b2, c2 = (int(v) for v in args.shape.split(","))
     out = Path(args.out).expanduser()
+    ckpt = out / "state.npz"
+    resumed, mask, lm_state = _prepare_resume(args, ckpt)
     out.mkdir(parents=True, exist_ok=True)
     logf = open(out / "fit.log", "a", buffering=1)
     try:
@@ -1377,18 +1426,21 @@ def main(argv=None) -> int:
         model = FitModel(m, r2, b2, c2)
         mp = packed_target(model)
         log(f"args {vars(args)}")
-        ckpt = out / "state.npz"
         src = _load_npz(args.src) if args.src else None
         history = None
-        resumed = None
-        if args.init == "resume":
-            st = resumed = _load_npz(ckpt)
+        if resumed is not None:
+            st = resumed
             u, w, woff, history = st["U"], st["w"], st["Woff"], st["history"]
             log(f"resume from {ckpt}: err2 {float(st['err2']):.4f}")
             if "best_U" in st and not args.adam_steps:  # Adam checkpoint: U/w is the current iterate
                 u, w = st["best_U"], st["best_w"]
                 log(f"  not continuing Adam: starting from its best point, err2 "
                     f"{float(st['best_err2']):.4f}")
+            if mask is not None:
+                log(f"  mask: {int((~mask).sum())} of {mask.size} vector components pinned to "
+                    f"zero (density {float(mask.mean()):.3f})")
+            elif args.drop_mask and ("mask" in st or "lm_mask" in st):
+                log("  mask dropped (--drop-mask)")
         else:
             t0 = time.time()
             if args.init == "merge":
@@ -1421,24 +1473,18 @@ def main(argv=None) -> int:
             st = resumed if resumed is not None and "adam_t" in resumed else None
             u, w, e, history = adam_fit(m, u, w, args.adam_steps, lr=args.adam_lr, ckpt=ckpt,
                                         woff=woff, history=history, log=log, state=st, model=model,
-                                        state_out=opt_state)
+                                        state_out=opt_state, mask=mask)
         if args.lm_steps:
-            # the LM keys of the resumed file describe its own iterate: only if nothing ran before
-            st = resumed if resumed is not None and not args.adam_steps else None
-            if args.lm_restart:
-                st = None
-            opt_state = {}
+            opt_state = {}  # lm_state: selected and validated by _prepare_resume
             u, w, e, history = lm_fit(m, u, w, args.lm_steps, cg_iters=args.lm_cg, ckpt=ckpt,
-                                      woff=woff, history=history, log=log, model=model, state=st,
-                                      state_out=opt_state, lambda_penalty=args.lambda_penalty)
+                                      woff=woff, history=history, log=log, model=model,
+                                      state=lm_state, state_out=opt_state,
+                                      lambda_penalty=args.lambda_penalty, mask=mask)
         if args.lbfgs_iters:
             opt_state = {}
             u, w, e, history = lbfgs_fit(m, u, w, args.lbfgs_iters, chunk=args.chunk, woff=woff,
                                          ckpt=ckpt, history=history, log=log, maxcor=args.maxcor,
-                                         model=model)
-        mask = None
-        if args.init == "resume" and "mask" in (s0 := _load_npz(ckpt)):
-            mask = s0["mask"].astype(bool)
+                                         model=model, mask=mask)
         chunks = None
         if args.prune_rounds and args.prune_chunk_j:  # fixed star order for every round
             star = star_order_by_cosupport(u, weighted=True)
