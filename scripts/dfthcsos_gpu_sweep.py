@@ -20,6 +20,9 @@ Runs inside a research tree that holds the compact-factorization code
 ``table``  ``scripts/dfthcsos_compact_table.py`` on the grid factorization (CPU:
            ``build_table`` + official ``evaluate`` + exact-loader cost prediction)
            -> ``table_b<brot>.npz`` / ``.json``.
+``polish`` hard-grid word descent of that table (``vqcc/dfthcsos_polish.py`` must be in the
+           research tree) with the weight refits on the GPU, then the table script again
+           -> ``table_b<brot>_pol.npz`` / ``.json``.
 
 Progress and per-stage numbers (err2, ``lam_h2``, wall time) go to ``<out>/sweep.log`` and
 ``<out>/results.json``.  ``--out`` must be outside any repository: every file there is
@@ -47,7 +50,7 @@ if str(ROOT) not in sys.path:
 
 from vqcc import dfthcsos_gpu as gpu  # noqa: E402
 
-STAGES = ("init", "fit", "lmq", "table")
+STAGES = ("init", "fit", "lmq", "table", "polish")
 
 
 def _load(path):
@@ -373,25 +376,91 @@ class Run:
             fac = _load(gpath)
             fpath = self.out / f"grid_b{a.brot}_fac.npz"
             np.savez(fpath, U=fac["U"], w=fac["w"], Woff=fac["Woff"])
-            t0 = time.time()
-            cmd = [sys.executable, str(ROOT / "scripts" / "dfthcsos_compact_table.py"),
-                   str(fpath), "--brot", str(a.brot), "--out", str(tpath), "--report",
-                   str(rpath), "--data-dir", a.data_dir, "--one-body", a.one_body]
-            self.log("table: " + " ".join(cmd))
-            with open(self.out / f"table_b{a.brot}.log", "a") as lf:
-                subprocess.run(cmd, check=True, stdout=lf, stderr=subprocess.STDOUT,
-                               env=dict(os.environ, PYTHONPATH=str(ROOT)))
-            self.log(f"table done ({time.time() - t0:.0f}s)")
-        rep = json.loads(rpath.read_text())
+            self._run_table(fpath, tpath, rpath)
+        self._record_table(f"table_b{a.brot}", tpath, rpath)
+
+    def _run_table(self, fpath, tpath, rpath):
+        a = self.args
+        t0 = time.time()
+        cmd = [sys.executable, str(ROOT / "scripts" / "dfthcsos_compact_table.py"),
+               str(fpath), "--brot", str(a.brot), "--out", str(tpath), "--report",
+               str(rpath), "--data-dir", a.data_dir, "--one-body", a.one_body]
+        self.log("table: " + " ".join(cmd))
+        with open(Path(tpath).with_suffix(".log"), "a") as lf:
+            subprocess.run(cmd, check=True, stdout=lf, stderr=subprocess.STDOUT,
+                           env=dict(os.environ, PYTHONPATH=str(ROOT), CUDA_VISIBLE_DEVICES=""))
+        self.log(f"table done ({time.time() - t0:.0f}s)")
+
+    def _record_table(self, key, tpath, rpath):
+        rep = json.loads(Path(rpath).read_text())
         met = rep["metrics"]
         best = (rep.get("prediction") or [{}])[0]
-        self.res[f"table_b{a.brot}"] = {
+        self.res[key] = {
             "error_1_mHa": 1e3 * met["error_1"], "error_2_mHa": 1e3 * met["error_2"],
             "Lambda": met["Lambda"], "E_gap": met["E_gap"], "lambda_eff": met["lambda_eff"],
             "feasible": rep["feasible"], "table": str(tpath),
             "pred": {k: best.get(k) for k in ("J", "anc", "K", "T", "Q", "score", "ratio")}}
         self.save_res()
-        self.log(f"table b{a.brot}: {json.dumps(self.res[f'table_b{a.brot}'], default=float)}")
+        self.log(f"{key}: {json.dumps(self.res[key], default=float)}")
+
+    def stage_polish(self):
+        """Hard-grid word descent (``vqcc.dfthcsos_polish``, when present in the research tree)
+        on the saved table, weight refits on the GPU, then the table script again."""
+
+        from vqcc import dfthcsos_compact as cm
+        from vqcc import dfthcsos_polish as pol
+
+        a = self.args
+        src = self.out / f"table_b{a.brot}.npz"
+        tag = f"b{a.brot}_pol"
+        fpath = self.out / f"grid_{tag}_fac.npz"
+        tpath, rpath = self.out / f"table_{tag}.npz", self.out / f"table_{tag}.json"
+        if rpath.exists():
+            self.log(f"polish: reuse {rpath}")
+            self._record_table(f"table_{tag}", tpath, rpath)
+            return
+        tab = _load(src)
+        wz = np.asarray(tab["W"], dtype=np.float64)
+        r, b, c = wz.shape
+        n = tab["words"].shape[1] + 1
+        tree = np.asarray(tab["tree_edges"], dtype=np.int64)
+        two = np.asarray(tab["words"][n:], dtype=np.int64).reshape(r, b, n - 1)
+        woff = np.asarray(tab["H2_I"], dtype=np.float64) - wz.sum(axis=1)
+        if not fpath.exists():
+            model = self.model()
+            run = self
+
+            class _Shim:
+                M2 = model.m2
+
+                @staticmethod
+                def _packed_target():
+                    return model.mp.cpu().numpy()
+
+            def lm_fit_routed(m, uu, ww, iters, *, cg_iters=40, frozen=None,
+                              lambda_penalty=0.0, **_):
+                return run.lm(uu, ww, iters, mu=lambda_penalty, cg_dtype="float64",
+                              cg=cg_iters, frozen=frozen)
+
+            cpu_lm = cm.lm_fit
+            cm.lm_fit = lm_fit_routed
+            t0 = time.time()
+            try:
+                res = pol.hard_grid_descent(
+                    None, two, wz, tree, a.brot, rounds=a.gp_rounds, radius=a.gp_radius,
+                    row_frac=1.0, refit_steps=a.gp_refit, cg_iters=a.gp_cg,
+                    lambda_penalty=a.gp_mu, min_gain=a.gp_min_gain, model=_Shim(),
+                    ckpt=str(self.out / f"polish_{tag}_ckpt.npz"), log=self.log)
+            finally:
+                cm.lm_fit = cpu_lm
+            np.savez(fpath, U=res["U"], w=res["w"], Woff=woff)
+            self.res[f"polish_{tag}"] = {"err2": res["err2"], "history": res["history"],
+                                        "word_changes": int(np.sum(res["words"] != two)),
+                                        "seconds": time.time() - t0}
+            self.save_res()
+            self.log(f"polish: grid err2 {res['err2']:.4f} ({time.time() - t0:.0f}s) -> {fpath}")
+        self._run_table(fpath, tpath, rpath)
+        self._record_table(f"table_{tag}", tpath, rpath)
 
 
 def main(argv=None) -> int:
@@ -431,6 +500,12 @@ def main(argv=None) -> int:
     ap.add_argument("--polish-rounds", type=int, default=0)
     ap.add_argument("--polish-frac", type=float, default=0.05)
     ap.add_argument("--one-body", default="4,6")
+    ap.add_argument("--gp-rounds", type=int, default=8, help="hard-grid polish rounds")
+    ap.add_argument("--gp-radius", type=int, default=1)
+    ap.add_argument("--gp-refit", type=int, default=20, help="weight-only GPU LM per round")
+    ap.add_argument("--gp-cg", type=int, default=40)
+    ap.add_argument("--gp-mu", type=float, default=0.0)
+    ap.add_argument("--gp-min-gain", type=float, default=1e-3, help="mHa per round to go on")
     args = ap.parse_args(argv)
     run = Run(args)
     stages = [s for s in args.stages.split(",") if s]
