@@ -57,7 +57,7 @@ class DqiParams:
     # one rolling AND ancilla; Omega: 1/Lam_0 copied out and recomputed once to erase the copy) |
     # "off": every AND target retained until deletion (round 3b B2)
     inverse_streamed: str = "auto"
-    # BM family: "auto" (= "bennett" for now) | "bennett": round-3 BM keeping every discrepancy
+    # BM family: "auto" (= "slotfree", round 4) | "bennett": round-3 BM keeping every discrepancy
     # slot and swap flag as garbage | "slotfree": round-4 slot-free BM (signed counter D,
     # tie -> replace, a ``bm_depth``-entry push stack; vqcc/dqi_slotfree_model.py)
     bm: str = "auto"
@@ -70,7 +70,7 @@ class DqiParams:
     @property
     def bm_impl(self) -> str:
         if self.bm == "auto":
-            return "bennett"
+            return "slotfree"
         if self.bm not in ("bennett", "slotfree"):
             raise ValueError(f"unknown bm {self.bm!r}")
         return self.bm
@@ -172,15 +172,18 @@ class DqiParams:
 
 
 ROUND2 = dict(multiplier="kickmix", chien="mu", omega_inverse="copy", bm_bound="full",
-              inverse_gf64="karatsuba")
+              inverse_gf64="karatsuba", bm="bennett")
 """``DqiParams(**ROUND2)`` reproduces the round-2 circuit (Q 2,730, T 916,412) exactly."""
 
-ROUND3A = dict(bm_bound="full", inverse_gf64="karatsuba")
+ROUND3A = dict(bm_bound="full", inverse_gf64="karatsuba", bm="bennett")
 """``DqiParams(**ROUND3A)`` reproduces round 3a (commit 6ecd505: Q 2,720, T 728,147) exactly
 (``inverse_streamed`` resolves to off with the Karatsuba inverse)."""
 
-ROUND3B_B2 = dict(inverse_streamed="off")
+ROUND3B_B2 = dict(inverse_streamed="off", bm="bennett")
 """``DqiParams(**ROUND3B_B2)``: round 3b after B1+B2 (commit 8a8bd05: Q 2,711, T 637,094)."""
+
+ROUND3B = dict(bm="bennett")
+"""``DqiParams(**ROUND3B)``: round 3b final (main 806d75f: Q 2,676, T 637,226, 4.4959x)."""
 
 
 class _Inverse:

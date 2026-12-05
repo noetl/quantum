@@ -137,3 +137,41 @@ class SlotFreeOpStream(OpStreamProvenance):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(km is None, "kickmix not installed")
+class SlotFreeFullInstance(unittest.TestCase):
+    """Full instance (m 4095, n 70, degree 12) static counts of the round-4 default."""
+
+    def test_default_is_slotfree_depth1(self):
+        p = DqiParams()
+        self.assertEqual((p.bm_impl, p.bm_depth, p.bm_dslack, p.bm_sslack), ("slotfree", 1, 1, 0))
+
+    def test_forward_cost_and_peak(self):
+        from vqcc.dqi_slotfree_model import SlotFreeOptions, dwin, swin, uwin
+
+        c = build_dqi_circuit(DqiParams(), stop_after="bm_forward")
+        o, t = SlotFreeOptions(), 35
+        products = sum(dwin(r, t, o) + 1 + 1 + uwin(r, t) + 1 for r in range(70))
+        swaps = sum(swin(r, t, o) + 1 for r in range(70))
+        self.assertEqual((products, swaps), (2727, 1364))
+        # products x 42 + per round: inverse 66 + masked inverse 69, CSWAPs (swap window + push
+        # 12), M 12, zero tests 2 x 11 + 1 AND, two comparators 7 + controlled comparator 8,
+        # controlled increment 9
+        per_round = 66 + 69 + 12 + 12 + 23 + 7 + 7 + 8 + 9
+        self.assertEqual(c.operation_statistics().num_toffoli_like,
+                         products * 42 + swaps * 12 + 70 * per_round)
+        self.assertEqual(c.operation_statistics().num_toffoli_like, 145812)
+        # alloc: S 840 + Lam 432 + Bt 432 + Dreg 8 + stack 12 = 1,724; round peak + A 12 + s, f
+        # + readable streamed inverse 30 + M 12 + multiplier ancilla 1
+        self.assertEqual(c.num_qubits, 1724 + 12 + 2 + 30 + 12 + 1)
+
+    def test_total(self):
+        c = build_dqi_circuit(DqiParams())
+        # forward 145,812; Omega 2 x 28,062; Chien 4095 x 80; the reverse pass mirrors the forward
+        # (its A product replaces the forward's, M compute 12 both ways) except that f is erased
+        # by del_and instead of computed by init_and: -1 per round
+        self.assertEqual(c.operation_statistics().num_toffoli_like,
+                         2 * 145812 + 2 * 28062 + 4095 * 80 - 70)
+        self.assertEqual(c.operation_statistics().num_toffoli_like, 675278)
+        self.assertEqual(c.num_qubits, 1781)

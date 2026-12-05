@@ -16,7 +16,7 @@ except ImportError:  # pragma: no cover
 from vqcc.dqi_decoder_model import Field, Params, random_error, syndromes
 
 if km is not None:
-    from vqcc.dqi_circuit import (ROUND2, ROUND3A, ROUND3B_B2, DqiParams, _Builder,
+    from vqcc.dqi_circuit import (ROUND2, ROUND3A, ROUND3B, ROUND3B_B2, DqiParams, _Builder,
                                    build_dqi_circuit)
 
 
@@ -54,6 +54,7 @@ class SmallInstances(unittest.TestCase):
     def check(self, m, n, degree, shots, inverse="kickmix", seed=0, **kw):
         p = Params(m=m, n=n, degree=degree)
         f = Field(p)
+        kw.setdefault("bm", "bennett")  # this file covers the round-3 BM family
         circuit = build_dqi_circuit(DqiParams(m=m, n=n, degree=degree, inverse=inverse, **kw))
         rng = np.random.default_rng(seed)
         errors = [random_error(f, rng, int(rng.integers(0, p.t + 1))) for _ in range(shots)]
@@ -98,7 +99,7 @@ class SmallInstances(unittest.TestCase):
     def test_degree12_round3_small_n(self):
         """Round 3 at degree 12 (n = 4 and n = 6): mul42 everywhere, masked Chien inverse in
         place on u, readable in-place 1/Lam_0 for the Omega pass."""
-        dp = DqiParams(m=4095, n=4, degree=12)
+        dp = DqiParams(m=4095, n=4, degree=12, bm="bennett")
         self.assertEqual((dp.mul_impl, dp.chien_impl, dp.omega_inverse_impl),
                          ("mul42", "masked", "readable"))
         new, _ = self.check(4095, 4, 12, 40, inverse="codex", seed=6, **ROUND3A)
@@ -133,7 +134,8 @@ class SmallInstances(unittest.TestCase):
 
     def test_variant_report(self):
         """B3: the report records every option as used (round 3b defaults, ROUND2, ROUND3A)."""
-        v = DqiParams().variant()
+        v = DqiParams(**ROUND3B).variant()
+        self.assertEqual(DqiParams().variant()["bm"], "slotfree")
         self.assertEqual({k: v[k] for k in ("inverse", "inverse_gf64", "multiplier", "chien",
                                             "omega_inverse", "bm_bound")},
                          {"inverse": "codex", "inverse_gf64": "rank15", "multiplier": "mul42",
@@ -160,7 +162,7 @@ class SmallInstances(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_dqi_circuit(DqiParams(m=15, n=4, degree=4, multiplier="bogus"))
         with self.assertRaises(ValueError):
-            build_dqi_circuit(DqiParams(m=15, n=4, degree=4, bm_bound="bogus"))
+            build_dqi_circuit(DqiParams(m=15, n=4, degree=4, bm_bound="bogus", bm="bennett"))
         with self.assertRaises(ValueError):
             DqiParams(inverse_gf64="bogus").inverse_gf64_impl
 
@@ -244,6 +246,7 @@ class OpStreamProvenance(unittest.TestCase):
     def _scan(self, n, m, degree, multiplier, inverse="kickmix", **kw):
         from vqcc.kickmix_file import _parse_kmb, iter_kmb_ops, open_kmb
 
+        kw.setdefault("bm", "bennett")
         circuit = build_dqi_circuit(DqiParams(m=m, n=n, degree=degree, inverse=inverse,
                                               multiplier=multiplier, **kw))
         regs = circuit.register_data
@@ -297,7 +300,7 @@ class OpStreamProvenance(unittest.TestCase):
 @unittest.skipIf(km is None, "kickmix not installed")
 class FullInstanceSchema(unittest.TestCase):
     def test_register_schema_and_forward_cost(self):
-        circuit = build_dqi_circuit(DqiParams(), stop_after="bm_forward")
+        circuit = build_dqi_circuit(DqiParams(**ROUND3B), stop_after="bm_forward")
         regs = circuit.register_data
         self.assertEqual(set(regs), {f"S{i}" for i in range(70)} | {f"E{j}" for j in range(4095)})
         for name, reg in regs.items():
@@ -318,7 +321,8 @@ class FullInstanceSchema(unittest.TestCase):
         self.assertEqual(circuit.num_qubits, 2631 + 66 + 12 + 1)
 
     def test_b1_only_forward_cost_reproduced(self):
-        circuit = build_dqi_circuit(DqiParams(inverse_gf64="karatsuba"), stop_after="bm_forward")
+        circuit = build_dqi_circuit(DqiParams(inverse_gf64="karatsuba", bm="bennett"),
+                                    stop_after="bm_forward")
         self.assertEqual(circuit.operation_statistics().num_toffoli_like, 167071)
 
     def test_round3a_forward_cost_reproduced(self):
@@ -333,7 +337,7 @@ class FullInstanceSchema(unittest.TestCase):
 
     def test_inplace_omega_cost(self):
         """Stage B: 595 products + 35 rescales (2 products) x 42 + one readable in-place inverse."""
-        circuit = build_dqi_circuit(DqiParams(), stop_after="omega")
+        circuit = build_dqi_circuit(DqiParams(**ROUND3B), stop_after="omega")
         self.assertEqual(circuit.operation_statistics().num_toffoli_like - 166441,
                          (595 + 70) * 42 + 2 * 66)  # B4: 1/Lam_0 computed, copied, recomputed
         # alloc 2631 + copy of 1/Lam_0 12 + streamed inverse 30 + rolling ancilla 1 (the 12-qubit
@@ -343,11 +347,11 @@ class FullInstanceSchema(unittest.TestCase):
     def test_masked_chien_and_total_cost(self):
         """Stage C: 4095 x (zero test 11 + masked in-place inverse 69); Q peak 2,631 + 11 + 33 + 1
         (streamed masked inverse + rolling AND ancilla)."""
-        chien = build_dqi_circuit(DqiParams(), stop_after="chien")
+        chien = build_dqi_circuit(DqiParams(**ROUND3B), stop_after="chien")
         omega = 166441 + (595 + 70) * 42 + 2 * 66
         self.assertEqual(chien.operation_statistics().num_toffoli_like - omega, 4095 * 80)
         self.assertEqual(chien.num_qubits, 2631 + 11 + 33 + 1)
-        full = build_dqi_circuit(DqiParams())
+        full = build_dqi_circuit(DqiParams(**ROUND3B))
         self.assertEqual(full.operation_statistics().num_toffoli_like,
                          728147 - 1260 * 42 - 4237 * 9 + 2 * 66)
         self.assertEqual(full.num_qubits, 2676)
