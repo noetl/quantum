@@ -566,8 +566,8 @@ Run q1 (verified):
 
 Run q2 (verified): q1 plus a third GPU LM phase at mu 5e-7.
 
-1. Steps 1-3 of q1; the third phase (mu 5e-7) starts from the mu 1e-7 checkpoint at step
-   2550: err2 6.708 mHa, lam_h2 ~165.
+1. Steps 1-3 of q1, then the mu 5e-7 phase; its checkpoint at step 2550 of that phase
+   (err2 6.708 mHa, lam_h2 ~165) goes to LMQ.
 2. LMQ at b8, aware 2, 40 x 20 GPU LM steps, mu 5e-7: grid err2 16.782 mHa, lam_h2 163.8.
 3. Compact table, official `evaluate`: e1 11.620, e2 16.782 mHa, Lambda 310.19,
    lambda_eff 50.21 (predicted 3.7925x).
