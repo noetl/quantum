@@ -112,5 +112,81 @@ class GeneratorTests(unittest.TestCase):
             self.assertFalse((tmp / "out").exists())
 
 
+@unittest.skipIf(km is None, "kickmix is not installed")
+class DecoderOptionTests(unittest.TestCase):
+    """BM flags build the BM decoder (never pmjb with the flag ignored); conflicting or
+    unsupported decoder options are refused before anything is built or written."""
+
+    def setUp(self):
+        self.module = _module()
+
+    def params(self, *argv):
+        m = self.module
+        return m.params_from_args(m.build_parser().parse_args(list(argv)))
+
+    def test_default_is_pmjb_without_bm_fields(self):
+        p = self.params()
+        self.assertEqual(p.decoder_impl, "pmjb")
+        v = p.variant()
+        self.assertEqual((v["decoder"], v["pmjb_m"]), ("pmjb", 5))
+        for k in ("bm", "bm_bound", "omega_inverse", "bm_depth", "bm_dslack", "bm_sslack", "bm_dbits"):
+            self.assertNotIn(k, v)
+
+    def test_bennett_refuses_slotfree_flags(self):
+        for argv in (["--bm", "bennett", "--bm-depth", "1"], ["--bm", "bennett", "--bm-dbits", "7"],
+                     ["--bm", "bennett", "--bm-depth", "exact"], ["--bm", "bennett", "--bm-exact"]):
+            with self.assertRaises(ValueError):
+                self.params(*argv)
+        self.assertEqual(self.params("--bm", "bennett").decoder_impl, "bm")
+
+    def test_bm_flags_select_bm(self):
+        for argv, depth, dbits in ((["--bm-depth", "exact"], 34, 7),
+                                   (["--bm-depth", "1"], 1, 7),
+                                   (["--bm-dbits", "exact"], 1, None),
+                                   (["--bm-exact"], 34, None),
+                                   (["--bm", "slotfree"], 1, 7),
+                                   (["--decoder", "bm"], 1, 7)):
+            p = self.params(*argv)
+            self.assertEqual(p.decoder_impl, "bm", argv)
+            v = p.variant()
+            self.assertEqual((v["decoder"], v["bm"], v["bm_depth"], v["bm_dbits"]),
+                             ("bm", "slotfree", depth, dbits), argv)
+            self.assertNotIn("pmjb_m", v)
+        v = self.params("--bm", "bennett").variant()
+        self.assertEqual((v["decoder"], v["bm"]), ("bm", "bennett"))
+        self.assertNotIn("bm_depth", v)
+
+    def test_pmjb_m(self):
+        self.assertEqual(self.params("--pmjb-m", "4").variant()["pmjb_m"], 4)
+        self.assertEqual(self.params("--decoder", "pmjb", "--pmjb-m", "22").pmjb_m, 22)
+
+    def test_conflicts_and_bad_values_are_refused(self):
+        for argv in (["--decoder", "pmjb", "--bm-depth", "2"],
+                     ["--decoder", "pmjb", "--bm-exact"],
+                     ["--decoder", "pmjb", "--bm", "bennett"],
+                     ["--decoder", "bm", "--pmjb-m", "4"],
+                     ["--bm-dbits", "8", "--pmjb-m", "4"],
+                     ["--pmjb-m", "4", *SMALL],
+                     ["--bm-depth", "deep"],
+                     ["--pmjb-m", "0"], ["--pmjb-m", "-3"], ["--pmjb-m", "1"],
+                     ["--pmjb-m", "8"], ["--pmjb-m", "10"], ["--pmjb-m", "23"], ["--pmjb-m", "33"]):
+            with self.assertRaises(ValueError, msg=argv):
+                self.params(*argv)
+
+    def test_main_refuses_before_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            for argv in (["--pmjb-m", "0"], ["--decoder", "pmjb", "--bm-depth", "exact"]):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = self.module.main(["--data-dir", str(data), "--out",
+                                             str(tmp / "out" / "d.kmb"), *argv])
+                self.assertEqual(code, 2, argv)
+                self.assertIn("refused", out.getvalue())
+            self.assertFalse((tmp / "out").exists())
+            self.assertFalse((tmp / "calls.log").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

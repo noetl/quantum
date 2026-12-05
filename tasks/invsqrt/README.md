@@ -138,7 +138,8 @@ tolerance 0.9027, reaction depth 799, i.e. **11.0899x** better than the referenc
 2076774.233715282. The model's prediction (`predicted_cost`) is 187,267.06, equal to the
 verifier's to the digits shown. (History, PR #42 run: `rotation_eps` 3.342660075237009e-13,
 `toffoli_equivalent` 1820.5737664548376, score 187519.09794484827, 11.075x, prediction 187,519.) These are local official-verifier runs, **not** Kaggle
-leaderboard scores; nothing was submitted.
+leaderboard scores. This round 3 circuit was submitted as `invsqrt.kmb` in Kaggle submissions 3
+and 4 (refs 59381997, 59386615, account `kadyapam`); see `docs/wiki/Status.md` (Kaggle submissions).
 
 Circuit sha256 (Linux build, round 3) `096b972509146552b6a843c070838cc4fa6af6dd76595651ab00b71c48f96d7b`.
 The raw `.kmb` bytes depend on the platform (the pip kickmix numbers classical bits of
@@ -252,7 +253,8 @@ The `b_0` trim now minimises the exact phase error (including the truncation of 
 interval (b_0 re-trimmed for each). Worst error / tolerance is unchanged (0.9027, set by a few intervals near M = 1) but
 the minimum margin rises 3.62e-12 -> 5.17e-12 turns, so `eps` 3.34e-13 -> 4.77e-13 and the score falls to
 **187,267.06** (official local run: PASS on `""`, `noetl-s1`, `noetl-s2`, `official_full: true`; Q 103, Toffoli 1578).
-A retune with joint rounding (single moves) stays at the same parameters. Not submitted anywhere.
+A retune with joint rounding (single moves) stays at the same parameters. Submitted in Kaggle
+submissions 3 and 4 (refs 59381997, 59386615).
 
 | variant | Q | Toffoli | score | kept |
 | --- | --- | --- | --- | --- |

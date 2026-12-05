@@ -79,7 +79,7 @@ still decides. No score from a later pass is claimed here.
    aggregate residual stays open until a leaderboard return or the hosted
    metric is available.
 6. Submissions follow the owner's standing approval and its conditions (see
-   `HANDOVER.md`). Submission status: the account's 8 October submissions (best 21.37712, Kaggle) were made by Dimitri outside this repo; nothing from this repo's pipelines has been submitted.
+   `HANDOVER.md`). Submission status: account `kadyapam` has 12 submissions: 8 in October from public notebooks, made by Dimitri outside this repo (best 21.37712, Kaggle), and 4 in December of this repo's original-generator packages (refs 59333805, 59366385, 59381997, 59386615; best December public score 6.02943, submission 4, ref 59386615; previous best 5.80839, submission 3). The Track A and Track B packages have not been submitted.
 
 ## What is already settled, so it is not next
 

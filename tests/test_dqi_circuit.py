@@ -135,7 +135,8 @@ class SmallInstances(unittest.TestCase):
     def test_variant_report(self):
         """B3: the report records every option as used (round 3b defaults, ROUND2, ROUND3A)."""
         v = DqiParams(**ROUND3B).variant()
-        self.assertEqual(DqiParams().variant()["bm"], "slotfree")
+        self.assertEqual(DqiParams(decoder="bm").variant()["bm"], "slotfree")
+        self.assertNotIn("bm", DqiParams().variant())          # pmjb: no BM option reported
         self.assertEqual({k: v[k] for k in ("inverse", "inverse_gf64", "multiplier", "chien",
                                             "omega_inverse", "bm_bound")},
                          {"inverse": "codex", "inverse_gf64": "rank15", "multiplier": "mul42",
@@ -148,7 +149,7 @@ class SmallInstances(unittest.TestCase):
         v3 = DqiParams(**ROUND3A).variant()
         self.assertEqual((v3["bm_bound"], v3["inverse_gf64"], v3["inverse_streamed"]),
                          ("full", "karatsuba", False))
-        self.assertTrue(DqiParams().variant()["inverse_streamed"])
+        self.assertTrue(DqiParams(decoder="bm").variant()["inverse_streamed"])
         self.assertFalse(DqiParams(**ROUND3B_B2).variant()["inverse_streamed"])
         with self.assertRaises(ValueError):
             DqiParams(inverse_gf64="karatsuba", inverse_streamed="on").inverse_streamed_impl
