@@ -1,0 +1,14 @@
+# Optional: GPU (CUDA) fitting of the dfthcsos factorization (vqcc/dfthcsos_gpu.py,
+# scripts/dfthcsos_gpu_fit.py, scripts/dfthcsos_gpu_bench.py). Not needed for anything else and
+# NOT part of requirements-baseline.txt (CI and the CPU pipeline run without torch; the GPU tests
+# skip cleanly when torch is missing).
+#
+# Install on top of requirements-baseline.txt, with the CUDA 13.0 wheel index (validated on an
+# NVIDIA GB10 / DGX Spark, aarch64, CPython 3.12, torch 2.14.1+cu130):
+#   pip install -r requirements-baseline.txt
+#   pip install -r requirements-gpu.txt --index-url https://download.pytorch.org/whl/cu130 \
+#       --extra-index-url https://pypi.org/simple
+# Without --index-url pip resolves the PyPI default build (CPU-only or another CUDA version);
+# device="cpu" still works with it.
+torch>=2.14
+pytest>=8
