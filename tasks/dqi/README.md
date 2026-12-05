@@ -362,9 +362,10 @@ Q 2,167, T 790,214, 0 value / 0 phase errors, score 4,420,478,382,905.79, **5.53
 reference (circuit sha256 `d2a92e3d...448a1`; not a candidate).  `bm="bennett"` (round 3b, 4.4959x) is the other exact decoder.
 Neither is taken: the default's approximations cost 1-2% on R.
 
-**How failures show up.**  Every approximation failure we know of is a failed erasure identity
-(stack overflow, the 7-bit D wrap) and leaves an ancilla dirty, so the verifier counts a VALUE
-error.  Such a shot usually carries a phase fault too: the MBU correction of the failed erasure
+**How failures show up.**  With the default windows (`bm_dslack=1`, `bm_sslack=0`), every
+approximation failure we know of is a failed erasure identity (stack overflow, the 7-bit D wrap)
+and leaves an ancilla dirty, so the verifier counts a VALUE error (too-narrow windows can instead
+give a clean wrong locator, see the end of this paragraph).  Such a shot usually carries a phase fault too: the MBU correction of the failed erasure
 is omitted, so its HMR adds a measurement-dependent phase (the targeted circuit tests in
 `tests/test_dqi_slotfree_circuit.py` see a raw phase fault on 42/64 overflow and 7/16 D-wrap
 shots).  The verifier counts a phase error only on value-clean shots, so **"0 phase errors"
