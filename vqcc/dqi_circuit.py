@@ -37,7 +37,9 @@ class DqiParams:
     m: int = 4095
     n: int = 70
     degree: int = 12
-    inverse: str = "auto"  # "auto" | "codex" (degree 12 only, 75 Toffoli) | "kickmix" (315)
+    # "auto" | "codex" (degree 12 only; 66 Toffoli with the default rank15 GF(64) products, 75
+    # with inverse_gf64="karatsuba") | "kickmix" (315)
+    inverse: str = "auto"
     # "auto" (= mul42 for degree 12, else kickmix) | "mul42" (own 42-AND multiplier; other degrees
     # use the same engine with a schoolbook table, test-only) | "kickmix" (63 Toffoli)
     multiplier: str = "auto"
@@ -45,7 +47,9 @@ class DqiParams:
     # core masked by the zero flag | "mu": mu = flag AND u, then the inverse of mu (round 2)
     chien: str = "auto"
     # "auto" (= readable with the codex inverse) | "readable": 1/Lam_0 in place on Lam_0, which is
-    # moved back to the polynomial basis while g lives (75 qubits) | "copy": out of place (87)
+    # moved back to the polynomial basis while g lives (rank15 66 qubits, karatsuba 75) | "copy":
+    # out of place (78 / 87).  Ignored by the default streamed inverse, which copies 1/Lam_0 out
+    # and recomputes it (reported as "copy_recompute": 30 + 1 transient qubits, 12-qubit copy)
     omega_inverse: str = "auto"
     # "auto" (= "half") | "half": BM update over i = 0..ceil(r/2) (promise-specific bound, proved
     # in vqcc.dqi_decoder_model.update_top and asserted there per step) | "full": 0..min(r+1, t)

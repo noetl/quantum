@@ -336,7 +336,8 @@ class FullInstanceSchema(unittest.TestCase):
         self.assertEqual(circuit.num_qubits, 2718)
 
     def test_inplace_omega_cost(self):
-        """Stage B: 595 products + 35 rescales (2 products) x 42 + one readable in-place inverse."""
+        """Stage B: 595 products + 35 rescales (2 products) x 42 + two streamed 66-AND inverse
+        computations (1/Lam_0 copied out, then recomputed to erase the copy)."""
         circuit = build_dqi_circuit(DqiParams(**ROUND3B), stop_after="omega")
         self.assertEqual(circuit.operation_statistics().num_toffoli_like - 166441,
                          (595 + 70) * 42 + 2 * 66)  # B4: 1/Lam_0 computed, copied, recomputed
