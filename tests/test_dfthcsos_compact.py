@@ -259,6 +259,37 @@ class GaussNewtonTests(unittest.TestCase):
         self.assertAlmostEqual(float(np.sum(dx * gx)), float(np.sum(gu * du) + np.sum(gw * dw)),
                                places=9)
 
+    def test_lm_lambda_penalty_lowers_weight_norm(self):
+        kw = dict(every=10, log=lambda *_: None)
+        _, w0, _, _ = cm.lm_fit(self.m, self.uh, self.w, 20, **kw)
+        _, w1, _, _ = cm.lm_fit(self.m, self.uh, self.w, 20, lambda_penalty=1e-1 * self.model.M2
+                                / max(float(np.sum(np.abs(self.w).sum(1) ** 2)), 1e-30), **kw)
+        lam = lambda w: float(np.sum(np.abs(w).sum(1) ** 2))
+        self.assertLess(lam(w1), lam(w0))
+
+    def test_lm_quantize_puts_rows_on_grid_and_refits(self):
+        tree = words_mod.star_tree(6)
+        gv, gw, words, e, rows = cm.lm_quantize(self.m, self.uh, self.w, tree, 6, stages=3,
+                                                steps=5, log=lambda *_: None, polish_rounds=2,
+                                                polish_frac=0.25)
+        np.testing.assert_allclose(
+            words_mod.words_to_vectors(words.reshape(-1, 5), tree, 6).reshape(gv.shape), gv,
+            atol=1e-12)
+        self.assertEqual(rows[2][1], 8)
+        self.assertLessEqual(rows[-1][3], rows[2][3] + 1e-9)
+        self.assertAlmostEqual(e, self.model.err_mha(gv, gw), places=9)
+        self.assertLess(rows[0][3], rows[0][2] - 1e-9)  # the refit must help
+
+    def test_aware_grid_not_worse_than_nearest(self):
+        tree = words_mod.star_tree(6)
+        v0, _ = cm.grid_vectors(self.uh, tree, 5)
+        v1, w1 = cm.grid_vectors(self.uh, tree, 5, aware=1)
+        uh = cm.sign_gauge_root(self.uh)
+        loss = lambda v: np.sum(1 - np.sum(v * uh, axis=2) ** 2)
+        self.assertLessEqual(loss(v1), loss(v0) + 1e-12)
+        np.testing.assert_allclose(words_mod.words_to_vectors(w1.reshape(-1, 5), tree, 5)
+                                   .reshape(v1.shape), v1, atol=1e-12)
+
     def test_lm_decreases_fast(self):
         e0 = self.model.err_mha(self.uh, self.w)
         u, w, e, hist = cm.lm_fit(self.m, self.uh, self.w, 30, every=10, log=lambda *_: None)
@@ -326,6 +357,154 @@ class GaussNewtonTests(unittest.TestCase):
             np.testing.assert_array_equal(s33["w"], s6["w"])
             self.assertEqual(float(s33["lm_lam"]), float(s6["lm_lam"]))
             self.assertEqual(int(s33["lm_step"]), 6)
+
+    def test_lm_resume_validates_objective_and_config(self):
+        quiet = lambda *_: None  # noqa: E731
+        st = {}
+        fz = np.zeros((2, 4), bool)
+        fz[0, 1] = True
+        cm.lm_fit(self.m, self.uh, self.w, 3, log=quiet, state_out=st, lambda_penalty=1e-3,
+                  frozen=fz)
+        self.assertEqual(int(st["lm_version"]), cm.LM_STATE_VERSION)
+        self.assertEqual(float(st["lm_lambda_penalty"]), 1e-3)
+        np.testing.assert_array_equal(st["lm_frozen"], fz)
+        ok = cm.lm_fit(self.m, self.uh, self.w, 2, log=quiet, state=st, lambda_penalty=1e-3,
+                       frozen=fz)
+        self.assertTrue(np.isfinite(ok[2]))
+        for kw, word in ((dict(lambda_penalty=0.0, frozen=fz), "lambda_penalty"),
+                         (dict(lambda_penalty=1e-3, frozen=fz, penalty_eps=1e-6), "penalty_eps"),
+                         (dict(lambda_penalty=1e-3), "frozen"),
+                         (dict(lambda_penalty=1e-3, frozen=fz, cg_iters=7), "cg_iters"),
+                         (dict(lambda_penalty=1e-3, frozen=fz, mask=np.ones((2, 4, 6))
+                               - np.eye(6)[3]), "mask")):
+            with self.assertRaisesRegex(ValueError, word):
+                cm.lm_fit(self.m, self.uh, self.w, 2, log=quiet, state=st, **kw)
+        legacy = {k: v for k, v in st.items() if k in ("lm_lam", "lm_step", "lm_U", "lm_w")}
+        with self.assertRaisesRegex(ValueError, "lm_version"):
+            cm.lm_fit(self.m, self.uh, self.w, 2, log=quiet, state=legacy, lambda_penalty=1e-3,
+                      frozen=fz)
+
+    def test_lm_interrupted_resume_with_penalty_and_frozen_rows(self):
+        quiet = lambda *_: None  # noqa: E731
+        fz = np.zeros((2, 4), bool)
+        fz[1, [0, 3]] = True
+        kw = dict(every=2, log=quiet, lambda_penalty=5e-3, frozen=fz, cg_iters=30)
+        with tempfile.TemporaryDirectory() as d:
+            u1, w1, e1, _ = cm.lm_fit(self.m, self.uh, self.w, 10, ckpt=Path(d) / "f.npz", **kw)
+            ck = Path(d) / "cut.npz"
+            cm.lm_fit(self.m, self.uh, self.w, 4, ckpt=ck, **kw)  # "killed" after step 4
+            st = cm._load_npz(ck)
+            self.assertEqual(int(st["lm_step"]), 4)
+            u2, w2, e2, _ = cm.lm_fit(self.m, st["U"], st["w"], 6, ckpt=ck,
+                                      history=st["history"], state=st, **kw)
+            np.testing.assert_array_equal(u1, u2)
+            np.testing.assert_array_equal(w1, w2)
+            self.assertEqual(e1, e2)
+            np.testing.assert_array_equal(u1[fz], cm.normalize_state(self.uh, self.w)[0][fz])
+
+    def test_cli_resume_refuses_new_penalty_without_lm_restart(self):
+        from unittest import mock
+
+        from vqcc import dfthcsos_fit
+
+        def run(out, steps, *extra):
+            with mock.patch.object(dfthcsos_fit, "load_target",
+                                   return_value=(None, None, self.m)), \
+                    mock.patch("builtins.print"):
+                return cm.main(["--data-dir", "unused", "--shape", "2,4,2", "--init", "resume",
+                                "--out", str(out), "--lm-steps", str(steps), "--lm-cg", "40",
+                                "--lbfgs-iters", "0", "--keep-woff", *extra])
+
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            np.savez(out / "state.npz", U=self.uh, w=self.w, Woff=np.zeros((2, 2)), err2=1.0,
+                     history=np.zeros((0, 3)))
+            self.assertEqual(run(out, 3), 0)
+            # refused before the target is loaded (SystemExit, as the GPU CLI)
+            with self.assertRaisesRegex(SystemExit, "lambda_penalty"):
+                run(out, 3, "--lambda-penalty", "1e-3")
+            self.assertEqual(run(out, 3, "--lambda-penalty", "1e-3", "--lm-restart"), 0)
+            s = cm._load_npz(out / "state.npz")
+            self.assertEqual(float(s["lm_lambda_penalty"]), 1e-3)
+            self.assertEqual(int(s["lm_step"]), 3)  # a new LM run (its own step counter)
+            self.assertEqual(run(out, 2, "--lambda-penalty", "1e-3"), 0)  # same objective: OK
+            self.assertEqual(int(cm._load_npz(out / "state.npz")["lm_step"]), 5)
+
+    def _zero_star_problem(self):
+        tree = words_mod.star_tree(6, [0, 4, 1, 5, 2, 3])  # a non-default child order
+        uh = cm.sign_gauge_root(self.uh.copy())
+        uh[0, :2, 2] = 0.0
+        uh[1, 1, [3, 5]] = 0.0
+        uh[1, 3, 4] = 0.0
+        return tree, cm.unit_rows(uh)
+
+    def test_intended_zero_masks_on_star_and_path_trees(self):
+        tree, uh = self._zero_star_problem()
+        zw = cm.intended_zero_words(uh, tree)
+        self.assertEqual(int(zw.sum()), 5)
+        mask = cm.zero_word_component_mask(zw, tree)
+        np.testing.assert_array_equal(~mask, uh == 0.0)
+        path = words_mod.path_tree(6)  # edges (0,1),(1,2),...: angle k zero <=> u[k+1:] == 0
+        v = np.zeros((1, 1, 6))
+        v[0, 0, :3] = [0.6, 0.0, 0.8]
+        zp = cm.intended_zero_words(v, path)
+        np.testing.assert_array_equal(zp[0, 0], [False, False, True, True, True])
+        np.testing.assert_array_equal(cm.zero_word_component_mask(zp, path)[0, 0],
+                                      [True, True, True, False, False, False])
+
+    def test_lm_quantize_keeps_intended_zero_words_on_star_tree(self):
+        tree, uh = self._zero_star_problem()
+        zw = cm.intended_zero_words(uh, tree)
+        gv, gw, words, e, _ = cm.lm_quantize(self.m, uh, self.w, tree, 6, stages=3, steps=6,
+                                             log=lambda *_: None, polish_rounds=3,
+                                             polish_frac=0.25, polish_steps=5, aware=1)
+        self.assertTrue(np.all(words[zw] == 0))
+        self.assertTrue(np.all(gv[uh == 0.0] == 0.0))
+        np.testing.assert_allclose(
+            words_mod.words_to_vectors(words.reshape(-1, 5), tree, 6).reshape(gv.shape), gv,
+            atol=1e-12)
+        self.assertAlmostEqual(e, self.model.err_mha(gv, gw), places=9)
+        # the official-tree contract (gauge False) does not pin anything by default
+        _, _, w2, _, _ = cm.lm_quantize(self.m, uh, self.w, tree, 6, stages=3, steps=6,
+                                        log=lambda *_: None, gauge=False)
+        self.assertEqual(w2.shape, words.shape)
+
+    def test_lm_quantize_interrupted_resume_equals_uninterrupted(self):
+        class Stop(Exception):
+            pass
+
+        tree, uh = self._zero_star_problem()
+        kw = dict(stages=4, steps=4, polish_rounds=3, polish_frac=0.25, polish_steps=4,
+                  lambda_penalty=1e-3, aware=1)
+
+        def killer(word):
+            def log(msg):
+                if word in msg:
+                    raise Stop
+            return log
+
+        with tempfile.TemporaryDirectory() as d:
+            full = cm.lm_quantize(self.m, uh, self.w, tree, 6, log=lambda *_: None,
+                                  ckpt=Path(d) / "full.npz", **kw)
+            for word, cursor in (("stage 2", (2, 0)), ("polish b6 round 2", (4, 2))):
+                ck = Path(d) / f"cut{cursor[0]}{cursor[1]}.npz"
+                with self.assertRaises(Stop):
+                    cm.lm_quantize(self.m, uh, self.w, tree, 6, log=killer(word), ckpt=ck, **kw)
+                st = cm._load_npz(ck)
+                self.assertEqual((int(st["lmq_stage"]), int(st["lmq_polish"])), cursor)
+                res = cm.lm_quantize(self.m, uh, self.w, tree, 6, log=lambda *_: None, ckpt=ck,
+                                     state=st, **kw)
+                for a, b in zip(full[:4], res[:4]):
+                    np.testing.assert_array_equal(a, b)
+                self.assertEqual(full[4], res[4])
+                np.testing.assert_array_equal(cm._load_npz(ck)["lmq_store_w"],
+                                              cm._load_npz(Path(d) / "full.npz")["lmq_store_w"])
+            with self.assertRaisesRegex(ValueError, "lambda_penalty"):
+                cm.lm_quantize(self.m, uh, self.w, tree, 6, log=lambda *_: None, state=st,
+                               **dict(kw, lambda_penalty=0.0))
+            with self.assertRaisesRegex(ValueError, "source_sha256"):
+                cm.lm_quantize(self.m, uh, 1.01 * self.w, tree, 6, log=lambda *_: None,
+                               state=st, **kw)
 
     def test_lm_state_without_new_keys_starts_fresh(self):  # pre-fix state files
         quiet = lambda *_: None  # noqa: E731

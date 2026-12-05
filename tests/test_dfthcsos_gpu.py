@@ -203,6 +203,55 @@ class FitterTests(unittest.TestCase):
         self.assertAlmostEqual(res[2], full[2], places=10)
         self.assertEqual([h[0] for h in res[3]], [3, 6])
 
+    def test_lm_checkpoint_versioned_and_resumable_both_ways(self):
+        """GPU LM checkpoints carry the shared versioned schema (vqcc.dfthcsos_lmstate): the CPU
+        ``lm_fit`` continues them, the GPU continues CPU ones, both refuse a changed objective
+        and an unversioned file (only ``state=None`` / ``--lm-restart`` reuses it)."""
+
+        from vqcc import dfthcsos_compact as cm
+        from vqcc import dfthcsos_lmstate as lms
+
+        m, u, w = _problem(10)
+        fz = np.zeros((R, B), bool)
+        fz[1, 2] = True
+        kw = dict(lambda_penalty=1e-3, frozen=fz)
+        with tempfile.TemporaryDirectory() as tmp:
+            ck = Path(tmp) / "gpu.npz"
+            self._lm(m, u, w, 3, ckpt=ck, every=3, **kw)
+            with np.load(ck) as z:
+                st = {k: z[k] for k in z.files}
+            self.assertEqual(int(st["lm_version"]), lms.LM_STATE_VERSION)
+            lms.check_lm_config(st, lms.lm_config(R, B, N, 1e-3, 1e-8, 30, fz, None))
+            # GPU -> CPU
+            so: dict = {}
+            cm.lm_fit(m, st["U"], st["w"], 2, cg_iters=30, state=st, state_out=so,
+                      log=lambda *_: None, **kw)
+            self.assertEqual(int(so["lm_step"]), 5)
+            # GPU -> GPU: changed objective refused
+            for bad, word in ((dict(lambda_penalty=0.0, frozen=fz), "lambda_penalty"),
+                              (dict(lambda_penalty=1e-3), "frozen"),
+                              (dict(lambda_penalty=1e-3, frozen=fz, penalty_eps=1e-6),
+                               "penalty_eps")):
+                with self.assertRaisesRegex(ValueError, word):
+                    self._lm(m, st["U"], st["w"], 1, state=st, **bad)
+            # CPU -> GPU
+            ck2 = Path(tmp) / "cpu.npz"
+            cm.lm_fit(m, u, w, 3, cg_iters=30, ckpt=ck2, every=3, log=lambda *_: None, **kw)
+            with np.load(ck2) as z:
+                st2 = {k: z[k] for k in z.files}
+            out: dict = {}
+            self._lm(m, st2["U"], st2["w"], 2, state=st2, state_out=out, **kw)
+            self.assertEqual(int(out["lm_step"]), 5)
+            with self.assertRaisesRegex(ValueError, "cg_iters"):
+                gpu.lm_fit_gpu(fit.FitModel(m, R, B, C)._packed_target(), fit.FitModel(
+                    m, R, B, C).M2, u, w, 1, cg_iters=31, state=st2, device="cpu",
+                    log=lambda *_: None, **kw)
+            # unversioned (pre-schema GPU) state: refused, explicit restart only
+            legacy = {k: st[k] for k in ("lm_lam", "lm_step", "lm_U", "lm_w")}
+            with self.assertRaisesRegex(ValueError, "lm_version"):
+                self._lm(m, u, w, 1, state=legacy, **kw)
+            self._lm(m, st["U"], st["w"], 1, state=None, **kw)
+
     def test_lm_penalty_and_mask(self):
         m, u, w = _problem(7)
         fm = fit.FitModel(m, R, B, C)

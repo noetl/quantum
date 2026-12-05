@@ -10,12 +10,19 @@ Writes ``<out>/state.npz`` (``U, w, Woff, err2, history`` plus the optimizer's r
 
 ``--init`` is an ``.npz`` with ``U`` and ``w`` (and optionally ``Woff``, kept as is; an LM or
 Adam checkpoint resumes exactly when ``--resume`` is given and the file carries the
-``lm_*`` / ``adam_*`` keys).  A ``mask`` key (``R x B x N`` booleans, ``True`` = free; what the
-CPU pipeline's pruning rounds save) is honoured with or without ``--resume``: the masked vector
-components stay pinned at zero in every method and ``mask`` is written back into every
-checkpoint, so a pruned state round-trips between the CPU and GPU fitters (``--drop-mask``
-discards it).  The target ``M`` is read from ``--data-dir`` at run time; keep ``--out`` outside
-the repository.
+``lm_*`` / ``adam_*`` keys).  LM state uses the versioned schema of
+:mod:`vqcc.dfthcsos_lmstate`, shared with the CPU ``python -m vqcc.dfthcsos_compact``: a CPU or
+GPU LM checkpoint continues only with the same ``--lambda-penalty``, ``--penalty-eps``,
+``--lm-cg``, mask and frozen rows (checked before the target is loaded); a changed objective,
+or an unversioned LM checkpoint (no ``lm_version``: GPU files from before the shared schema),
+needs ``--lm-restart`` (a new LM run from the file's ``U``/``w``, history kept).  A component mask
+(``R x B x N`` booleans, ``True`` = free: the ``mask`` key the CPU pruning rounds and every
+masked checkpoint save, or the ``lm_mask`` of an LM state, e.g. a CPU ``lm_fit`` checkpoint;
+:func:`vqcc.dfthcsos_lmstate.state_mask`) is honoured with or without ``--resume``: the masked vector components stay pinned at zero in
+every method and ``mask`` is written back into every checkpoint, so a pruned state round-trips
+between the CPU and GPU fitters (``--drop-mask`` discards it; continuing an LM state then needs
+``--lm-restart``, the mask being part of its objective).  The target ``M`` is read from
+``--data-dir`` at run time; keep ``--out`` outside the repository.
 """
 
 from __future__ import annotations
@@ -34,11 +41,47 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from vqcc import dfthcsos_gpu as gpu  # noqa: E402
+from vqcc import dfthcsos_lmstate as lmstate  # noqa: E402
 
 
 def _load_npz(path):
     with np.load(path, allow_pickle=False) as z:
         return {k: np.array(z[k]) for k in z.files}
+
+
+def _prepare(st, args):
+    """Start point, mask and LM resume state from the ``--init`` dict (no torch, no data).
+
+    The LM state is selected and validated here (:func:`vqcc.dfthcsos_lmstate.select_lm_state`,
+    the schema the CPU and GPU fitters share), so a mismatched or unversioned checkpoint fails
+    before the target is loaded: resume with the same settings or pass ``--lm-restart``."""
+
+    u, w = st["U"].astype(np.float64), st["w"].astype(np.float64)
+    r, b, c = w.shape
+    if args.shape:
+        want = tuple(int(v) for v in args.shape.split(","))
+        if want != (r, b, c):
+            raise SystemExit(f"--init has shape {(r, b, c)}, --shape says {want}")
+    if u.shape[:2] != (r, b):
+        raise SystemExit(f"U {u.shape} does not match w {w.shape}")
+    woff = st["Woff"].astype(np.float64) if "Woff" in st else np.zeros((r, c))
+    history = st.get("history") if args.resume else None
+    try:  # the top-level mask or the LM state's lm_mask (CPU checkpoints), consistent
+        mask = lmstate.state_mask(st, u.shape)
+    except ValueError as exc:
+        raise SystemExit(f"--init {args.init}: {exc}") from None
+    if args.drop_mask:
+        mask = None
+    lm_state = None
+    if args.method == "lm":
+        cfg = lmstate.lm_config(r, b, u.shape[2], args.lambda_penalty, args.penalty_eps,
+                                args.lm_cg, None, mask)
+        try:
+            lm_state = lmstate.select_lm_state(st, resume=args.resume, restart=args.lm_restart,
+                                               cfg=cfg)
+        except ValueError as exc:
+            raise SystemExit(f"--init {args.init}: {exc}") from None
+    return u, w, woff, history, mask, lm_state
 
 
 def main(argv=None) -> int:
@@ -52,6 +95,12 @@ def main(argv=None) -> int:
     ap.add_argument("--resume", action="store_true",
                     help="continue the optimizer state stored in --init (lm_* / adam_* keys) "
                          "and its history; without it the run starts fresh from U, w")
+    ap.add_argument("--lm-restart", action="store_true",
+                    help="LM with --resume: keep --init's U/w/history but start a new LM run "
+                         "(damping --lm-lam) instead of continuing its optimizer state; required "
+                         "when the objective changes (a continued state is validated against "
+                         "its stored lambda_penalty/penalty_eps/cg_iters/frozen/mask) and for "
+                         "unversioned LM checkpoints (no lm_version)")
     ap.add_argument("--lm-cg", type=int, default=60, help="CG iterations per LM step")
     ap.add_argument("--lm-lam", type=float, default=1e-2, help="initial LM damping")
     ap.add_argument("--cg-dtype", choices=["fp32", "fp64"], default="fp64",
@@ -72,6 +121,9 @@ def main(argv=None) -> int:
     ap.add_argument("--out", required=True, help="output directory (outside the repository)")
     args = ap.parse_args(argv)
 
+    st = _load_npz(Path(args.init).expanduser())
+    u, w, woff, history, mask, lm_state = _prepare(st, args)
+
     torch = gpu._torch()
     out = Path(args.out).expanduser()
     out.mkdir(parents=True, exist_ok=True)
@@ -82,22 +134,7 @@ def main(argv=None) -> int:
         print(line, flush=True)
         logf.write(line + "\n")
 
-    st = _load_npz(Path(args.init).expanduser())
-    u, w = st["U"].astype(np.float64), st["w"].astype(np.float64)
     r, b, c = w.shape
-    if args.shape:
-        want = tuple(int(v) for v in args.shape.split(","))
-        if want != (r, b, c):
-            raise SystemExit(f"--init has shape {(r, b, c)}, --shape says {want}")
-    if u.shape[:2] != (r, b):
-        raise SystemExit(f"U {u.shape} does not match w {w.shape}")
-    woff = st["Woff"].astype(np.float64) if "Woff" in st else np.zeros((r, c))
-    history = st.get("history") if args.resume else None
-    mask = None
-    if "mask" in st and not args.drop_mask:
-        mask = st["mask"].astype(bool)
-        if mask.shape != u.shape:
-            raise SystemExit(f"mask {mask.shape} does not match U {u.shape}")
 
     from vqcc.dfthcsos_fit import load_target
 
@@ -114,10 +151,15 @@ def main(argv=None) -> int:
     log(f"args {vars(args)}")
     log(f"target N={model.N} P={model.P} on {dev_name} ({time.time() - t0:.1f}s); "
         f"init {args.init} shape {(r, b, c)} err2 {e0:.4f} mHa")
+    if args.method == "lm" and lm_state is not None:
+        log(f"LM resume: continuing the validated state of --init at step "
+            f"{int(lm_state['lm_step'])}, damping {float(lm_state['lm_lam']):.2e}")
+    elif args.method == "lm" and args.resume and "lm_lam" in st:
+        log("LM resume: --lm-restart, a new LM run from --init's U/w")
     if mask is not None:
         log(f"mask from --init: {int((~mask).sum())} of {mask.size} vector components pinned "
             f"to zero (density {float(mask.mean()):.3f})")
-    elif "mask" in st:
+    elif args.drop_mask and ("mask" in st or "lm_mask" in st):
         log("mask in --init dropped (--drop-mask)")
     meta = {"shape": [r, b, c], "args": vars(args), "torch": torch.__version__,
             "device": dev_name, "init_err2": e0, "fitter": "vqcc.dfthcsos_gpu",
@@ -128,7 +170,7 @@ def main(argv=None) -> int:
     opt_state: dict = {}
     t1 = time.time()
     if args.method == "lm":
-        state = st if args.resume and "lm_lam" in st else None
+        state = lm_state
         u, w, e, history = gpu.lm_fit_gpu(
             mp, m2, u, w, args.steps, cg_iters=args.lm_cg, lam=args.lm_lam,
             cg_dtype=args.cg_dtype,

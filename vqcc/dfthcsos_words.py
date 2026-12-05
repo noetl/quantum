@@ -1667,6 +1667,7 @@ def _one_body_words(
     tree_edges: IntArray,
     brot: int,
     passes: int,
+    radius: int = 2,
 ) -> IntArray:
     factors = reconstruct_x(two_body_vectors, weights)
     eigenvalues, eigenvectors = h1_prime_eigensystem(
@@ -1677,14 +1678,14 @@ def _one_body_words(
         native_offsets,
         factors,
     )
-    words = quantize_vectors(eigenvectors, tree_edges, brot, radius=2)
+    words = quantize_vectors(eigenvectors, tree_edges, brot, radius=int(radius))
     return refine_projector_group(
         words,
         eigenvectors,
         eigenvalues,
         tree_edges,
         brot,
-        radius=2,
+        radius=int(radius),
         passes=passes,
     )
 
@@ -1732,8 +1733,11 @@ def _build_factorization_table(
     profile: str,
     factorization: str | Path | Mapping[str, npt.ArrayLike],
     tree_edges: npt.ArrayLike | None = None,
+    one_body: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """Compressed-factorization implementation behind :func:`build_table`."""
+    ob_radius, ob_passes = (2, 2 if profile != "fast" else 1) if one_body is None else (
+        int(one_body[0]), int(one_body[1]))
     started = time.perf_counter()
     brot = int(brot)
     settings = _compressed_profile_settings(profile, brot)
@@ -2029,7 +2033,8 @@ def _build_factorization_table(
         actual_offsets,
         tree,
         brot,
-        2 if profile != "fast" else 1,
+        ob_passes,
+        ob_radius,
     )
     words = np.vstack((one_words, two_words.reshape(-1, two_words.shape[-1]))).astype(
         np.int64, copy=False
@@ -2058,7 +2063,8 @@ def _build_factorization_table(
             actual_offsets,
             tree,
             brot,
-            2 if profile != "fast" else 1,
+            ob_passes,
+            ob_radius,
         )
         words = np.vstack(
             (one_words, two_words.reshape(-1, two_words.shape[-1]))
@@ -2266,6 +2272,7 @@ def build_table(
     profile: str = "balanced",
     factorization: str | Path | Mapping[str, npt.ArrayLike] | None = None,
     tree_edges: npt.ArrayLike | None = None,
+    one_body: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """Build a deterministic angle-word table for any ``(R, B, C)`` shape.
 
@@ -2278,13 +2285,17 @@ def build_table(
     ``tree_edges`` (factorization path only) replaces the official baseline
     Givens tree, e.g. ``star_tree(N, order)``; the vectors are then sign
     gauged to a non-negative root component.  ``None`` keeps the previous
-    behaviour (baseline tree, no gauge) byte for byte.
+    behaviour (baseline tree, no gauge) byte for byte.  ``one_body=(radius,
+    passes)`` (factorization path only) sets the one-body word search; ``None``
+    keeps the previous ``(2, 2)`` (``fast``: ``(2, 1)``).
     """
     if factorization is None:
-        if tree_edges is not None:
-            raise ValueError("tree_edges requires a factorization")
+        if tree_edges is not None or one_body is not None:
+            raise ValueError("tree_edges / one_body require a factorization")
         return _build_baseline_table(data_dir, brot, profile)
-    return _build_factorization_table(data_dir, brot, profile, factorization, tree_edges)
+    return _build_factorization_table(
+        data_dir, brot, profile, factorization, tree_edges, one_body
+    )
 
 
 __all__ = [
