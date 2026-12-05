@@ -564,7 +564,19 @@ Run q1 (verified):
    **official PASS** at 3 salts, `official_full`, score 910,784,205.32 = **3.6843x**,
    lambda_eff 51.6845, T 35,600, Q 495, gauged Lambda 328.42, E_gap 4.0924, J13 anc12 K6.
 
-q2 (mu 5e-7 phase): pending
+Run q2 (verified): q1 plus a third GPU LM phase at mu 5e-7.
+
+1. Steps 1-3 of q1; the third phase (mu 5e-7) starts from the mu 1e-7 checkpoint at step
+   2550: err2 6.708 mHa, lam_h2 ~165.
+2. LMQ at b8, aware 2, 40 x 20 GPU LM steps, mu 5e-7: grid err2 16.782 mHa, lam_h2 163.8.
+3. Compact table, official `evaluate`: e1 11.620, e2 16.782 mHa, Lambda 310.19,
+   lambda_eff 50.21 (predicted 3.7925x).
+4. `generate.py --factorization ... --brot 8 --batch-size auto --ancillas auto --gauge global`:
+   **official PASS** at 3 salts, `official_full`, score 875,851,148.57 = **3.8312x**,
+   lambda_eff 49.7021, T 35,600, Q 495, gauged Lambda 303.99, E_gap 4.0907, J13 anc12 K6.
+
+Each penalty step (mu 0 -> 1e-7 -> 5e-7) traded continuous headroom for Lambda: q0 (no
+penalty) 3.29x, q1 3.68x, q2 3.83x.
 
 Findings:
 
