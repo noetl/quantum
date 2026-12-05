@@ -131,7 +131,7 @@ verifier on MS-A2, 3 salts PASS: error_1 5.00, error_2 19.53 mHa, lambda_eff 49.
 T 65,340.009 (worst salt), Q 741, score 2,374,605,821.22, **1.4131x** (local). Geometric mean
 with invsqrt 11.075x and dqi 4.4959x (PR #45): **4.1284x** (local calculation).
 
-**dfthcsos round 4 (branch `feat/dfthcsos-round4`, PR pending):** same command and words as
+**dfthcsos round 4 ([PR #47](https://github.com/noetl/quantum/pull/47), merged):** same command and words as
 round 3; loader round 4 (one shared ladder for leaf pairs at any budget, extend / shrink holder
 transitions into idle ancillas, planner prices kept sets with both diff starts: 6 ancillas
 4,039 -> 3,963 Toffolis per file) plus a global per-group orthogonal column gauge of `W`/`H2_I`
@@ -141,6 +141,22 @@ words, error_1, error_2, E_gap unchanged). Official verifier on MS-A2, salts `""
 (= 2 * 7 * 3,963 + 8,794), Q 741, score 2,300,290,111.36, **1.4588x** (local; was 1.4131x).
 `submission_sha256` 5fa348c7b71aa84c2df1c7dd612ac8abdf9ec995e85374aab086cb8cd6bbcc48. Geometric
 mean with invsqrt 11.075x and dqi 4.4959x: **4.1724x** (local calculation; was 4.1284x).
+
+**dfthcsos compact (branch `feat/dfthcsos-compact-e2e`, PR pending):** a compact `(R,B,C)` =
+(16,129,44) factorization instead of the baseline shape. `generate.py --factorization T.npz`
+takes any shape (exact planner over every J, verifier-legal address order, gauge at any shape;
+`vqcc/dfthcsos_assign.py` maps the verifier's freedoms). The fit: 65-group C-truncated seed ->
+merge into 16 groups (B 129) -> 350 Levenberg-Marquardt steps (continuous err2 12.83 mHa) ->
+quantized at brot 10 on the official tree (thorough). One command regenerates it:
+`scripts/dfthcsos_compact_pipeline.sh WORK_DIR` (about 2 h at 6 BLAS threads; recipe, expected
+values and the reproducibility caveats in `tasks/dfthcsos/README.md`). Official verifier on
+MS-A2, salts `""`, `noetl-s1`, `noetl-s2` all PASS: L 2140 addresses, J 11 / 6 ancillas / K 7,
+2,127 Toffolis per (dense) file, error_1 5.13, error_2 19.68 mHa, E_gap 4.1156, gauge accepted
+(Lambda 432.92), lambda_eff 59.552, T 37,942 (= 2 * 7 * 2,127 + 8,164), Q 804, score
+1,816,668,149.27, **1.8471x** (local; was 1.4588x). `submission_sha256`
+fa19ec77a57b7899ec2425b76fac7a8b72d1330768b2835ea3b6d8c1c59d2d0f. lambda_eff is higher than the
+baseline shape's (59.6 vs 48.3), but T drops from 64,276 to 37,942. Geometric mean with invsqrt
+11.075x and dqi 4.4959x: **4.5139x** (local calculation; was 4.1724x).
 
 ## Original invsqrt generator (merged to main in PR #38)
 
