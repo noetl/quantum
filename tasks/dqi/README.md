@@ -345,6 +345,9 @@ depth and the width.  Depth 2 costs 12 qubits (1.4% on Q^2) for ~1.2% on R: not 
   The probes in `vqcc/dqi_stage2_probe.py` confirm the two facts it rests on (an evaluator `Omega'`
   from the last `L` syndromes only, and backward-recurrence erasure of dead syndromes); the
   practical static layout reaches about 108 words (Q ~1,360), not ~75; not built in this round.
+  Probe (300 shots, weights 20-35): Omega' decode 300/300, recurrence 300/300; before convergence
+  the erasure alignment is static (`L = ceil((r+1)/2)`) on 16,342 of 16,350 steps, so the
+  estimated net is ~1.3-1.45x (+~100k T for Q ~1,360).
 
 ## Cost (round 2): predicted vs measured (`build_dqi_circuit(stop_after=...)`, static counts = verifier T)
 
