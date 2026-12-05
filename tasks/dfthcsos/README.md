@@ -198,6 +198,18 @@ is legal and the zero pattern is order-invariant, so `--tree star-assign` picks 
 fixed (little endian). The address order is partly free and exactly invariant: one-body rows in
 any order; atoms within a group (with `W[rho, b, :]`) and groups (with `W[rho]`, `H2_I[rho]`).
 
+First compact result (official verifier on MS-A2, `official_full: true`, salts `""`,
+`noetl-s1`, `noetl-s2` all PASS): a `(16, 129, 44)` LM fit (continuous err2 12.83 mHa) quantized
+at brot 10 by `scripts/dfthcsos_compact_table.py` (official tree, thorough), then
+`generate.py --factorization T.npz --brot 10 --batch-size auto --ancillas auto --gauge global`.
+L = 2140 addresses (12 selection bits), J 11, 6 ancillas, K 7, 128 angle qubits, dense loaders
+of 2,127 Toffolis each. error_1 5.13 mHa, error_2 19.68 mHa, E_gap 4.1156, gauge Lambda_h2
+458.29 -> 419.85 (accepted), Lambda 432.92, lambda_eff 59.552. T_total 37,942 = 2 * 7 * 2,127 +
+8,164, Q_total 804 = 197 + 607. **Score 1,816,668,149.27 = 1.8471x** the reference
+(`submission_sha256` fa19ec77a57b7899ec2425b76fac7a8b72d1330768b2835ea3b6d8c1c59d2d0f). The same
+fit at brot 8 would give about 3.2x (Q 495: the heuristic temporary workspace halves at brot 8
+for B >= 129), but it quantizes to error_2 of about 58 mHa.
+
 ## Baseline-word results (official verifier, MS-A2, `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`)
 
 Local runs; nothing was submitted to Kaggle. Words from the organisers' baseline factorization
