@@ -176,6 +176,51 @@ class OptimizerTests(unittest.TestCase):
             self.assertLess(e1, e0)
             self.assertIn("adam_t", np.load(Path(d) / "a.npz").files)
 
+    def test_adam_interrupted_resume_equals_uninterrupted(self):
+        class Stop(Exception):
+            pass
+
+        def killer(at):
+            def log(msg):
+                if f"adam step {at} " in msg:  # dies before that step's checkpoint is written
+                    raise Stop
+            return log
+
+        with tempfile.TemporaryDirectory() as d:
+            u1, w1, e1, h1 = cm.adam_fit(self.m, self.u, self.w, 60, lr=1e-2, every=10,
+                                         ckpt=Path(d) / "full.npz", log=lambda *_: None)
+            ck = Path(d) / "cut.npz"
+            with self.assertRaises(Stop):
+                cm.adam_fit(self.m, self.u, self.w, 60, lr=1e-2, every=10, ckpt=ck,
+                            log=killer(40))
+            st = cm._load_npz(ck)
+            self.assertEqual(int(st["adam_t"]), 30)
+            self.assertEqual(int(st["adam_total"]), 60)
+            self.assertLessEqual(float(st["best_err2"]), float(st["err2"]) + 1e-12)
+            # resumed like the CLI: same --adam-steps, U/w of the file (the current iterate)
+            u2, w2, e2, h2 = cm.adam_fit(self.m, st["U"], st["w"], 60, lr=1e-2, every=10,
+                                         ckpt=ck, history=st["history"], state=st,
+                                         log=lambda *_: None)
+            np.testing.assert_array_equal(u1, u2)
+            np.testing.assert_array_equal(w1, w2)
+            self.assertEqual(e1, e2)
+            self.assertEqual([h[:2] for h in h1], [h[:2] for h in h2])
+            full, cut = cm._load_npz(Path(d) / "full.npz"), cm._load_npz(ck)
+            for k in ("U", "w", "adam_m1", "adam_m2", "adam_x", "adam_best_x", "best_U"):
+                np.testing.assert_array_equal(full[k], cut[k], err_msg=k)
+            self.assertEqual(int(cut["adam_t"]), 60)
+
+    def test_adam_legacy_state_tuple_still_works(self):
+        with tempfile.TemporaryDirectory() as d:
+            ck = Path(d) / "a.npz"
+            cm.adam_fit(self.m, self.u, self.w, 20, lr=1e-2, every=10, ckpt=ck,
+                        log=lambda *_: None)
+            st = cm._load_npz(ck)
+            u, w, e, _ = cm.adam_fit(self.m, st["U"], st["w"], 10, lr=1e-2, every=10,
+                                     state=(st["adam_m1"], st["adam_m2"], int(st["adam_t"])),
+                                     log=lambda *_: None)
+            self.assertTrue(np.isfinite(e))
+
     def test_mask_pins_components(self):
         mask = np.ones((2, 4, 6), bool)
         mask[:, :, 3] = False
@@ -219,6 +264,77 @@ class GaussNewtonTests(unittest.TestCase):
         u, w, e, hist = cm.lm_fit(self.m, self.uh, self.w, 30, every=10, log=lambda *_: None)
         self.assertLess(e, 0.1 * e0)
         self.assertEqual(len(hist), 3)
+
+    def test_lm_interrupted_resume_equals_uninterrupted(self):
+        quiet = lambda *_: None  # noqa: E731
+        with tempfile.TemporaryDirectory() as d:
+            full = {}
+            u1, w1, e1, h1 = cm.lm_fit(self.m, self.uh, self.w, 12, every=2, log=quiet,
+                                       ckpt=Path(d) / "full.npz", state_out=full)
+            ck = Path(d) / "cut.npz"
+            cm.lm_fit(self.m, self.uh, self.w, 5, every=2, log=quiet, ckpt=ck)  # "killed" at 5
+            st = cm._load_npz(ck)
+            self.assertEqual(int(st["lm_step"]), 5)
+            self.assertIn("lm_lam", st)
+            u2, w2, e2, h2 = cm.lm_fit(self.m, st["U"], st["w"], 7, every=2, log=quiet,
+                                       ckpt=ck, history=st["history"], state=st)
+            np.testing.assert_array_equal(u1, u2)
+            np.testing.assert_array_equal(w1, w2)
+            self.assertEqual(e1, e2)
+            cut = cm._load_npz(ck)
+            self.assertEqual(int(cut["lm_step"]), 12)
+            self.assertEqual(float(cut["lm_lam"]), full["lm_lam"])
+            # resuming with the damping reset (the old behaviour) is a different run
+            u3, _, _, _ = cm.lm_fit(self.m, st["U"], st["w"], 7, every=2, log=quiet)
+            self.assertFalse(np.array_equal(u1, u3))
+
+    def test_cli_lm_replay_legacy_state_and_split_resume(self):
+        """``--init resume --lm-steps N --keep-woff`` (the m16 replay) on a pre-fix state file,
+        and 3 + 3 CLI steps equal 6."""
+
+        from unittest import mock
+
+        from vqcc import dfthcsos_fit
+
+        woff = np.full((2, 2), 0.25)
+        legacy = dict(U=self.uh, w=self.w, Woff=woff, err2=1.0, history=np.zeros((0, 3)))
+
+        def run(out, steps):
+            with mock.patch.object(dfthcsos_fit, "load_target",
+                                   return_value=(None, None, self.m)), \
+                    mock.patch("builtins.print"):
+                rc = cm.main(["--data-dir", "unused", "--shape", "2,4,2", "--init", "resume",
+                              "--out", str(out), "--lm-steps", str(steps), "--lm-cg", "40",
+                              "--lbfgs-iters", "0", "--keep-woff"])
+            self.assertEqual(rc, 0)
+            return cm._load_npz(out / "state.npz")
+
+        with tempfile.TemporaryDirectory() as d:
+            a, b = Path(d) / "a", Path(d) / "b"
+            for o in (a, b):
+                o.mkdir()
+                np.savez(o / "state.npz", **legacy)
+            s6 = run(a, 6)
+            ref = cm.lm_fit(self.m, self.uh, self.w, 6, cg_iters=40, log=lambda *_: None)
+            np.testing.assert_array_equal(s6["U"], ref[0])
+            np.testing.assert_array_equal(s6["w"], ref[1])
+            np.testing.assert_array_equal(s6["Woff"], woff)
+            self.assertEqual(int(s6["lm_step"]), 6)
+            run(b, 3)
+            s33 = run(b, 3)
+            np.testing.assert_array_equal(s33["U"], s6["U"])
+            np.testing.assert_array_equal(s33["w"], s6["w"])
+            self.assertEqual(float(s33["lm_lam"]), float(s6["lm_lam"]))
+            self.assertEqual(int(s33["lm_step"]), 6)
+
+    def test_lm_state_without_new_keys_starts_fresh(self):  # pre-fix state files
+        quiet = lambda *_: None  # noqa: E731
+        legacy = {"U": self.uh, "w": self.w, "Woff": np.zeros((2, 2)), "err2": 1.0,
+                  "history": np.zeros((0, 3))}
+        a = cm.lm_fit(self.m, self.uh, self.w, 6, every=3, log=quiet, state=legacy)
+        b = cm.lm_fit(self.m, self.uh, self.w, 6, every=3, log=quiet)
+        np.testing.assert_array_equal(a[0], b[0])
+        self.assertEqual(a[2], b[2])
 
 
 class CostAndSparsityTests(unittest.TestCase):
