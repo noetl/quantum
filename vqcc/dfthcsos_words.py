@@ -794,6 +794,7 @@ def progressive_quantize_factorization(
     *,
     stages: int = 8,
     refit_iterations: int = 3,
+    freeze_zero_tol: float | None = None,
 ) -> ProgressiveFit:
     """Freeze sensitive angle words in stages with a continuous joint refit.
 
@@ -802,6 +803,10 @@ def progressive_quantize_factorization(
     row. At every stage the selected words are fixed exactly while all other
     continuous angles *and all weights* are refitted against true
     ``error_2``. Candidate order and iteration counts are fixed.
+
+    ``freeze_zero_tol`` (``None``: off, the previous behaviour) freezes every angle with
+    ``|theta/pi| <= freeze_zero_tol`` at word 0 before the first stage, so intended zeros
+    (sparse vectors on a star tree) stay exactly zero through the refits.
     """
     ideal = np.asarray(two_body_vectors, dtype=np.float64)
     current_weights = np.asarray(weights, dtype=np.float64).copy()
@@ -812,8 +817,11 @@ def progressive_quantize_factorization(
     angles = vectors_to_angles(ideal.reshape(-1, ideal.shape[-1]), edges)
     frozen = np.zeros_like(angles, dtype=bool)
     frozen_words = np.zeros_like(angles, dtype=np.int64)
-    num_stages = max(1, min(int(stages), angles.size))
-    batch = (angles.size + num_stages - 1) // num_stages
+    if freeze_zero_tol is not None:
+        frozen = np.abs(angles) <= float(freeze_zero_tol)
+        angles[frozen] = 0.0
+    num_stages = max(1, min(int(stages), int((~frozen).sum()) or 1))
+    batch = (int((~frozen).sum()) + num_stages - 1) // num_stages
     scale = 1 << (int(brot) - 1)
     total_iterations = 0
     total_evaluations = 0
@@ -1723,12 +1731,14 @@ def _build_factorization_table(
     brot: int,
     profile: str,
     factorization: str | Path | Mapping[str, npt.ArrayLike],
+    tree_edges: npt.ArrayLike | None = None,
 ) -> dict[str, Any]:
     """Compressed-factorization implementation behind :func:`build_table`."""
     started = time.perf_counter()
     brot = int(brot)
     settings = _compressed_profile_settings(profile, brot)
     baseline, _, _, _, tree = _build_inputs(data_dir)
+    explicit_tree = tree_edges is not None
     verifier_root = Path(data_dir).expanduser().resolve() / "verifiers"
     loaded_params = load_factorization_arrays(factorization)
     params = _complete_submission_arrays(loaded_params)
@@ -1739,6 +1749,11 @@ def _build_factorization_table(
     inputs = verifier.load_inputs(params)
     ideal = np.asarray(params["U"], dtype=np.float64)
     ideal /= np.linalg.norm(ideal, axis=2, keepdims=True)
+    if explicit_tree:
+        tree = validate_tree(tree_edges, ideal.shape[-1])
+        # Sign gauge (u and -u give the same projector): a non-negative root component makes
+        # an exactly zero component decode to a zero word on a star tree rooted at 0.
+        ideal = np.where(ideal[..., :1] < 0, -ideal, ideal)
     if ideal.shape[-1] != len(tree) + 1:
         raise ValueError(
             f"factorization has N={ideal.shape[-1]}, but the official tree has N={len(tree) + 1}"
@@ -1755,7 +1770,21 @@ def _build_factorization_table(
         inputs.ref["tei"],
         stages=int(settings["stages"]),
         refit_iterations=int(settings["stage_iters"]),
+        freeze_zero_tol=1e-12 if explicit_tree else None,
     )
+    zero_words = None
+    if explicit_tree:
+        zero_words = np.abs(
+            vectors_to_angles(ideal.reshape(-1, ideal.shape[-1]), tree)
+        ).reshape(*ideal.shape[:2], ideal.shape[-1] - 1) <= 1e-12
+
+    def keep_zeros(candidate: IntArray) -> IntArray:
+        candidate = np.asarray(candidate, dtype=np.int64)
+        if zero_words is None or not zero_words.any():
+            return candidate
+        candidate = candidate.copy()
+        candidate[zero_words] = 0
+        return candidate
 
     def decode(two_words: IntArray) -> FloatArray:
         return words_to_vectors(
@@ -1807,6 +1836,7 @@ def _build_factorization_table(
                 passes=1,
             )
 
+    projected_words = keep_zeros(projected_words)
     global_iters = int(settings["global_iters"])
     two_vectors, fitted, fitted_error = globally_fit(
         progressive.words, progressive.weights, global_iters
@@ -1840,6 +1870,10 @@ def _build_factorization_table(
             max_changes=int(settings["max_word_changes"]),
         )
         if word_fit.changes:
+            word_fit = GlobalWordFit(
+                words=keep_zeros(word_fit.words), error_2=word_fit.error_2,
+                rounds=word_fit.rounds, changes=word_fit.changes,
+            )
             trial_vectors, trial_weights, trial_error = globally_fit(
                 word_fit.words, fitted, max(6, global_iters // 2)
             )
@@ -2231,6 +2265,7 @@ def build_table(
     brot: int,
     profile: str = "balanced",
     factorization: str | Path | Mapping[str, npt.ArrayLike] | None = None,
+    tree_edges: npt.ArrayLike | None = None,
 ) -> dict[str, Any]:
     """Build a deterministic angle-word table for any ``(R, B, C)`` shape.
 
@@ -2239,10 +2274,17 @@ def build_table(
     ``U, w, Woff`` or submission coordinates ``U, W, H2_I``. The generic
     compressed-factorization optimizer is implemented separately so changes
     to it cannot perturb the published baseline table fingerprints.
+
+    ``tree_edges`` (factorization path only) replaces the official baseline
+    Givens tree, e.g. ``star_tree(N, order)``; the vectors are then sign
+    gauged to a non-negative root component.  ``None`` keeps the previous
+    behaviour (baseline tree, no gauge) byte for byte.
     """
     if factorization is None:
+        if tree_edges is not None:
+            raise ValueError("tree_edges requires a factorization")
         return _build_baseline_table(data_dir, brot, profile)
-    return _build_factorization_table(data_dir, brot, profile, factorization)
+    return _build_factorization_table(data_dir, brot, profile, factorization, tree_edges)
 
 
 __all__ = [

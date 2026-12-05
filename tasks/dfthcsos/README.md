@@ -16,7 +16,84 @@ heuristic(R, B, C, brot)` and `Q_total = 90 + J * brot + max(544, angles_temp)` 
 shape (`R, B, C = 65, 60, 60`). Constraints: every ANGLE_k has at most 128 qubits, `error_1,
 error_2 <= 20 mHa`, `Lambda > 49.0`, `E_gap > 3.914898`.
 
-## Headline result: 1.4588x the reference
+## Headline result: 1.8471x the reference (compact factorization)
+
+```
+DATA=/path/to/competition-data scripts/dfthcsos_compact_pipeline.sh ~/scratch/dfthcsos-compact
+```
+
+A compact `(R, B, C)` = (16, 129, 44) factorization replaces the baseline shape (65, 60, 30):
+L = 2140 addresses instead of 3976, so each dense angle file costs 2,127 Toffolis instead of
+3,963. Official verifier on MS-A2 (`official_full: true`, salts `""`, `noetl-s1`, `noetl-s2` all
+PASS): brot 10, J 11, 6 ancillas, K 7, 128 angle qubits (12 + 110 + 6); error_1 5.129 mHa,
+error_2 19.677 mHa, E_gap 4.11556, gauge Lambda_h2 458.29 -> 419.85 (accepted), Lambda 432.9208,
+lambda_eff 59.5524; T_total 37,942 = 2 * 7 * 2,127 + 8,164, Q_total 804 = 197 + 607; **score
+1,816,668,149.27 = 1.8471x** the reference 3,355,599,588.3155 (was 2,300,290,111.36 = 1.4588x,
+PR #47). `submission_sha256` fa19ec77a57b7899ec2425b76fac7a8b72d1330768b2835ea3b6d8c1c59d2d0f,
+`submitted_weights_sha256` 8e8a10453fcd94f59e6d0bbdf68b69bbed79f99774311c7caa3d22bb32aaec06.
+lambda_eff is worse than at the baseline shape (59.55 vs 48.30), but T_total drops by 41%.
+
+### Recipe (`scripts/dfthcsos_compact_pipeline.sh`)
+
+Every step is code in this repository. Outputs go to `WORK_DIR`, which must be outside the
+repository (they are derived from the licensed data). BLAS/OpenMP threads are pinned by
+`THREADS` (default 6), and finished steps are skipped on a restart. Steps are recognised by
+file name only (no manifest), so use a fresh `WORK_DIR` for a clean reproduction. Expected values come from
+the verified run. Wall times are from MS-A2 at 6 threads, with the machine shared.
+
+| step | command (inside the script) | expected | wall |
+| --- | --- | --- | --- |
+| 1 seed | `scripts/dfthcsos_compress.py --C 30 --targets "" --save-iters 1500 --maxcor 30`: organisers' baseline (65,60,60), per-group SVD truncation to C 30, joint L-BFGS | err2 16.133 -> 20.112 (truncated) -> **16.165** mHa, `comp_R65_C30.npz` | ~17 min |
+| 2 merge | `python -m vqcc.dfthcsos_compact --shape 16,129,44 --init merge --src comp_R65_C30.npz --lbfgs-iters 0`, then `state.npz = init.npz` | pursuit 1351.185, rank-44 core 2929.427, w-only 300 it **758.402** mHa | ~10 min |
+| 3 LM | `... --init resume --lm-steps 350 --lm-cg 60 --lbfgs-iters 0 --keep-woff` | step 10 33.18, 100 17.149, 200 14.543, 300 13.286, **350 12.829** mHa (continuous) | ~76 min |
+| 4 table | `scripts/dfthcsos_compact_table.py state_s350.npz --brot 10 --tree official --profile thorough` | error_1 5.129, error_2 **19.677** mHa, Lambda 471.354, E_gap 4.1156 | ~7.5 min |
+| 5 generate | `tasks/dfthcsos/generate.py --factorization table.npz --brot 10 --batch-size auto --ancillas auto --gauge global` | J 11 / anc 6 / K 7, T 37,942, Q 804, score 1,816,668,149.27 (3 salts) | ~5 min |
+
+How the verified run was actually made: step 1 by a research prototype of
+`vqcc.dfthcsos_fit.compress` (same algorithm, loss and truncation, bit for bit; its L-BFGS
+memory was most likely 30, since the prototype file was edited to 50 after the seed was written,
+and memory 30 reproduces err2 to 0.001 mHa); steps 2 and 3 by
+`vqcc.dfthcsos_compact` at the dfth5 research code, whose fit path is the one in this branch (the
+only later changes are in pruning and address ordering, which this run does not use). Step 2 was
+started with `--lbfgs-iters 20000` and stopped after the init; `init.npz` was copied to
+`state.npz`, which the script does with `--lbfgs-iters 0`. Step 3 ran as a 4000-step job, and
+its step-350 checkpoint (written every 10 steps, Woff carried over from the init) was quantized.
+`--keep-woff` makes a 350-step run save exactly that checkpoint. Steps 4 and 5 ran with this
+branch's code.
+
+### Reproducing: what is and is not bit-exact
+
+* **Steps 4 and 5 are bit-exact from the checkpoint.** Re-quantizing the verified run's
+  step-350 checkpoint at this branch's head gives a byte-identical table (`words`, `tree_edges`,
+  `W`, `H2_I`), and `generate.py` on it reproduces `submission_sha256` fa19ec77... (3 salts PASS,
+  MS-A2, 6 threads). The BLAS threads are pinned by the pipeline script (`THREADS`); `generate.py`
+  pins them itself only on the `--c-truncate` path.
+* **Steps 2 and 3 are bit-exact from the seed.** Starting from the verified run's own seed file,
+  the merge init at this head is identical (`U`, `w`, `Woff` equal, w-only 758.4019 mHa), and LM
+  step 10 gives 33.1818 mHa, as in the original log.
+* **Step 1 is not bit-exact.** The loss, gradient and C truncation equal the prototype's
+  bit for bit, but 1500 L-BFGS iterations magnify last-bit differences (BLAS threads and build,
+  machine). A re-run gives seed err2 16.166 mHa instead of 16.165. The merge clusters then change,
+  and the fit follows a different trajectory. So a reviewer will not get hash fa19ec77...
+  from scratch: that hash belongs to the specific verified run. The run is reproducible from its
+  checkpoint (above), not from the data alone.
+* **But a fresh run lands feasible**, and two fresh end-to-end runs of the script both passed the
+  official verifier (MS-A2, 6 threads, `official_full: true`, 3 salts):
+
+| seed (step 1) | LM 350 err2 | table error_1 / error_2 | lambda_eff | score | ratio | `submission_sha256` |
+| --- | --- | --- | --- | --- | --- | --- |
+| verified run, 16.165 | 12.829 | 5.129 / 19.677 | 59.552 | 1,816,668,149.27 | **1.8471x** | fa19ec77... |
+| script as committed (memory 30), 16.166 | 13.233 | 5.438 / 19.042 | 56.437 | 1,721,619,193.64 | 1.9491x | b1328c81... |
+| memory 50, 16.138 | 12.944 | 5.037 / 19.625 | 62.295 | 1,900,343,898.32 | 1.7658x | 21247801... |
+
+  Every run has J 11 / 6 ancillas / K 7, T 37,942, Q 804, so only lambda_eff (Lambda after the
+  gauge) moves. The score varies by about +-6% with the seed's last bits, and error_2 stayed
+  0.3-1.0 mHa under the limit. The headline stays at the verified 1.8471x run. The 1.9491x
+  from the committed script is an equally official local result that a later round can adopt.
+  Measured wall times of the fresh runs (machine shared, load ~35 on 32 cores): seed 17-25 min,
+  merge 7 min, LM 85-90 min, table 8-9 min, generate 4-8 min; about 2 h in total.
+
+### Previous headline: 1.4588x (PR #47, round 4)
 
 ```
 python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \
@@ -167,6 +244,51 @@ Quantizer sweep (`--profile balanced`, `scripts/dfthcsos_words_sweep.py`):
 Earlier steps: brot 10 J 10 via a pre-polish npz 1.1951x; baseline12 J 9 / 8 ancillas 1.0512x;
 baseline12 J 8 1.0000x (the tables below).
 
+## Compact factorizations: the end-to-end circuit path (any shape)
+
+```
+python scripts/dfthcsos_compact_table.py STATE.npz --brot 10 --out T.npz      # quantize + price
+python scripts/dfthcsos_compact_table.py T.npz --price-only --brot 10 --gauge-starts 20 --out /dev/null
+python scripts/dfthcsos_circuit_check.py T.npz --brot 10     # official simulator, any err2
+python tasks/dfthcsos/generate.py --factorization T.npz --brot 10 \
+    --batch-size auto --ancillas auto --gauge global          # official verifier, 3 salts
+```
+
+`--factorization PATH` takes any `(R, B, C)`: `W`/`H2_I` (or research `w`/`Woff`), `tree_edges`,
+and `words`/`angle_words`, or `U` to quantize with `build_table`. The selection width and the
+address count follow the shape, the heuristic is the official `SpinFreeData_V1` at that shape,
+and the planner is exact by default (`vqcc/dfthcsos_plan.table_exact`: every `J` from 1 to 75,
+so small `J` / many files are included; the ancilla budget is `min(cap room, heuristic
+temporary)` because those ancillas cost no qubits; every feasible `J` is priced by the exact
+counting model, each in its best verifier-legal row order, before one is chosen; `--exact-top N`
+turns this into a screened search that exact-prices only the best `N` estimates).
+`--address-order optimize` (the default here) keeps the optimized row order below when the exact
+model says it is cheaper. `--gauge global` gauges
+any shape. The `--words` paths keep their old defaults (calibrated planner, given row order, gauge
+only for codex), so the headline command is unchanged.
+
+What the official verifier leaves free (`vqcc/dfthcsos_assign.py`, from `scoreinfra/circuits.py`
+and `dfthc_math.py`): file `k` must load `batch[k-1] ^ batch[k]`, where a batch is `J` consecutive
+angle columns. So the grouping and the `word_j` slots are set only by the column order, which is
+the `tree_edges` order. Permuting the edges changes the decode (Givens rotations that share a
+vertex do not commute), so it is not free after quantization. On a star tree, though, every order
+is legal and the zero pattern is order-invariant, so `--tree star-assign` picks the order
+(`order_slots`: greedy plus swaps on `sum_k |S_{k-1} u S_k|`) before quantizing. Bit order is
+fixed (little endian). The address order is partly free and exactly invariant: one-body rows in
+any order; atoms within a group (with `W[rho, b, :]`) and groups (with `W[rho]`, `H2_I[rho]`).
+
+First compact result (official verifier on MS-A2, `official_full: true`, salts `""`,
+`noetl-s1`, `noetl-s2` all PASS): a `(16, 129, 44)` LM fit (continuous err2 12.83 mHa) quantized
+at brot 10 by `scripts/dfthcsos_compact_table.py` (official tree, thorough), then
+`generate.py --factorization T.npz --brot 10 --batch-size auto --ancillas auto --gauge global`.
+L = 2140 addresses (12 selection bits), J 11, 6 ancillas, K 7, 128 angle qubits, dense loaders
+of 2,127 Toffolis each. error_1 5.13 mHa, error_2 19.68 mHa, E_gap 4.1156, gauge Lambda_h2
+458.29 -> 419.85 (accepted), Lambda 432.92, lambda_eff 59.552. T_total 37,942 = 2 * 7 * 2,127 +
+8,164, Q_total 804 = 197 + 607. **Score 1,816,668,149.27 = 1.8471x** the reference
+(`submission_sha256` fa19ec77a57b7899ec2425b76fac7a8b72d1330768b2835ea3b6d8c1c59d2d0f). The same
+fit at brot 8 would give about 3.2x (Q 495: the heuristic temporary workspace halves at brot 8
+for B >= 129), but it quantizes to error_2 of about 58 mHa.
+
 ## Baseline-word results (official verifier, MS-A2, `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`)
 
 Local runs; nothing was submitted to Kaggle. Words from the organisers' baseline factorization
@@ -273,6 +395,11 @@ The per-group orthogonal column gauge of `[w_r ; w_B,r]` was published by manwit
 Barlow, who credits Alex Chilton and haideptry; group dropping with a refit after each drop is
 Ahmed Berat Ozer's technique; the arbitrary-shape quantizer (`build_table(factorization=...)`) is
 Codex's. The SVD truncation, the w-only refit, the packed loss and the pipeline are our own code.
+The compact headline also uses two published ideas, in our own implementation: merging groups
+so that B >= 129, which is Michael Rustad's observation (it halves the inner-QROAM temporary
+register at brot 8; at brot 10 it only sets the shape), and progressive quantization with a refit
+of the remaining continuous variables after each freeze stage (Ahmed Berat Ozer). The merge
+init, the Levenberg-Marquardt fit (`vqcc/dfthcsos_compact.py`) and the pipeline script are ours.
 
 ## Originality and data provenance
 
@@ -315,7 +442,7 @@ Word tables and auto parameters:
 # --profile is fast | balanced | thorough (default balanced, anything else is refused)
 python tasks/dfthcsos/generate.py --words codex --profile balanced --brot 10 \
     --batch-size auto --ancillas auto
-# 1.4588x (headline, round 4; 1.4131x in PR #46, 1.2932x with the PR #43 loader): C-truncated
+# 1.4588x (PR #47 headline, round 4; 1.4131x in PR #46, 1.2932x with the PR #43 loader): C-truncated
 # factorization; --save-table keeps the final table; --gauge global (default, --gauge-starts 20)
 # rotates W/H2_I per group to lower Lambda (words and errors unchanged), --gauge off skips it
 python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \
@@ -399,7 +526,9 @@ checkpoint resumes on the GPU and a GPU checkpoint resumes on the CPU (checked b
   enough room to pay for the lost quality elsewhere.
 * **Smaller R*B is the big lever** but needs a much better continuous factorization first.
 * **brot 8 with B >= 129** (merging groups) halves the inner-QROAM temporary register (Michael
-  Rustad's observation); not tried.
+  Rustad's observation). The (16,129,44) fit would score about 3.2x at brot 8 (Q 495), but it
+  quantizes to error_2 of about 58 mHa: it needs quantization-aware fitting, not a longer
+  continuous fit. brot 9 on the same fit gives error_2 32.2 mHa (1.89x if it were feasible).
 * Cheaper loaders for the same table (round 3 brought 6 ancillas from 4,704 to 4,039; the floor
   at 11 ancillas moved from 3,974 to 3,963).
 

@@ -101,6 +101,23 @@ T 637,226, eps+ 8.66e-4, R 1.19126, score 5,435,912,212,891.75, **4.4959x** the 
 Circuit sha256 `7a359348a6963839fade2fe70ca380bab8b675b183205876a96970cda2fbca0a`. Nothing
 submitted.
 
+Round 4 (branch `feat/dqi-round4`, PR #49): slot-free Berlekamp-Massey (signed length
+counter `D = r - 2L`, tie -> replace, `Lam_0 * delta = 1` so no `b`, reverse-recoverable replace
+flag, one-word push stack, adaptive windows; `vqcc/dqi_slotfree_model.py`), so the 910 slot/flag
+garbage qubits are gone.  Local official run on MS-A2 (`official_full: true`, 3 salts, 102,400
+shots each): Q 1,770, T 676,398, value errors 2 / 5 / 2 (salts `""` / `noetl-s1` /
+`noetl-s2`), 0 phase errors, worst-salt score 2,570,675,845,609.32, **9.5070x** the reference.
+The value errors are a documented approximation (push-stack depth 1; 3.2e-5 per shot measured on
+10^6 verifier-distributed shots).  "0 phase errors" is the verifier's classification: a phase
+error is counted only on value-clean shots, and a value-dirty shot can also carry a phase fault.
+The exact slot-free decoder needs stack depth t - 1 = 34 (proven and tight; depth 2 is NOT exact,
+Codex counterexample): `DqiParams(**SLOTFREE_EXACT)`, Q 2,167, T 790,214; one official run at
+the default salt: 0 / 0 errors, 5.53x (not a candidate; exact circuit sha256 `d2a92e3d...448a1`).
+Default (approximate) circuit sha256
+`21c6b04dc314e3bff960ea7966e8b1db1aa2e00fa4ef597fa6a957205c592db1`. Nothing submitted.
+`DqiParams(**ROUND3B)` rebuilds main.  Geometric mean with invsqrt 11.0899x (PR #48, merged) and dfthcsos
+1.4588x (PR #47, merged): **5.3578x** (local calculation; main before this PR: 4.1743x).
+
 ## Original dfthcsos generator (merged to main in PR #40)
 
 `tasks/dfthcsos/generate.py` builds our own `ANGLE_k` loaders (`vqcc/dfthcsos_qrom.py`: unary
@@ -129,9 +146,9 @@ Toffolis per file at 6 ancillas 4,704 -> 4,039, at 11 ancillas 3,974 -> 3,963) m
 planner pick J 11 / 6 ancillas / K 7 (128 angle qubits) instead of J 10 / 11 / K 8. Official
 verifier on MS-A2, 3 salts PASS: error_1 5.00, error_2 19.53 mHa, lambda_eff 49.0449 (unchanged),
 T 65,340.009 (worst salt), Q 741, score 2,374,605,821.22, **1.4131x** (local). Geometric mean
-with invsqrt 11.075x and dqi 4.4959x (PR #45): **4.1284x** (local calculation).
+with invsqrt 11.0899x and dqi 4.4959x (PR #45): **4.1302x** (local calculation).
 
-**dfthcsos round 4 (branch `feat/dfthcsos-round4`, PR pending):** same command and words as
+**dfthcsos round 4 ([PR #47](https://github.com/noetl/quantum/pull/47), merged):** same command and words as
 round 3; loader round 4 (one shared ladder for leaf pairs at any budget, extend / shrink holder
 transitions into idle ancillas, planner prices kept sets with both diff starts: 6 ancillas
 4,039 -> 3,963 Toffolis per file) plus a global per-group orthogonal column gauge of `W`/`H2_I`
@@ -140,7 +157,28 @@ words, error_1, error_2, E_gap unchanged). Official verifier on MS-A2, salts `""
 `noetl-s2` all PASS: J 11 / 6 ancillas / K 7, Lambda 289.6334, lambda_eff 48.2965, T 64,276
 (= 2 * 7 * 3,963 + 8,794), Q 741, score 2,300,290,111.36, **1.4588x** (local; was 1.4131x).
 `submission_sha256` 5fa348c7b71aa84c2df1c7dd612ac8abdf9ec995e85374aab086cb8cd6bbcc48. Geometric
-mean with invsqrt 11.075x and dqi 4.4959x: **4.1724x** (local calculation; was 4.1284x).
+mean with invsqrt 11.075x and dqi 4.4959x: **4.1724x** (local calculation; was 4.1284x). With invsqrt
+11.0899x (round 3, PR #48): **4.1743x** (local calculation).
+
+**dfthcsos compact ([PR #50](https://github.com/noetl/quantum/pull/50), branch `feat/dfthcsos-compact-e2e`):** a compact `(R,B,C)` =
+(16,129,44) factorization instead of the baseline shape. `generate.py --factorization T.npz`
+takes any shape (exact planner over every J, verifier-legal address order, gauge at any shape;
+`vqcc/dfthcsos_assign.py` maps the verifier's freedoms). The fit: 65-group C-truncated seed ->
+merge into 16 groups (B 129) -> 350 Levenberg-Marquardt steps (continuous err2 12.83 mHa) ->
+quantized at brot 10 on the official tree (thorough). One command regenerates it:
+`scripts/dfthcsos_compact_pipeline.sh WORK_DIR` (about 2 h at 6 BLAS threads; recipe, expected
+values and the reproducibility caveats in `tasks/dfthcsos/README.md`: the table + generate
+steps are bit-exact from the verified checkpoint, the seed is not, and two fresh end-to-end runs
+both passed officially at 1.9491x and 1.7658x). Official verifier on
+MS-A2, salts `""`, `noetl-s1`, `noetl-s2` all PASS: L 2140 addresses, J 11 / 6 ancillas / K 7,
+2,127 Toffolis per (dense) file, error_1 5.13, error_2 19.68 mHa, E_gap 4.1156, gauge accepted
+(Lambda 432.92), lambda_eff 59.552, T 37,942 (= 2 * 7 * 2,127 + 8,164), Q 804, score
+1,816,668,149.27, **1.8471x** (local; was 1.4588x). `submission_sha256`
+fa19ec77a57b7899ec2425b76fac7a8b72d1330768b2835ea3b6d8c1c59d2d0f. lambda_eff is higher than the
+baseline shape's (59.6 vs 48.3), but T drops from 64,276 to 37,942. Geometric mean with invsqrt
+11.075x and dqi 4.4959x: **4.5139x** (local calculation; was 4.1724x). With invsqrt
+11.0899x (PR #48, merged) and dqi 9.5070x (PR #49, merged): **5.7963x** (local calculation = cbrt(11.0899 x
+9.5070 x 1.8471); main before this PR: 5.3578x).
 
 ## Original invsqrt generator (merged to main in PR #38)
 
@@ -171,10 +209,12 @@ design of PR #38.
 (balanced +-1 digits, rounding to nearest, own Gidney adder, no `tmp` register), frozen
 table, `f = (28, 27, 24)`. Official local run via `generate.py` on the AMD box
 (`official_full: true`), PASS on `""`, `noetl-s1`, `noetl-s2` (200,540,928 shots each):
-Q 103, Toffoli 1578, 34 rotations, `rotation_eps` 3.342660075237009e-13,
-`toffoli_equivalent` 1820.5737664548376, score **187519.09794484827**, worst error /
-tolerance 0.9027, **11.075x** better than the reference. Circuit sha256 (Linux)
-`706e487d...ed73fde`, canonical fingerprint `118df873...319eb72`. The variants table is in
+Q 103, Toffoli 1578, 34 rotations, `rotation_eps` 4.773528974151527e-13 (round 3),
+`toffoli_equivalent` 1818.1268429227503, score **187267.06482104328**, worst error /
+tolerance 0.9027 (0.9026934), reaction depth 799, **11.0899x** better than the reference. Circuit sha256 (Linux)
+`096b972509146552b6a843c070838cc4fa6af6dd76595651ab00b71c48f96d7b`, canonical fingerprint
+`b5299c773ac65e02ff7dc65e0b2f0e7af3eab6071f684fa9376b86943218683c`. (History, PR #42 run: `rotation_eps`
+3.342660075237009e-13, `toffoli_equivalent` 1820.5737664548376, score 187519.09794484827, 11.075x.) The variants table is in
 `tasks/invsqrt/README.md`. The generators now publish atomically (`publish_pair`), and the
 canonical fingerprint parser handles conditional bit writers. Local only: nothing was
 submitted or pushed. It is original

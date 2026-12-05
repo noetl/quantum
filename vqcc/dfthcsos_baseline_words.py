@@ -227,6 +227,71 @@ def load_words_npz(path, brot: int) -> dict:
     return table
 
 
+def load_factorization_npz(path, brot: int, data_dir=None, profile: str = "thorough",
+                           quantize=None) -> dict:
+    """Load an arbitrary-shape factorization npz for ``generate.py --factorization``.
+
+    Accepted keys: the weights as ``W`` (R, B, C) + ``H2_I`` (R, C) (submission coordinates) or
+    ``w`` + ``Woff`` (research coordinates of ``vqcc.dfthcsos_compact``; ``H2_I = Woff + sum_b w``);
+    ``tree_edges`` (75, 2); optionally ``words``/``angle_words`` (76 + R*B, 75) and ``brot``
+    (must equal ``brot`` when present); ``U`` (R, B, 76); ``H1_I``/``Hsym_lower`` are ignored
+    (the verifier uses the baseline's shift).  With words the table is used as is; without, the
+    two-body vectors ``U`` are quantized by ``quantize(fac, tree_edges)`` (default
+    ``vqcc.dfthcsos_words.build_table(data_dir, brot, profile, factorization=..., tree_edges=...)``,
+    the official tree when the file has none).  Returns the ``load_words_npz`` layout plus
+    ``source`` and, when quantized, the table metrics.
+    """
+
+    path = Path(path)
+    with np.load(path, allow_pickle=False) as z:
+        files = set(z.files)
+        arr = {k: np.array(z[k]) for k in files}
+    if "words" in arr and "angle_words" in arr and not np.array_equal(arr["words"],
+                                                                       arr["angle_words"]):
+        raise ValueError(f"{path} has both 'words' and 'angle_words' and they differ")
+    if "brot" in arr:
+        file_brot = int(np.asarray(arr["brot"]).reshape(-1)[0])
+        if file_brot != brot:
+            raise ValueError(f"{path} was built for brot {file_brot}, but --brot is {brot}")
+    if "W" in arr and "H2_I" in arr:
+        w = np.asarray(arr["W"], dtype=np.float64)
+        h2 = np.asarray(arr["H2_I"], dtype=np.float64)
+    elif "w" in arr and "Woff" in arr:
+        w = np.asarray(arr["w"], dtype=np.float64)
+        h2 = np.asarray(arr["Woff"], dtype=np.float64) + w.sum(axis=1)
+    else:
+        raise ValueError(f"{path} needs W + H2_I (or w + Woff)")
+    if w.ndim != 3 or h2.shape != (w.shape[0], w.shape[2]):
+        raise ValueError(f"{path}: W shape {w.shape} / H2_I shape {h2.shape} are not (R,B,C)/(R,C)")
+    words = arr.get("words", arr.get("angle_words"))
+    tree = arr.get("tree_edges")
+    if words is not None:
+        if tree is None:
+            raise ValueError(f"{path} has words but no tree_edges")
+        return {"words": np.asarray(words), "tree_edges": np.asarray(tree),
+                "W": w.astype(np.float32), "H2_I": h2.astype(np.float32),
+                "metrics": {"source": "factorization-npz (words given)"},
+                "source": "words"}
+    if "U" not in arr:
+        raise ValueError(f"{path} has neither words nor U (nothing to quantize)")
+    u = np.asarray(arr["U"], dtype=np.float64)
+    if u.shape != (w.shape[0], w.shape[1], NUM_ANGLES + 1):
+        raise ValueError(f"{path}: U shape {u.shape} != (R, B, {NUM_ANGLES + 1})")
+    fac = {"U": u, "w": w, "Woff": h2 - w.sum(axis=1)}
+    if quantize is None:
+        from vqcc import dfthcsos_words  # lazy: heavy
+
+        def quantize(fac, tree_edges):
+            return dfthcsos_words.build_table(data_dir, brot, profile, factorization=fac,
+                                              tree_edges=tree_edges)
+    table = quantize(fac, None if tree is None else np.asarray(tree, dtype=np.int64))
+    return {"words": np.asarray(table["words"]), "tree_edges": np.asarray(table["tree_edges"]),
+            "W": np.asarray(table["W"], dtype=np.float32),
+            "H2_I": np.asarray(table["H2_I"], dtype=np.float32),
+            "metrics": dict(table.get("metrics", {}), source="factorization-npz (quantized)"),
+            "source": "quantized"}
+
+
 def build_submission_weights(table: dict, brot: int, base: dict[str, np.ndarray]) -> dict:
     """Submission arrays from a validated table: decoded ``U`` plus the baseline's one-body data."""
 
@@ -238,10 +303,31 @@ def build_submission_weights(table: dict, brot: int, base: dict[str, np.ndarray]
 
 
 def get_table(data_dir, brot: int, method: str = "baseline12", profile: str = "default",
-              words_npz=None, c_truncate=None, c_refit_iters: int = 600) -> dict:
-    """``get_words`` plus provenance: ``words``, ``tree_edges``, ``weights``, ``info`` dict."""
+              words_npz=None, c_truncate=None, c_refit_iters: int = 600,
+              factorization=None, quantize=None) -> dict:
+    """``get_words`` plus provenance: ``words``, ``tree_edges``, ``weights``, ``info`` dict.
+
+    ``factorization`` (a path, see :func:`load_factorization_npz`) replaces ``method`` and
+    ``words_npz``; ``quantize`` is its optional quantizer (tests)."""
 
     data_dir = Path(data_dir)
+    if factorization is not None:
+        if words_npz is not None or c_truncate is not None:
+            raise ValueError("--factorization excludes --words-npz and --c-truncate")
+        base = load_baseline(data_dir)
+        table = load_factorization_npz(factorization, brot, data_dir, profile, quantize)
+        info = {"method": "factorization", "factorization_npz": str(factorization),
+                "factorization_source": table["source"]}
+        if table["source"] == "quantized":
+            info["profile"] = profile
+        clean = validate_table(table, brot, base)
+        info["metrics"] = _jsonable(table.get("metrics", {}))
+        info.update(table_fingerprint(clean["words"], clean["tree_edges"], clean["W"],
+                                      clean["H2_I"]))
+        info.update(factorization_info(clean["W"], clean["H2_I"]))
+        weights = build_submission_weights(clean, brot, base)
+        return {"words": clean["words"], "tree_edges": clean["tree_edges"],
+                "weights": weights, "info": info}
     if method not in METHODS:
         raise ValueError(f"unknown words method {method!r}; choose from {METHODS}")
     if words_npz is not None and method == "codex":
