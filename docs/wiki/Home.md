@@ -6,7 +6,7 @@ Home for the NoETL entry in
 > **Status, 2026-11-20:** our optimizer scores ≈ 1.0013 (invsqrt 1.0039×,
 > Kaggle-measured; dqi and dfthcsos at reference). The portfolio pipeline
 > wraps other authors' public circuits for ≈ 28× (ranking only, not
-> prize-eligible). Submission status: account `kadyapam` has 12 submissions: 8 in October from public notebooks, made by Dimitri outside this repo (best 21.37712, Kaggle), and 4 in December of this repo's original-generator packages (refs 59333805, 59366385, 59381997, 59386615; best December public score 6.02943, submission 4, ref 59386615; previous best 5.80839, submission 3). The Track A and Track B packages have not been submitted. Dashboard: **[Status](Status)** ·
+> prize-eligible). Submission status: account `kadyapam` has 13 submissions: 8 in October from public notebooks, made by Dimitri outside this repo (best 21.37712, Kaggle), and 5 in December of this repo's original-generator packages (refs 59333805, 59366385, 59381997, 59386615, 59396549; best December submission: submission 5, ref 59396549, public score PUBLIC_SCORE_PENDING; previous best 6.02943, submission 4). The Track A and Track B packages have not been submitted. Dashboard: **[Status](Status)** ·
 > [Current Problems](Current-Problems) · [Decisions Log](Decisions-Log).
 > Canonical source: [`STATE.md`](https://github.com/noetl/quantum/blob/main/STATE.md).
 >
@@ -79,7 +79,7 @@ adds Toffolis is not written.
 
 - Only one measured improvement on the Kaggle reference circuits: invsqrt
   (v9). dqi and dfthcsos have no kept candidate. See [Status](Status).
-- The original-generator packages were submitted four times (refs 59333805, 59366385, 59381997, 59386615, see [Status](Status#kaggle-submissions)); the Track A and Track B packages were not. The notebook is private.
+- The original-generator packages were submitted five times (refs 59333805, 59366385, 59381997, 59386615, 59396549, see [Status](Status#kaggle-submissions)); the Track A and Track B packages were not. The notebook is private.
 - FR-006, FR-007, and FR-008 were clarified on 2026-12-02 from the official verifiers (FR-008 with a residual: the aggregate is Kaggle's hosted metric, not in the dataset).
 - The committed experiments table has no LB numbers.
 

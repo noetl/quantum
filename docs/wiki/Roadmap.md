@@ -45,12 +45,12 @@ the packaging gate. It is not an optimizer.
    [Current work](Tutorial-07-Current-Work) and
    [Circuit structure](Circuit-Structure).
 6. [Issue 3](https://github.com/noetl/quantum/issues/3). Original
-   generators now exist for all three tasks (local ratios; their packages were submitted four
-   times from account `kadyapam`, refs 59333805, 59366385, 59381997, 59386615, see
+   generators now exist for all three tasks (local ratios; their packages were submitted five
+   times from account `kadyapam`, refs 59333805, 59366385, 59381997, 59386615, 59396549, see
    [Status, Kaggle submissions](Status#kaggle-submissions)):
-  invsqrt 11.0899x (round 3, PR #48, merged; 11.075x in PR #42; 6.9384x in PR #38), dfthcsos 3.8312x (GPU-fit compact (16,129,44) table q2 at brot 8, PR pending; CPU-reproducible path 3.4215x; 1.8471x at brot 10, PR #50, merged; main before: 1.4588x in PR #47; 1.4131x in PR #46, 1.2932x in PR #43, 1.1994x in PR #40), dqi 10.6517x (round 5, packed J-fraction, block-Moebius chunks, Q 1,084,
+  invsqrt 11.0899x (round 3, PR #48, merged; 11.075x in PR #42; 6.9384x in PR #38), dfthcsos 3.8312x (GPU-fit compact (16,129,44) table q2 at brot 8, PR #56, merged; CPU-reproducible path 3.4215x; 1.8471x at brot 10, PR #50, merged; main before: 1.4588x in PR #47; 1.4131x in PR #46, 1.2932x in PR #43, 1.1994x in PR #40), dqi 10.6517x (round 5, packed J-fraction, block-Moebius chunks, Q 1,084,
   T 1,631,621, PR #53, merged; 9.5070x in round 4, PR #49; 4.4959x in PR #45; 3.0038x in PR #41),
-  geometric mean 6.0202x on main (7.6776x with dfthcsos brot 8 q2 3.8312x, PR pending;
+  geometric mean 7.6776x on main (dfthcsos brot 8 q2 3.8312x, PR #56, merged; submitted as submission 5; 6.0202x before PR #56;
   7.3936x with the CPU path 3.4215x; 5.7963x before PR #53; 5.3578x before PR #50).
   See `STATE.md` and `tasks/*/README.md`.
 

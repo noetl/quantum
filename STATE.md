@@ -133,10 +133,10 @@ conservative mask-free rate) = 1.75e-6 value (dirty) + 2.75e-6 clean wrong decod
 verifier phase error with probability 1/2; expected verifier errors 0.32 per 102,400-shot run
 (0.18 value + 0.14 phase).  Reversibility and zero-release hold on model-clean shots; a dirty
 shot is a value error.  Circuit sha256
-`bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`. This `dqi.kmb` was submitted in Kaggle submission 4 (ref 59386615, see "Submission status" below).
+`bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`. This `dqi.kmb` was submitted in Kaggle submissions 4 and 5 (refs 59386615, 59396549, see "Submission status" below).
 `DqiParams(**ROUND4)` rebuilds round 4.  Geometric mean with invsqrt 11.0899x (PR #48) and dfthcsos
-1.8471x (PR #50): **6.0202x** (local calculation; current main since PR #53, was 5.7963x with
-round 4; 7.6776x with dfthcsos brot 8 GPU table q2 3.8312x, branch `feat/dfthcsos-b8`; 7.3936x
+1.8471x (PR #50): **6.0202x** (local calculation; main from PR #53 to PR #56, was 5.7963x with
+round 4; 7.6776x with dfthcsos brot 8 GPU table q2 3.8312x, PR #56, merged, current main; 7.3936x
 with its CPU-reproducible path 3.4215x).
 
 ## Original dfthcsos generator (merged to main in PR #40)
@@ -201,7 +201,7 @@ baseline shape's (59.6 vs 48.3), but T drops from 64,276 to 37,942. Geometric me
 11.0899x (PR #48, merged) and dqi 9.5070x (PR #49, merged): **5.7963x** (local calculation = cbrt(11.0899 x
 9.5070 x 1.8471); before PR #50: 5.3578x).
 
-**dfthcsos compact brot 8 (branch `feat/dfthcsos-b8`, PR pending).** Headline: GPU-fit table
+**dfthcsos compact brot 8 (PR #56, merged; submitted in Kaggle submission 5, ref 59396549).** Headline: GPU-fit table
 **q2**, **3.8312x** (local). Same (16,129,44) shape and loader; one GPU LM fit on the DGX Spark
 (PR #52 engine, fp32 CG, LCU-norm penalty phases `0:5000,1e-7:3000,5e-7:10000`, checkpoint at
 phase-2 step 2550: err2 6.708 mHa), then LM row quantization at brot 8 on the GPU (40 x 20, aware
@@ -211,7 +211,7 @@ phase-2 step 2550: err2 6.708 mHa), then LM row quantization at brot 8 on the GP
 score 875,851,148.57. `submission_sha256`
 f182514aee450266714b0fb9788c712c9365fa00e367c86d2df2c1e461c30884 (table sha256 42e932a7...;
 generate is deterministic from the table, re-verified at d0eafad; the GPU sweep driver version
-used is on `feat/dfth-gpu-sweep`, a follow-up PR; fp32 GPU fits are not bit-exact). q1 (mu 1e-7
+used was merged in PR #55; fp32 GPU fits are not bit-exact). q1 (mu 1e-7
 checkpoint, 3.6843x) is superseded. Geometric mean with invsqrt 11.0899x (PR #48) and dqi
 10.6517x (PR #53): **7.6776x** (local calculation = cbrt(11.0899 x 10.6517 x 3.8312)).
 
@@ -266,23 +266,25 @@ tolerance 0.9027 (0.9026934), reaction depth 799, **11.0899x** better than the r
 `tasks/invsqrt/README.md`. The generators now publish atomically (`publish_pair`), and the
 canonical fingerprint parser handles conditional bit writers. The ratios above are local
 official-verifier runs. The round 3 circuit (`096b9725...`) was submitted as `invsqrt.kmb` in
-Kaggle submissions 3 and 4 (refs 59381997, 59386615, see "Submission status" below). It is original-generator
+Kaggle submissions 3, 4 and 5 (refs 59381997, 59386615, 59396549, see "Submission status" below). It is original-generator
 work, not the Track A package.
 
 ## Submission status
 
-- **Account `kadyapam` (team kadyapam) has 12 submissions (2026-10-23 to
+- **Account `kadyapam` (team kadyapam) has 13 submissions (2026-10-23 to
   2026-12-05 UTC), best public leaderboard score 21.37712 (Kaggle, 2026-10-27,
   fused public notebook).**
   - 8 in October 2026, from public notebooks. They were made by Dimitri
     with a separate approach, outside this repository. Their messages credit
     other teams' public circuits (mrmeows, SomeJoint, heliosli and others).
     Nothing in this repo produced them, and the repo cannot reproduce them.
-  - 4 in December 2026, the original-generator packages (`tasks/*/generate.py`)
+  - 5 in December 2026, the original-generator packages (`tasks/*/generate.py`)
     from this repository: 59333805 (2026-12-04 05:28 UTC, main `9b4142f`,
     public 2.92390), 59366385 (2026-12-04 23:59 UTC, main `806d75f`, public
     4.12838), 59381997 (2026-12-05 08:13 UTC, main `6710670`, public 5.80839),
-    59386615 (2026-12-05 10:29 UTC, main `4eb05c6`, public 6.02943).
+    59386615 (2026-12-05 10:29 UTC, main `4eb05c6`, public 6.02943),
+    59396549 (2026-12-05 15:05 UTC, main `fa23328`, local 7.6776x, public
+    PUBLIC_SCORE_PENDING).
     Detail: [Status, Kaggle submissions](docs/wiki/Status.md#kaggle-submissions).
 - **The Track A and Track B packages have not been submitted.**
   - The Track A invsqrt-only package (≈ 1.0013) was staged and held. It
