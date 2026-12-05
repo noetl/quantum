@@ -68,7 +68,38 @@ q3 is a branch run: the driver has no flag to start from another run's checkpoin
 ``init.npz`` was a copy of the ``U``/``w``/``Woff`` of a later 16_129_44_L phase-2 checkpoint
 (err2 ~6.42), then ``--stages fit --phases 2e-6:1500`` (plateau stop at err2 6.689, lam_h2
 143.9) with the fp64 polish (``--polish-steps 60``) and ``--stages lmq`` at mu 2e-6 (grid
-err2 16.455, lam_h2 143.6) -> table_b8.npz -> official PASS 3.9009x.  A plain sweep point::
+err2 16.455, lam_h2 143.6) -> table_b8.npz -> official PASS 3.9009x.
+
+The current headline, R=14 table 14_Lm5 (official PASS 4.4257x, error_2 19.107 mHa: 0.89 mHa of
+margin; see ``tasks/dfthcsos/README.md``), is a branch run of the same kind at shape
+(14,129,44): its ``init.npz`` is the phase-2 (mu 5e-7) state of run 14_129_44 at step 4000
+(err2 7.725, lam_h2 ~161).  Run sequentially, phase 2 is capped at 4000 steps
+(``5e-7:4000``) and its end state ``fit_2.npz`` (written at the phase end, before the fp64
+polish, which goes only into ``fit.npz``) is the branch point.  The fit stage reads only
+``U``/``w``/``Woff`` from ``init.npz`` and ``fit_2.npz`` holds them, so it is copied as it is.
+The verified run instead ran ``5e-7:6000`` and copied its phase-2 checkpoint ``fit_2_ckpt.npz``
+by hand at step 4000; phase 2 was not plateau-stopped before then, so that is the same state
+(fp32 GPU CG is not bit-exact anyway).  Then one strong-penalty phase at mu
+6e-6 (all 1500 steps, err2 8.549; fp64 polish 8.530, lam_h2 135.3) and ``lmq`` at the same mu
+(grid err2 19.107, lam_h2 135.4).  The first R=14 table, b6 (4.4181x, margin 0.54 mHa),
+branched from ``fit_1.npz`` (end of phase 1) instead.  The 14_Lm5 commands, in order::
+
+    export DATA=/path/to/competition/data  # or VQCC_DATA_DIR, or --data-dir on each command
+    python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED \\
+        --out $RUNS/14_129_44 --stages init,fit --phases 0:5000,1e-7:3000,5e-7:4000 \\
+        --plateau 400:0.002 --min-phase-steps 600 --cg-dtype float32 --polish-steps 100
+    mkdir -p $RUNS/14_Lm5 && cp $RUNS/14_129_44/fit_2.npz $RUNS/14_Lm5/init.npz
+    python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED --out $RUNS/14_Lm5 \\
+        --stages fit --phases 6e-6:1500 --plateau 400:0.002 --min-phase-steps 600 \\
+        --polish-steps 60
+    python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED --out $RUNS/14_Lm5 \\
+        --stages lmq --brot 8 --lmq-stages 40 --lmq-steps 20 --aware 2 --lmq-cg 44 \\
+        --lmq-cg-dtype float32 --lmq-mu 6e-6
+    # on an x86 host: the table, then generate.py --brot 8 --gauge global as above
+    python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED --out $RUNS/14_Lm5 \\
+        --stages table --brot 8
+
+A plain sweep point::
 
     python scripts/dfthcsos_gpu_sweep.py --shape 8,129,44 --src comp_R65_C30.npz \\
         --out ~/projects/quantum-gpu/runs/sweep/8_129_44 --stages init,fit,lmq
