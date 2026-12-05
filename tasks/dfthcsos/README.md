@@ -64,27 +64,28 @@ verify):
 | step | what | result |
 | --- | --- | --- |
 | 1 init | merge init of shape (14,129,44) from the C30 65-group seed `comp_R65_C30.npz` (the CPU path's seed; `--init-wsteps 30`, `--eig-per-dir 3`, the driver defaults) | |
-| 2 fit (GPU) | run "14_129_44": LM, fp32 CG matvecs, LCU-norm penalty phases `0:5000,1e-7:3000,5e-7:6000` (mu:max_steps; plateau `400:0.002`, min 600 steps per phase), `--polish-steps 100`; used up to the phase-2 checkpoint at step 4000 (the branch point) | phase 0 (mu 0, 5000 steps): err2 8.825 mHa, lam_h2 471.8; phase 1 (mu 1e-7, 3000 steps): err2 8.229 mHa, lam_h2 262.8; phase 2 (mu 5e-7) checkpoint `fit_2_ckpt.npz` at step 4000: err2 7.725 mHa, lam_h2 ~161 |
-| 3 fit (GPU) | branch run "14_Lm5": `init.npz` = step 2's phase-2 checkpoint at step 4000 (the driver reads only its `U`/`w`/`Woff`); one phase `6e-6:1500` (plateau `400:0.002`, min 600 steps), then 60 fp64-CG polish steps | ran all 1500 steps: err2 8.549 mHa, lam_h2 135.5; after the polish 8.530 mHa, lam_h2 135.3 |
+| 2 fit (GPU) | run "14_129_44": LM, fp32 CG matvecs, LCU-norm penalty phases `0:5000,1e-7:3000,5e-7:4000` (mu:max_steps; plateau `400:0.002`, min 600 steps per phase), `--polish-steps 100`; phase 2 ends at its 4000-step cap (the branch point). The verified run used `5e-7:6000` and branched from its phase-2 checkpoint at step 4000 (see below) | phase 0 (mu 0, 5000 steps): err2 8.825 mHa, lam_h2 471.8; phase 1 (mu 1e-7, 3000 steps): err2 8.229 mHa, lam_h2 262.8; phase 2 (mu 5e-7) at step 4000: err2 7.725 mHa, lam_h2 ~161 |
+| 3 fit (GPU) | branch run "14_Lm5": `init.npz` = step 2's phase-2 end state `fit_2.npz` (written at the phase end, before the fp64 polish; the driver reads only its `U`/`w`/`Woff`); one phase `6e-6:1500` (plateau `400:0.002`, min 600 steps), then 60 fp64-CG polish steps | ran all 1500 steps: err2 8.549 mHa, lam_h2 135.5; after the polish 8.530 mHa, lam_h2 135.3 |
 | 4 quantize (GPU) | LM quantization (`lmq` stage) at brot 8: 40 stages x 20 LM steps, error-aware snapping `aware 2`, mu 6e-6 (the last phase's mu), fp32 CG 44 iterations | grid err2 19.107 mHa, lam_h2 135.4 (no polish) |
 | 5 table | compact table (`table` stage: `scripts/dfthcsos_compact_table.py`, official `evaluate`), on x86 (MS-A2) | `table_b8.npz` (1a9763d7...): Lambda 288.31, predicted 4.4245x |
 | 6 generate | `python tasks/dfthcsos/generate.py --factorization table_b8.npz --brot 8 --batch-size auto --ancillas auto --gauge global --data-dir <data>` | J 13 / ancilla budget 13 / K 6, T 31,666, Q 495, score 758,215,188.25 = 4.4257x (3 salts) |
 
 With the GPU sweep driver in main (`scripts/dfthcsos_gpu_sweep.py`, PR #55; `$SEED` is the C30
-65-group seed, `$RUNS` a directory outside the repository; the `lmq` stage needs the research
-`lm_quantize` API, see the driver's docstring):
+65-group seed, `$RUNS` a directory outside the repository; set `DATA` (or `VQCC_DATA_DIR`) to the
+competition data directory, or add `--data-dir <data>` to every command, since the fit, `lmq`
+and `table` stages load their target from it; the `lmq` stage needs the research `lm_quantize`
+API, see the driver's docstring). The commands run one after another:
 
 ```
-# steps 1-2: init + phases; phase 2 (mu 5e-7) checkpoints $RUNS/14_129_44/fit_2_ckpt.npz
+export DATA=/path/to/competition/data   # or VQCC_DATA_DIR, or --data-dir on each command
+# steps 1-2: init + phases; phase 2 (mu 5e-7) stops at max_steps 4000 and writes its end
+# state $RUNS/14_129_44/fit_2.npz (before the fp64 polish, which only goes into fit.npz)
 python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED --out $RUNS/14_129_44 \
-    --stages init,fit --phases 0:5000,1e-7:3000,5e-7:6000 --plateau 400:0.002 \
+    --stages init,fit --phases 0:5000,1e-7:3000,5e-7:4000 --plateau 400:0.002 \
     --min-phase-steps 600 --cg-dtype float32 --polish-steps 100
-# step 3: branch from phase 2 at step 4000.  The fit stage starts from <out>/init.npz and
-# reads only its U, w and Woff; the phase checkpoint holds them (its LM resume keys are ignored
-# there), so it is copied as it is, with no extraction step.  The checkpoint is rewritten after
-# every 50-step chunk (--chunk), so copy it while sweep.log shows
-# "fit phase 2 (mu 5e-07): step 4000" (the run goes on past it).
-mkdir -p $RUNS/14_Lm5 && cp $RUNS/14_129_44/fit_2_ckpt.npz $RUNS/14_Lm5/init.npz
+# step 3: branch from the phase-2 end state.  The fit stage starts from <out>/init.npz and
+# reads only its U, w and Woff; fit_2.npz holds them, so it is copied as it is (no extraction).
+mkdir -p $RUNS/14_Lm5 && cp $RUNS/14_129_44/fit_2.npz $RUNS/14_Lm5/init.npz
 python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED --out $RUNS/14_Lm5 \
     --stages fit --phases 6e-6:1500 --plateau 400:0.002 --min-phase-steps 600 --polish-steps 60
 # step 4: b8 LM quantization at mu 6e-6 (40 x 20, aware 2, fp32 CG 44)
@@ -102,8 +103,12 @@ Reproducibility, honestly:
   `scripts/dfthcsos_gpu_sweep.py` (phase checkpoints, `--min-phase-steps`, multistart, the
   `polish`/`table` stages and `lmq` resume), in main since PR #55. fp32 GPU CG is not bit-exact
   across hardware and drivers, so a rerun gives a statistically similar, not a byte-identical,
-  table; with 0.89 mHa of error_2 margin, a rerun can also land above 20 mHa.  The branch
-  point is a mid-phase checkpoint copied by hand at step 4000 (see the commands above).
+  table; with 0.89 mHa of error_2 margin, a rerun can also land above 20 mHa.  The verified
+  run differs from the commands above in one way: it ran phase 2 as `5e-7:6000` and its branch
+  point was the phase-2 checkpoint `fit_2_ckpt.npz` copied by hand at step 4000 (err2 7.725,
+  lam_h2 ~161).  Phase 2 was not plateau-stopped before step 4000, so that is the same state
+  the `5e-7:4000` phase ends in and writes as `fit_2.npz`; the documented sequence just makes
+  it runnable step by step (fp32 GPU CG is not bit-exact anyway).
 * The same stages exist on the CPU: `python -m vqcc.dfthcsos_compact --shape 14,129,44 --init
   merge` then `--init resume --lm-steps N --lm-cg 66 --lambda-penalty MU --lm-restart` per
   phase, then `scripts/dfthcsos_compact_table.py STATE --brot 8 --lm-quantize 40 --lm-steps 20
