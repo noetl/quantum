@@ -137,6 +137,13 @@ class InitTests(unittest.TestCase):
 
 
 class OptimizerTests(unittest.TestCase):
+    def test_save_state_without_history(self):  # merge init with no optimizer steps
+        with tempfile.TemporaryDirectory() as d:
+            cm.save_state(Path(d) / "s.npz", np.ones((1, 2, 3)), np.ones((1, 2, 1)),
+                          np.zeros((1, 1)), 1.0, None)
+            with np.load(Path(d) / "s.npz") as z:
+                self.assertEqual(z["history"].shape, (0, 3))
+
     def setUp(self):
         ut, wt = _random(r=2, b=4, c=2, n=6, seed=14)
         self.m = _model_m(ut, wt)

@@ -52,7 +52,7 @@ if [ ! -f "$SEED" ]; then
 fi
 
 # 2. merge the 65 groups into 16 (B 129), core solve + w-only refit; state.npz = init.npz
-if [ ! -f "$FIT/init.npz" ]; then
+if [ ! -f "$FIT/state_init.npz" ]; then
   stamp "2/5 merge init"
   "${PY[@]}" -m vqcc.dfthcsos_compact --data-dir "$DATA" --shape $SHAPE --init merge \
       --src "$SEED" --out "$FIT" --lbfgs-iters 0

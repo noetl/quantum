@@ -435,7 +435,8 @@ def save_state(path, u, w, woff, err2, history, extra=None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.stem + ".tmp.npz")
     payload = {"U": u, "w": w, "Woff": woff, "err2": err2,
-               "history": np.asarray(history, dtype=np.float64).reshape(-1, 3)}
+               "history": np.asarray([] if history is None else history,
+                                     dtype=np.float64).reshape(-1, 3)}
     if extra:
         payload.update(extra)
     np.savez(tmp, **payload)
