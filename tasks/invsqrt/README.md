@@ -127,7 +127,7 @@ The cost model is exactly the verifier's: with the model's minimum tolerance mar
 | | Q | Toffoli | T (1 + 34 rot x 28.2) | C = Toffoli + T/4 | Q x C | vs reference |
 | --- | --- | --- | --- | --- | --- | --- |
 | reference | 260 | 7735 | 1 + 37 rot | 7988 | 2,076,774 | 1.00x |
-| this generator | 103 | 1578 | 1 + 34 rot x 28.2 = 960.5 | 1818.1 | **187,267.06** | **11.0899x** |
+| this generator | 103 | 1578 | 1 + 34 rot x 28.22 = 960.5 | 1818.1 | **187,267.06** | **11.0899x** |
 
 **Official local run** (the competition's own `kickmix.so`, Python 3.13.18, AMD box
 `kadyapam-MS-A2`, written by `generate.py`, `official_full: true`, verifier sha256 `ddef520d...`,
