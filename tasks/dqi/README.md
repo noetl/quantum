@@ -12,14 +12,21 @@ shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures 
 
 ## Result (official verifier, MS-A2, `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`)
 
-| | reference | round 2 | round 3a | **round 3b (this branch)** |
-| --- | --- | --- | --- | --- |
-| Q | 1,893 | 2,730 | 2,720 | **2,676** |
-| T (mean Toffoli per shot) | 5,725,109.13 | 916,412 | 728,147 | **637,226** (static: no data-dependent gate) |
-| failures / 102,400 shots | | 0 / 0 | 0 / 0 | **0 value, 0 phase**, on all 3 salts |
-| eps+, R | | 8.66e-4, 1.19126 | 8.66e-4, 1.19126 | 8.66e-4, 1.19126 |
-| score | 24,439,466,758,900 | 8,136,222,006,454.6 | 6,417,466,368,792.71 | **5,435,912,212,891.75** |
-| ratio | 1.0 | 3.0038x | 3.8083x | **4.4959x** |
+| | reference | round 2 | round 3a | round 3b (main) | **round 4 (this branch)** |
+| --- | --- | --- | --- | --- | --- |
+| Q | 1,893 | 2,730 | 2,720 | 2,676 | **1,770** |
+| T (mean Toffoli per shot) | 5,725,109.13 | 916,412 | 728,147 | 637,226 | **676,398** (static: no data-dependent gate) |
+| value / phase failures per 102,400 shots, salts `""` / `noetl-s1` / `noetl-s2` | | 0 / 0 | 0 / 0 | 0 / 0 | **2 / 5 / 2 value, 0 phase** |
+| score, worst salt | 24,439,466,758,900 | 8,136,222,006,454.6 | 6,417,466,368,792.71 | 5,435,912,212,891.75 | **2,570,675,845,609.32** (`noetl-s1`; `""` and `noetl-s2`: 2,545,846,173,941.98) |
+| ratio | 1.0 | 3.0038x | 3.8083x | 4.4959x | **9.5070x** |
+
+Round 4 `dqi.kmb` sha256 `21c6b04dc314e3bff960ea7966e8b1db1aa2e00fa4ef597fa6a957205c592db1`
+(43,124,640 operations; `official_full: true`, MS-A2, 2026-12-05, default `DqiParams()`).  The
+value failures are the documented approximate decoding (see "Round 4: approximations"); the
+verifier draws different shots for every circuit (its seed hashes the `.kmb`), so the counts are
+Poisson samples of the measured 3.2e-5/shot (expected 3.3 per run).  An intermediate round-4
+circuit (8-bit D, separate M register: Q 1,781, T 675,278) scored 2 / 2 / 0 failures and
+2,573,319,739,512.17 (9.497x).
 
 Round 3b `dqi.kmb` sha256 `7a359348a6963839fade2fe70ca380bab8b675b183205876a96970cda2fbca0a`
 (41,954,738 operations; `official_full: true`, MS-A2, 2026-12-04).  Round 3a sha256
@@ -33,7 +40,9 @@ Round 3a (`feat/dqi-chien-round3`): own 42-AND multiplier for every GF product a
 in-place Chien inverse; T 916,412 -> 728,147, Q 2,730 -> 2,720 (see "Round 3" below).
 Round 3b: BM update degree bound, 66-AND inverse, streamed inverse; T 728,147 -> 637,226,
 Q 2,720 -> 2,676 (see "Round 3b" below).  `DqiParams(**ROUND2)`, `DqiParams(**ROUND3A)` and
-`DqiParams(**ROUND3B_B2)` (`vqcc/dqi_circuit.py`) rebuild the earlier circuits exactly.
+`DqiParams(**ROUND3B_B2)` (`vqcc/dqi_circuit.py`) rebuild the earlier circuits exactly; round 4
+made the slot-free BM the default, and `DqiParams(**ROUND3B)` (= `bm="bennett"`) rebuilds main
+806d75f exactly (Q 2,676, T 637,226).
 
 ## Originality
 
@@ -74,6 +83,17 @@ the final phase) and those uncomputation outcomes.  Every other gate that depend
 quantum-controlled (`cswap`, controlled `iadd`, `flip_if_less_than(control=)`).  The `R` gates
 only reset freshly allocated ancillas that are exactly |0> by construction (all uncomputation
 is exact).  The circuit has no `Z_POW`.
+
+Round 4 (slot-free BM) adds no new kind of measurement.  The replace flag `f` and the push flag
+`s` are computed by a zero test / comparator into fresh qubits and uncomputed by the same
+comparator (they are then exactly |0>; an `HMR` before `free` only satisfies the provenance scan,
+its outcome is unused).  `A = alpha` is erased by `HMR` + `gf2_phase_by_product(Bt_0, G)` with
+`G = f ? 1/Lam_0 : 0` (a masked inverse computed and deleted by MBU), and on the reverse pass by
+`HMR` + `gf2_phase_by_product(Delta, Lam_0)`.  `M` needs no register (a CSWAP of `A` and `1/A`
+controlled by `f`).  No measurement outcome is ever used to choose a gate other than a Clifford /
+phase fix-up; `tests/test_dqi_slotfree_circuit.py` runs the op-stream provenance scan on the
+slot-free circuit.  A value failure (an approximation miss) leaves an ancilla dirty in the
+simulation; it is counted by the verifier, never "fixed" by a measurement.
 
 ## Algorithm (`vqcc/dqi_circuit.py`; exact classical model: `vqcc/dqi_decoder_model.py`)
 
@@ -259,6 +279,72 @@ report `params`.
   qubits or more ANDs; 1 Q is worth ~0.07%.
 * Step 0 has `Lam_0 = 1` known, so its d-product could be CNOTs (-42 T, 0.006%): not worth a
   special case.
+
+## Round 4: slot-free Berlekamp-Massey (`bm="slotfree"`, the default)
+
+Model: `vqcc/dqi_slotfree_model.py` (register-level, scalar; full design and the erasure proofs
+in its docstring) and `vqcc/dqi_slotfree_batch.py` (numpy, for the rates).  Circuit:
+`_Builder.build_slotfree` / `sf_round` in `vqcc/dqi_circuit.py`.  Round 3b kept a per-step
+discrepancy "slot" and a swap flag for the Bennett uncompute: 70 x (12 + 1) = 910 garbage qubits.
+Round 4 keeps none.  It is an own design; four ideas were taken from Gu et al., arXiv:2610.22367
+(signed length counter, tie -> replace, a small history stack, adaptive per-round windows), not
+code.
+
+* **Signed counter.**  `D = r - 2L` replaces `L`, stored as `Dreg = D + 2^(b-1)` in `b` bits
+  (`bm_dbits`, default 7).  A replace is `D -> -D - 1`, i.e. a bitwise NOT; otherwise `D + 1` (a
+  controlled 7-bit increment).
+* **Tie -> replace, no b register.**  A round with `Delta != 0` replaces when `D >= -1` (the
+  textbook rule is `D >= 0`).  With the invariant `Lam_0 * delta_B = 1` the old discrepancy `b` is
+  never stored: `alpha = Delta * Lam_0` and the update multiplier is `M = alpha` (retain) or
+  `1/alpha` (replace, after `cswap(Lam, Bt)` over the swap window), using
+  `Lam += M * Bt` over `i <= ceil(r/2)` (the round-3b bound, exact).
+* **Reversible without history.**  After the update `alpha = Bt_0 * G` with
+  `G = f ? 1/Lam_0 : 0` (a masked inverse), so `A` is erased by MBU; the replace flag is
+  recomputed as `f = (Bt_0 != 0) and (D_new <= 0)`; the reverse pass recomputes both and runs the
+  round backwards.  The only lossy case is a retain when `D <= -2`, which happens only after a zero
+  discrepancy ("push round", 0.73% of shots).  There `alpha` is pushed onto a `bm_depth`-entry
+  stack (default 1 word), and the stack top is pushed out on a second such round.
+* **Adaptive windows.**  Discrepancy sum over `i <= min(r, t, ceil(r/2) + bm_dslack)`, swap over
+  `i <= min(r + 1, t, ceil(r/2) + 1 + bm_sslack)` (defaults 1 and 0).
+* Omega (in place), the masked Chien inverse and the final phase are unchanged from round 3b.
+
+Live registers: S 840 + Lam 432 + Bt 432 + Dreg 7 + stack 12 = 1,723, plus a 47-qubit round
+peak = **Q 1,770** (round 3b: 2,676).  T per stage: forward BM 146,372, Omega 2 x 28,062, Chien
+327,600, reverse BM 146,302 = **676,398** (round 3b: 637,226 with BM 166,441 + 87,061; the
+reverse pass no longer just erases stored slots but recomputes `alpha`, `1/alpha` and the masked
+`1/Lam_0` each round: BM +39k T in total).  Net 2.115x on the worst salt: Q^2 0.4375x,
+T 1.0615x, R(5 failures) / R(0) = 1.0183x.  `scripts/dqi_stage_costs.py`
+prints the per-stage counts.
+
+### Round 4: approximations (approximate decoding; measured on 10^6 verifier-distributed shots)
+
+Shots drawn as in the verifier (error weight from `optimal_dqi_weights(4095, 35, 12, 2016)^2`,
+uniform positions and nonzero values), `scripts/dqi_slotfree_rates.py` (8 processes, MS-A2,
+seed 20261204), in the batch model, which `tests/test_dqi_slotfree_model.py` checks against the
+scalar model and the circuit tests check shot by shot against the simulator.
+
+| approximation | default | measured failure rate | exact setting |
+| --- | --- | --- | --- |
+| push-stack depth (a 2nd push round in one shot overflows depth 1) | `bm_depth=1` | **32 / 10^6 = 3.2e-5** (push rounds per shot: 0 on 99.2652%, 1 on 0.7316%, 2 on 3.2e-5, 3+ never) | `bm_depth=2`: 0 / 10^6 |
+| discrepancy window `ceil(r/2) + 1` | `bm_dslack=1` | 0 / 10^6 (slack 0 fails 0.71%) | `bm_dslack=None` |
+| swap window `ceil(r/2) + 1` | `bm_sslack=0` | +4 / 10^6 at depth 2; inside the 32 at depth 1 | `bm_sslack=None` |
+| 7-bit D register (wraps only for <= 3 errors, probability 7e-21) | `bm_dbits=7` | 0 on the distribution; 11 / 30,000 random 2-error inputs, 0 for 0, 1, 3 errors (`scripts/dqi_dreg_wrap.py`) | `bm_dbits=None` (8 bits) |
+
+Total default rate 3.2e-5 per shot: about 3.3 value failures per official run; R rises from
+1.19126 (0 failures) to about 1.2056 (3 failures), 1.2%.  The exact decoder is
+`DqiParams(bm_depth=2, bm_dslack=None, bm_sslack=None, bm_dbits=None)` (Q 1,783, more window
+products) or `bm="bennett"` (round 3b); `generate.py --bm-depth 2 --bm-dbits exact` sets the
+depth and the width.  Depth 2 costs 12 qubits (1.4% on Q^2) for ~1.2% on R: not taken.
+
+### Round 4: considered, not done
+
+* **Psi-Chien** (a phase-only Chien scan with `Psi = B^2 + z A^2` from a half-degree EEA on the
+  even/odd parts of Lam, ~23 T per position instead of 80): the EEA and zeroing `S_35..S_69` to
+  make room cost ~50k T per direction; the estimated net is only 7-12%, for a large new circuit.
+* **Stage 2** (Lam / B inside the syndrome registers, Q ~1,000): see the design memo summary below.
+  The probes in `vqcc/dqi_stage2_probe.py` confirm the two facts it rests on (an evaluator `Omega'`
+  from the last `L` syndromes only, and backward-recurrence erasure of dead syndromes); the
+  practical static layout reaches about 108 words (Q ~1,360), not ~75; not built in this round.
 
 ## Cost (round 2): predicted vs measured (`build_dqi_circuit(stop_after=...)`, static counts = verifier T)
 

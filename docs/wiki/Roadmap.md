@@ -48,7 +48,8 @@ the packaging gate. It is not an optimizer.
    generators now exist for all three tasks (local ratios, nothing submitted):
    invsqrt 11.075x (PR #42, merged; 6.9384x in PR #38), dfthcsos 1.4131x (PR #46, merged; 1.2932x in PR #43, 1.1994x in PR #40), dqi 4.4959x (PR #45,
    merged; 3.0038x in PR #41), geometric mean
-   4.1284x. See `STATE.md` and `tasks/*/README.md`.
+   4.1284x.  dqi round 4 (slot-free BM, Q 1,770, T 676,398): 9.5070x, geometric
+   mean 5.2989x; branch `feat/dqi-round4`, PR pending. See `STATE.md` and `tasks/*/README.md`.
 
 ## Explicitly out of scope until someone asks
 

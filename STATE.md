@@ -101,6 +101,19 @@ T 637,226, eps+ 8.66e-4, R 1.19126, score 5,435,912,212,891.75, **4.4959x** the 
 Circuit sha256 `7a359348a6963839fade2fe70ca380bab8b675b183205876a96970cda2fbca0a`. Nothing
 submitted.
 
+Round 4 (branch `feat/dqi-round4`, PR pending): slot-free Berlekamp-Massey (signed length
+counter `D = r - 2L`, tie -> replace, `Lam_0 * delta = 1` so no `b`, reverse-recoverable replace
+flag, one-word push stack, adaptive windows; `vqcc/dqi_slotfree_model.py`), so the 910 slot/flag
+garbage qubits are gone.  Local official run on MS-A2 (`official_full: true`, 3 salts, 102,400
+shots each): Q 1,770, T 676,398, value errors 2 / 5 / 2 (salts `""` / `noetl-s1` /
+`noetl-s2`), 0 phase errors, worst-salt score 2,570,675,845,609.32, **9.5070x** the reference.
+The value errors are a documented approximation (push-stack depth 1; 3.2e-5 per shot measured on
+10^6 verifier-distributed shots; `DqiParams(bm_depth=2, bm_dslack=None, bm_sslack=None,
+bm_dbits=None)` is exact).  Circuit sha256
+`21c6b04dc314e3bff960ea7966e8b1db1aa2e00fa4ef597fa6a957205c592db1`. Nothing submitted.
+`DqiParams(**ROUND3B)` rebuilds main.  Geometric mean with invsqrt 11.075x and dfthcsos
+1.4131x: **5.2989x** (local calculation).
+
 ## Original dfthcsos generator (merged to main in PR #40)
 
 `tasks/dfthcsos/generate.py` builds our own `ANGLE_k` loaders (`vqcc/dfthcsos_qrom.py`: unary
