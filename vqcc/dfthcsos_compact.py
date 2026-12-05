@@ -645,6 +645,49 @@ class GNModel:
         return gu, gw
 
 
+LM_STATE_VERSION = 2  # 1 (implicit): lm_lam/lm_step/lm_U/lm_w only; 2: + objective config
+
+
+def _lm_config(r, b, n, lambda_penalty, penalty_eps, cg_iters, frozen, mask) -> dict:
+    """The LM objective/configuration a damping value belongs to (stored with the state)."""
+
+    fz = np.zeros((r, b), bool) if frozen is None else np.asarray(frozen, bool).copy()
+    mk = np.ones((r, b, int(n)), bool) if mask is None else np.asarray(mask) != 0
+    return {"lm_version": np.asarray(LM_STATE_VERSION),
+            "lm_lambda_penalty": np.asarray(float(lambda_penalty)),
+            "lm_penalty_eps": np.asarray(float(penalty_eps)),
+            "lm_cg_iters": np.asarray(int(cg_iters)), "lm_frozen": fz, "lm_mask": mk}
+
+
+def _check_lm_config(state, cfg: dict) -> None:
+    """Refuse to continue an LM state on a different objective/configuration."""
+
+    if "lm_version" not in state:
+        raise ValueError(
+            "LM state without lm_version (written before the objective was checkpointed): its "
+            "lambda_penalty/penalty_eps/frozen/mask cannot be validated; start a new LM run from "
+            "its U/w instead (state=None, CLI --lm-restart)")
+    ver = int(np.asarray(state["lm_version"]))
+    if ver != LM_STATE_VERSION:
+        raise ValueError(f"LM state version {ver}, this code reads {LM_STATE_VERSION}")
+    bad = [k[3:] for k, v in cfg.items() if k != "lm_version"
+           and (np.shape(state[k]) != np.shape(v) or not np.array_equal(np.asarray(state[k]), v))]
+    if bad:
+        raise ValueError(
+            "LM state was written with a different objective/configuration (" + ", ".join(
+                f"{k}: stored {_short(state['lm_' + k])} vs now {_short(cfg['lm_' + k])}"
+                for k in bad)
+            + "); resume with the same settings, or start a new LM run from its U/w "
+              "(state=None, CLI --lm-restart)")
+
+
+def _short(v) -> str:
+    v = np.asarray(v)
+    if v.ndim == 0:
+        return repr(v.item())
+    return f"{v.dtype}{list(v.shape)} ({int(np.count_nonzero(v))} set)"
+
+
 def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=None,
            every: int = 10, woff=None, history=None, log=print, mask=None,
            model: FitModel | None = None, max_seconds: float | None = None,
@@ -663,11 +706,16 @@ def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=N
     pins vector components to zero.  Deterministic.  Returns ``(U, w, err2, history)``.
 
     Checkpoints (every ``every`` steps and when the loop ends) also hold the damping
-    ``lm_lam``, the cumulative step counter ``lm_step`` and the raw iterate ``lm_U``/``lm_w``.
-    ``state`` (such a checkpoint dict) resumes from them, so an interrupted-and-resumed run
-    equals an uninterrupted one; without those keys (older state files) the run starts from
-    ``(u, w)`` with the ``lam`` argument, as before.  ``state_out``, if given, is filled with the
-    final optimizer keys.
+    ``lm_lam``, the cumulative step counter ``lm_step``, the raw iterate ``lm_U``/``lm_w`` and
+    (state version ``lm_version`` = :data:`LM_STATE_VERSION`) the objective/configuration the
+    damping belongs to: ``lm_lambda_penalty``, ``lm_penalty_eps``, ``lm_cg_iters``, the
+    ``lm_frozen`` row mask and the ``lm_mask`` component mask.  ``state`` (such a checkpoint
+    dict) resumes from them, so an interrupted-and-resumed run equals an uninterrupted one; the
+    resume raises ``ValueError`` if the call's configuration differs from the stored one (a
+    different objective must start a new LM run: pass ``state=None``, e.g. ``--lm-restart``) or
+    if the LM keys carry no version (pre-versioning files cannot be validated).  Without LM keys
+    (older state files) the run starts from ``(u, w)`` with the ``lam`` argument, as before.
+    ``state_out``, if given, is filled with the final optimizer keys.
     """
 
     r, b, c = np.asarray(w).shape
@@ -680,7 +728,9 @@ def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=N
     t_off = float(hist[-1][2]) if hist else 0.0
     woff = np.zeros((r, c)) if woff is None else np.asarray(woff)
     step0 = 0
+    cfg = _lm_config(r, b, np.shape(u)[-1], lambda_penalty, penalty_eps, cg_iters, frozen, mask)
     if state is not None and "lm_lam" in state:
+        _check_lm_config(state, cfg)
         uh = np.asarray(state["lm_U"], dtype=np.float64).copy()
         w = np.asarray(state["lm_w"], dtype=np.float64).copy()
         lam = float(state["lm_lam"])
@@ -702,7 +752,7 @@ def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=N
     t0 = time.time()
 
     def resume_keys(done):
-        return {"lm_lam": lam, "lm_step": step0 + done, "lm_U": uh, "lm_w": w}
+        return {"lm_lam": lam, "lm_step": step0 + done, "lm_U": uh, "lm_w": w, **cfg}
 
     step = 0
     for step in range(1, int(iters) + 1):
@@ -825,11 +875,62 @@ def grid_vectors(u, tree, brot: int, gauge: bool = True, aware: int = 0):
     return vec, words.reshape(r, b, n - 1)
 
 
+LMQ_STATE_VERSION = 1
+
+
+def intended_zero_words(u, tree, tol: float = 1e-12) -> np.ndarray:
+    """``(R, B, N-1)`` booleans: angles of ``u`` (rows, verifier decoder convention on
+    ``tree``) that are exactly zero (``|theta/pi| <= tol``), the explicit-tree sparsity contract
+    of ``build_table`` (zero component on a star tree <=> zero word)."""
+
+    from vqcc import dfthcsos_words as wm
+
+    u = np.asarray(u, dtype=np.float64)
+    r, b, n = u.shape
+    ang = wm.vectors_to_angles(u.reshape(-1, n), tree).reshape(r, b, n - 1)
+    return np.abs(ang) <= float(tol)
+
+
+def zero_word_component_mask(zero_words, tree) -> np.ndarray:
+    """``(R, B, N)`` component mask (False = pinned to zero) implied by intended zero words.
+
+    Undoing the Givens rotations in reverse tree order folds the whole subtree of ``child`` into
+    it before edge ``(parent, child)`` is undone (parents precede children), so that angle is
+    zero only if every component of the child's subtree is zero: those components are pinned
+    (exactly the zero component of a star tree)."""
+
+    zw = np.asarray(zero_words, bool)
+    edges = np.asarray(tree, dtype=np.int64)
+    n = edges.shape[0] + 1
+    kids: dict[int, list[int]] = {}
+    for par, ch in edges:
+        kids.setdefault(int(par), []).append(int(ch))
+    sub = np.zeros((n - 1, n), bool)
+    for e in range(n - 2, -1, -1):  # children's edges come later: fill bottom-up
+        ch = int(edges[e, 1])
+        sub[e, ch] = True
+        for gc in kids.get(ch, []):
+            sub[e] |= sub[int(np.flatnonzero(edges[:, 1] == gc)[0])]
+    pinned = (zw[..., :, None] & sub[None, None]).any(axis=2)
+    return ~pinned
+
+
+def _sha(*arrays) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    for a in arrays:
+        a = np.ascontiguousarray(a)
+        h.update(str((a.dtype.str, a.shape)).encode())
+        h.update(a.tobytes())
+    return h.hexdigest()
+
+
 def lm_quantize(m, u, w, tree, brot: int, *, stages: int = 8, steps: int = 15,
                 cg_iters: int = 40, lambda_penalty: float = 0.0, log=print, ckpt=None,
                 woff=None, model: FitModel | None = None, polish_rounds: int = 0,
                 polish_frac: float = 0.05, polish_steps: int = 15, gauge: bool = True,
-                aware: int = 0):
+                aware: int = 0, keep_zeros: bool | None = None, state=None):
     """Progressive row quantization with LM refits on the exact packed loss (= error_2).
 
     Rows (vectors) are snapped to their nearest angle-grid vectors in ``stages`` batches,
@@ -843,50 +944,126 @@ def lm_quantize(m, u, w, tree, brot: int, *, stages: int = 8, steps: int = 15,
     decreases (deterministic).  ``gauge=False`` skips the root sign gauge (keeps vectors that
     are already on a non-star grid exactly on it); ``aware`` selects the row quantizer of
     :func:`grid_vectors`.
+
+    ``keep_zeros`` (default: ``gauge``, i.e. an explicit tree, the ``build_table`` contract)
+    captures the intended zero words of the input once (:func:`intended_zero_words`), pins the
+    implied vector components in every continuous LM refit (:func:`zero_word_component_mask`),
+    forces those words to zero at every snap, and asserts they are zero at the end.
+
+    ``ckpt`` (saved after every stage and polish round) holds the usual ``U, w, frozen, words``
+    plus a versioned resume state (``lmq_*``: configuration, source fingerprint, stage/polish
+    cursor and the exact iterate); ``state`` (that checkpoint as a dict) resumes it, so an
+    interrupted-and-resumed run equals an uninterrupted one (``ValueError`` on a different
+    configuration or source).  Each stage's LM refit starts fresh, so no inner LM state is
+    needed.
     """
+
+    from vqcc import dfthcsos_words as wm
 
     r, b, c = np.asarray(w).shape
     model = model or FitModel(m, r, b, c)
     sg = sign_gauge_root if gauge else (lambda v: v)
+    tree = np.asarray(tree, dtype=np.int64)
+    keep_zeros = bool(gauge) if keep_zeros is None else bool(keep_zeros)
     uh = sg(unit_rows(u))
     w = np.asarray(w, dtype=np.float64).copy()
+    n = uh.shape[2]
+    zero_words = intended_zero_words(uh, tree) if keep_zeros else np.zeros((r, b, n - 1), bool)
+    has_zeros = bool(zero_words.any())
+    cmask = zero_word_component_mask(zero_words, tree) if has_zeros else None
+    if cmask is not None:
+        uh = unit_rows(uh * cmask)
+    cfg = {"lmq_version": np.asarray(LMQ_STATE_VERSION), "lmq_brot": np.asarray(int(brot)),
+           "lmq_stages": np.asarray(int(stages)), "lmq_steps": np.asarray(int(steps)),
+           "lmq_cg_iters": np.asarray(int(cg_iters)),
+           "lmq_lambda_penalty": np.asarray(float(lambda_penalty)),
+           "lmq_polish_rounds": np.asarray(int(polish_rounds)),
+           "lmq_polish_frac": np.asarray(float(polish_frac)),
+           "lmq_polish_steps": np.asarray(int(polish_steps)),
+           "lmq_gauge": np.asarray(bool(gauge)), "lmq_aware": np.asarray(int(aware)),
+           "lmq_keep_zeros": np.asarray(keep_zeros), "lmq_tree": tree,
+           "lmq_zero_words": zero_words,
+           "lmq_source_sha256": np.asarray(_sha(np.asarray(u, np.float64),
+                                                np.asarray(w, np.float64)))}
+
+    def lm(uu, ww, nsteps, fr):
+        return lm_fit(m, uu, ww, nsteps, cg_iters=cg_iters, frozen=fr, mask=cmask,
+                      lambda_penalty=lambda_penalty, log=lambda *_: None, model=model)
+
+    def snap(v):
+        grid, words = grid_vectors(v, tree, brot, gauge, aware)
+        if has_zeros:
+            words = np.where(zero_words, 0, words)
+            grid = wm.words_to_vectors(words.reshape(-1, n - 1), tree, int(brot)).reshape(v.shape)
+        return grid, words
+
     frozen = np.zeros((r, b), bool)
     store_v = np.zeros_like(uh)
     store_w = np.zeros(uh.shape[:2] + (uh.shape[2] - 1,), dtype=np.int64)
+    tried = np.zeros((r, b), bool)
     per = int(math.ceil(r * b / max(1, int(stages))))
-    rows = []
-    for st in range(int(stages)):
-        grid, words = grid_vectors(uh, tree, brot, gauge, aware)
-        sens = np.linalg.norm(grid - uh, axis=2) * np.linalg.norm(w, axis=2)
-        sens[frozen] = -1.0
-        order = np.argsort(-sens.ravel(), kind="stable")
-        pick = [i for i in order if not frozen.flat[i]][:per]
-        if not pick:
-            break
-        new = np.zeros((r, b), bool)
-        new.flat[pick] = True
-        store_v[new], store_w[new] = grid[new], words[new]
-        frozen |= new
-        uh = np.where(frozen[..., None], store_v, uh)
-        e_snap = model.err_mha(uh, w)
-        if steps:
-            uh, w, _, _ = lm_fit(m, uh, w, steps, cg_iters=cg_iters, frozen=frozen,
-                                 lambda_penalty=lambda_penalty, log=lambda *_: None,
-                                 model=model)
-        # exact grid values for frozen rows; the root gauge for the others
-        uh = np.where(frozen[..., None], store_v, sg(uh))
-        e = model.err_mha(uh, w)
-        rows.append((st + 1, int(frozen.sum()), e_snap, e))
-        log(f"  quantize b{brot} stage {st + 1}: frozen {int(frozen.sum())}/{r * b} "
-            f"snap {e_snap:.3f} -> refit {e:.3f} mHa")
-        if ckpt:
-            save_state(ckpt, uh, w, np.zeros((r, c)) if woff is None else woff, e, [],
-                       extra={"frozen": frozen, "words": store_w})
-    e_cur = model.err_mha(store_v, w)
+    rows: list = []
+    st0 = pr0 = 0
+    e_cur = None
+    if state is not None:
+        _check_lmq_state(state, cfg)
+        uh = np.asarray(state["lmq_uh"], np.float64).copy()
+        w = np.asarray(state["lmq_w"], np.float64).copy()
+        frozen = np.asarray(state["lmq_frozen"], bool).copy()
+        store_v = np.asarray(state["lmq_store_v"], np.float64).copy()
+        store_w = np.asarray(state["lmq_store_w"], np.int64).copy()
+        tried = np.asarray(state["lmq_tried"], bool).copy()
+        st0, pr0 = int(state["lmq_stage"]), int(state["lmq_polish"])
+        rows = [tuple(x) for x in np.asarray(state["lmq_rows"]).reshape(-1, 4).tolist()]
+        rows = [(int(a), int(bb), float(cc), float(d)) for a, bb, cc, d in rows]
+        if int(state["lmq_stages_done"]):
+            e_cur = float(state["lmq_e_cur"])
+        log(f"  quantize b{brot}: resume at stage {st0}, polish round {pr0} "
+            f"(frozen {int(frozen.sum())}/{r * b})")
+
+    def save(stage_done, polish_done, stages_done, cur_u, err, frozen_out):
+        if not ckpt:
+            return
+        extra = {"frozen": frozen_out, "words": store_w, **cfg,
+                 "lmq_stage": np.asarray(stage_done), "lmq_polish": np.asarray(polish_done),
+                 "lmq_stages_done": np.asarray(bool(stages_done)),
+                 "lmq_e_cur": np.asarray(np.nan if e_cur is None else e_cur),
+                 "lmq_uh": uh, "lmq_w": w, "lmq_frozen": frozen, "lmq_store_v": store_v,
+                 "lmq_store_w": store_w, "lmq_tried": tried,
+                 "lmq_rows": np.asarray(rows, dtype=np.float64).reshape(-1, 4)}
+        save_state(ckpt, cur_u, w, np.zeros((r, c)) if woff is None else woff, err, [],
+                   extra=extra)
+
+    stages_done = state is not None and bool(int(state["lmq_stages_done"]))
+    if not stages_done:
+        for st in range(st0, int(stages)):
+            grid, words = snap(uh)
+            sens = np.linalg.norm(grid - uh, axis=2) * np.linalg.norm(w, axis=2)
+            sens[frozen] = -1.0
+            order = np.argsort(-sens.ravel(), kind="stable")
+            pick = [i for i in order if not frozen.flat[i]][:per]
+            if not pick:
+                break
+            new = np.zeros((r, b), bool)
+            new.flat[pick] = True
+            store_v[new], store_w[new] = grid[new], words[new]
+            frozen |= new
+            uh = np.where(frozen[..., None], store_v, uh)
+            e_snap = model.err_mha(uh, w)
+            if steps:
+                uh, w, _, _ = lm(uh, w, steps, frozen)
+            # exact grid values for frozen rows; the root gauge for the others
+            uh = np.where(frozen[..., None], store_v, sg(uh))
+            e = model.err_mha(uh, w)
+            rows.append((st + 1, int(frozen.sum()), e_snap, e))
+            save(st + 1, 0, False, uh, e, frozen)
+            log(f"  quantize b{brot} stage {st + 1}: frozen {int(frozen.sum())}/{r * b} "
+                f"snap {e_snap:.3f} -> refit {e:.3f} mHa")
+        e_cur = model.err_mha(store_v, w)
+        save(int(stages), 0, True, store_v, e_cur, np.ones((r, b), bool))
     gn = GNModel(packed_target(model), model.M2, r, b, c)
     nfree = max(1, int(round(polish_frac * r * b)))
-    tried = np.zeros((r, b), bool)
-    for pr in range(int(polish_rounds)):
+    for pr in range(pr0, int(polish_rounds)):
         _, _, gx = gn.loss_grad(store_v, w)
         gu, _ = gn.vjp(store_v, w, gn.atoms(store_v), gx)
         score = np.linalg.norm(gu, axis=2)
@@ -897,25 +1074,37 @@ def lm_quantize(m, u, w, tree, brot: int, *, stages: int = 8, steps: int = 15,
         tried.flat[pick] = True
         fr = np.ones((r, b), bool)
         fr.flat[pick] = False
-        uu, ww, _, _ = lm_fit(m, store_v, w, polish_steps, cg_iters=cg_iters, frozen=fr,
-                              lambda_penalty=lambda_penalty, log=lambda *_: None, model=model)
+        uu, ww, _, _ = lm(store_v, w, polish_steps, fr)
         uu = np.where(fr[..., None], store_v, sg(uu))
-        grid, words = grid_vectors(uu, tree, brot, gauge, aware)
+        grid, words = snap(uu)
         trial_v = np.where(fr[..., None], store_v, grid)
         trial_w = np.where(fr[..., None], store_w, words)
-        uu2, ww2, _, _ = lm_fit(m, trial_v, ww, 3, cg_iters=cg_iters, frozen=np.ones((r, b), bool),
-                                lambda_penalty=lambda_penalty, log=lambda *_: None, model=model)
+        uu2, ww2, _, _ = lm(trial_v, ww, 3, np.ones((r, b), bool))
         e_new = model.err_mha(trial_v, ww2)
         ok = e_new < e_cur - 1e-9
         if ok:
             store_v, store_w, w, e_cur = trial_v, trial_w, ww2, e_new
         rows.append((int(stages) + pr + 1, int(r * b), e_new, e_cur))
+        save(int(stages), pr + 1, True, store_v, e_cur, np.ones((r, b), bool))
         log(f"  polish b{brot} round {pr + 1}: {nfree} rows -> {e_new:.3f} "
             f"({'kept' if ok else 'rejected'}), best {e_cur:.3f} mHa")
-        if ckpt:
-            save_state(ckpt, store_v, w, np.zeros((r, c)) if woff is None else woff, e_cur, [],
-                       extra={"frozen": np.ones((r, b), bool), "words": store_w})
+    if has_zeros and np.any(store_w[zero_words] != 0):
+        raise AssertionError("lm_quantize changed an intended zero word")
     return store_v, w, store_w, model.err_mha(store_v, w), rows
+
+
+def _check_lmq_state(state, cfg: dict) -> None:
+    if "lmq_version" not in state:
+        raise ValueError("not an lm_quantize resume state (no lmq_version)")
+    ver = int(np.asarray(state["lmq_version"]))
+    if ver != LMQ_STATE_VERSION:
+        raise ValueError(f"lm_quantize state version {ver}, this code reads {LMQ_STATE_VERSION}")
+    bad = [k[4:] for k, v in cfg.items() if k != "lmq_version"
+           and (np.shape(state[k]) != np.shape(v) or not np.array_equal(np.asarray(state[k]), v))]
+    if bad:
+        raise ValueError("lm_quantize state was written with a different configuration or "
+                         "source (" + ", ".join(bad) + "); rerun from scratch or use the same "
+                         "arguments and input")
 
 
 # --------------------------------------------------------------------------------------------
@@ -1186,6 +1375,11 @@ def main(argv=None) -> int:
     ap.add_argument("--lm-cg", type=int, default=40)
     ap.add_argument("--lambda-penalty", type=float, default=0.0,
                     help="mu of the LM LCU-norm penalty mu/4 sum_rc (sum_b |w|)^2")
+    ap.add_argument("--lm-restart", action="store_true",
+                    help="--init resume: start a new LM run (damping 1e-2) from the state's U/w "
+                         "instead of continuing its LM optimizer state; required when the "
+                         "objective changes (e.g. a new --lambda-penalty), since a continued "
+                         "state is validated against the stored objective/configuration")
     ap.add_argument("--lbfgs-iters", type=int, default=20000,
                     help="L-BFGS iterations in --chunk chunks; resuming is a warm restart (the "
                          "curvature history is not checkpointed)")
@@ -1203,103 +1397,107 @@ def main(argv=None) -> int:
     out = Path(args.out).expanduser()
     out.mkdir(parents=True, exist_ok=True)
     logf = open(out / "fit.log", "a", buffering=1)
+    try:
 
-    def log(msg):
-        line = f"[{time.strftime('%H:%M:%S')}] {msg}"
-        print(line, flush=True)
-        logf.write(line + "\n")
+        def log(msg):
+            line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+            print(line, flush=True)
+            logf.write(line + "\n")
 
-    from vqcc.dfthcsos_fit import load_target, refit_weights
+        from vqcc.dfthcsos_fit import load_target, refit_weights
 
-    _, _, m = load_target(args.data_dir)
-    model = FitModel(m, r2, b2, c2)
-    mp = packed_target(model)
-    log(f"args {vars(args)}")
-    ckpt = out / "state.npz"
-    src = _load_npz(args.src) if args.src else None
-    history = None
-    resumed = None
-    if args.init == "resume":
-        st = resumed = _load_npz(ckpt)
-        u, w, woff, history = st["U"], st["w"], st["Woff"], st["history"]
-        log(f"resume from {ckpt}: err2 {float(st['err2']):.4f}")
-        if "best_U" in st and not args.adam_steps:  # Adam checkpoint: U/w is the current iterate
-            u, w = st["best_U"], st["best_w"]
-            log(f"  not continuing Adam: starting from its best point, err2 "
-                f"{float(st['best_err2']):.4f}")
-    else:
-        t0 = time.time()
-        if args.init == "merge":
-            init = merge_init(src["U"], src["w"], r2, b2, c2, max_size=args.max_size or None)
-            log(f"merge clusters {init['clusters']}")
+        _, _, m = load_target(args.data_dir)
+        model = FitModel(m, r2, b2, c2)
+        mp = packed_target(model)
+        log(f"args {vars(args)}")
+        ckpt = out / "state.npz"
+        src = _load_npz(args.src) if args.src else None
+        history = None
+        resumed = None
+        if args.init == "resume":
+            st = resumed = _load_npz(ckpt)
+            u, w, woff, history = st["U"], st["w"], st["Woff"], st["history"]
+            log(f"resume from {ckpt}: err2 {float(st['err2']):.4f}")
+            if "best_U" in st and not args.adam_steps:  # Adam checkpoint: U/w is the current iterate
+                u, w = st["best_U"], st["best_w"]
+                log(f"  not continuing Adam: starting from its best point, err2 "
+                    f"{float(st['best_err2']):.4f}")
         else:
-            init = df_init(mp, r2, b2, c2)
-        u, w = init["U"], init["w"]
-        if args.seed >= 0:
-            u, w = perturb(u, w, args.noise, args.seed)
-        e_somp = model.err_mha(u, w)
-        log(f"init {args.init} err2 (pursuit weights) {e_somp:.3f} mHa ({time.time() - t0:.0f}s)")
-        if args.weights in ("core", "best"):
-            core = solve_core(mp, u, c2, m2=model.M2)
-            e_core = model.err_mha(u, core["w"])
-            log(f"core solve: unconstrained {_err(core['loss_core']):.3f}, rank-{c2} {e_core:.3f} mHa")
-            if args.weights == "core" or e_core < e_somp:
-                w = core["w"]
-        if args.w_iters:
-            w, e = refit_weights(m, u, w, args.w_iters, verbose=False)
-            log(f"w-only refit {args.w_iters}it -> {e:.3f} mHa")
-        woff = np.zeros((r2, c2))
-        if src is not None and "Woff" in src:
+            t0 = time.time()
+            if args.init == "merge":
+                init = merge_init(src["U"], src["w"], r2, b2, c2, max_size=args.max_size or None)
+                log(f"merge clusters {init['clusters']}")
+            else:
+                init = df_init(mp, r2, b2, c2)
+            u, w = init["U"], init["w"]
+            if args.seed >= 0:
+                u, w = perturb(u, w, args.noise, args.seed)
+            e_somp = model.err_mha(u, w)
+            log(f"init {args.init} err2 (pursuit weights) {e_somp:.3f} mHa ({time.time() - t0:.0f}s)")
+            if args.weights in ("core", "best"):
+                core = solve_core(mp, u, c2, m2=model.M2)
+                e_core = model.err_mha(u, core["w"])
+                log(f"core solve: unconstrained {_err(core['loss_core']):.3f}, rank-{c2} {e_core:.3f} mHa")
+                if args.weights == "core" or e_core < e_somp:
+                    w = core["w"]
+            if args.w_iters:
+                w, e = refit_weights(m, u, w, args.w_iters, verbose=False)
+                log(f"w-only refit {args.w_iters}it -> {e:.3f} mHa")
+            woff = np.zeros((r2, c2))
+            if src is not None and "Woff" in src:
+                woff = offsets_from(src["U"], src["w"], src["Woff"], u, w)
+            save_state(out / "init.npz", *normalize_state(u, w), woff, model.err_mha(u, w), [])
+        meta = {"shape": [r2, b2, c2], "args": vars(args)}
+        (out / "meta.json").write_text(json.dumps(meta, indent=1))
+        opt_state: dict = {}  # resume keys of the last optimizer phase, kept in the final save
+        if args.adam_steps:
+            st = resumed if resumed is not None and "adam_t" in resumed else None
+            u, w, e, history = adam_fit(m, u, w, args.adam_steps, lr=args.adam_lr, ckpt=ckpt,
+                                        woff=woff, history=history, log=log, state=st, model=model,
+                                        state_out=opt_state)
+        if args.lm_steps:
+            # the LM keys of the resumed file describe its own iterate: only if nothing ran before
+            st = resumed if resumed is not None and not args.adam_steps else None
+            if args.lm_restart:
+                st = None
+            opt_state = {}
+            u, w, e, history = lm_fit(m, u, w, args.lm_steps, cg_iters=args.lm_cg, ckpt=ckpt,
+                                      woff=woff, history=history, log=log, model=model, state=st,
+                                      state_out=opt_state, lambda_penalty=args.lambda_penalty)
+        if args.lbfgs_iters:
+            opt_state = {}
+            u, w, e, history = lbfgs_fit(m, u, w, args.lbfgs_iters, chunk=args.chunk, woff=woff,
+                                         ckpt=ckpt, history=history, log=log, maxcor=args.maxcor,
+                                         model=model)
+        mask = None
+        if args.init == "resume" and "mask" in (s0 := _load_npz(ckpt)):
+            mask = s0["mask"].astype(bool)
+        chunks = None
+        if args.prune_rounds and args.prune_chunk_j:  # fixed star order for every round
+            star = star_order_by_cosupport(u, weighted=True)
+            chunks = chunks_for_star(star, args.prune_chunk_j)
+            log(f"star order {star}")
+            (out / "star_order.json").write_text(json.dumps(star))
+        for rnd in range(args.prune_rounds):
+            mask = prune_mask(u, w, mask, args.prune_frac, chunks=chunks)
+            u = unit_rows(u * mask)
+            e0 = model.err_mha(u, w)
+            u, w, e, history = lm_fit(m, u, w, args.prune_refit, cg_iters=args.lm_cg, woff=woff,
+                                      history=history, log=lambda *_: None, mask=mask, model=model)
+            dens = float(mask[..., 1:].mean())
+            log(f"prune round {rnd + 1}: density {dens:.3f} err2 pruned {e0:.3f} -> refit {e:.3f}")
+            save_state(out / f"prune_{rnd + 1:02d}.npz", u, w, woff, e, history,
+                       extra={"mask": mask})
+        e = model.err_mha(u, w)
+        if src is not None and "Woff" in src and not args.keep_woff:
             woff = offsets_from(src["U"], src["w"], src["Woff"], u, w)
-        save_state(out / "init.npz", *normalize_state(u, w), woff, model.err_mha(u, w), [])
-    meta = {"shape": [r2, b2, c2], "args": vars(args)}
-    (out / "meta.json").write_text(json.dumps(meta, indent=1))
-    opt_state: dict = {}  # resume keys of the last optimizer phase, kept in the final save
-    if args.adam_steps:
-        st = resumed if resumed is not None and "adam_t" in resumed else None
-        u, w, e, history = adam_fit(m, u, w, args.adam_steps, lr=args.adam_lr, ckpt=ckpt,
-                                    woff=woff, history=history, log=log, state=st, model=model,
-                                    state_out=opt_state)
-    if args.lm_steps:
-        # the LM keys of the resumed file describe its own iterate: only if nothing ran before
-        st = resumed if resumed is not None and not args.adam_steps else None
-        opt_state = {}
-        u, w, e, history = lm_fit(m, u, w, args.lm_steps, cg_iters=args.lm_cg, ckpt=ckpt,
-                                  woff=woff, history=history, log=log, model=model, state=st,
-                                  state_out=opt_state, lambda_penalty=args.lambda_penalty)
-    if args.lbfgs_iters:
-        opt_state = {}
-        u, w, e, history = lbfgs_fit(m, u, w, args.lbfgs_iters, chunk=args.chunk, woff=woff,
-                                     ckpt=ckpt, history=history, log=log, maxcor=args.maxcor,
-                                     model=model)
-    mask = None
-    if args.init == "resume" and "mask" in (s0 := _load_npz(ckpt)):
-        mask = s0["mask"].astype(bool)
-    chunks = None
-    if args.prune_rounds and args.prune_chunk_j:  # fixed star order for every round
-        star = star_order_by_cosupport(u, weighted=True)
-        chunks = chunks_for_star(star, args.prune_chunk_j)
-        log(f"star order {star}")
-        (out / "star_order.json").write_text(json.dumps(star))
-    for rnd in range(args.prune_rounds):
-        mask = prune_mask(u, w, mask, args.prune_frac, chunks=chunks)
-        u = unit_rows(u * mask)
-        e0 = model.err_mha(u, w)
-        u, w, e, history = lm_fit(m, u, w, args.prune_refit, cg_iters=args.lm_cg, woff=woff,
-                                  history=history, log=lambda *_: None, mask=mask, model=model)
-        dens = float(mask[..., 1:].mean())
-        log(f"prune round {rnd + 1}: density {dens:.3f} err2 pruned {e0:.3f} -> refit {e:.3f}")
-        save_state(out / f"prune_{rnd + 1:02d}.npz", u, w, woff, e, history,
-                   extra={"mask": mask})
-    e = model.err_mha(u, w)
-    if src is not None and "Woff" in src and not args.keep_woff:
-        woff = offsets_from(src["U"], src["w"], src["Woff"], u, w)
-    extra = {} if args.prune_rounds else dict(opt_state)
-    if mask is not None:
-        extra["mask"] = mask
-    save_state(ckpt, u, w, woff, e, history, extra=extra or None)
-    log(f"done err2 {e:.4f} mHa -> {ckpt}")
-    logf.close()
+        extra = {} if args.prune_rounds else dict(opt_state)
+        if mask is not None:
+            extra["mask"] = mask
+        save_state(ckpt, u, w, woff, e, history, extra=extra or None)
+        log(f"done err2 {e:.4f} mHa -> {ckpt}")
+    finally:
+        logf.close()
     return 0
 
 
