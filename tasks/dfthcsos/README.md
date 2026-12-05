@@ -257,9 +257,11 @@ and `words`/`angle_words`, or `U` to quantize with `build_table`. The selection 
 address count follow the shape, the heuristic is the official `SpinFreeData_V1` at that shape,
 and the planner is exact by default (`vqcc/dfthcsos_plan.table_exact`: every `J` from 1 to 75,
 so small `J` / many files are included; the ancilla budget is `min(cap room, heuristic
-temporary)` because those ancillas cost no qubits; stage 1 is one counting walk per file, stage 2
-the exact `model_family` of the best 6). `--address-order optimize` (the default here) applies the
-verifier-legal row permutation below if the exact model says it is cheaper. `--gauge global` gauges
+temporary)` because those ancillas cost no qubits; every feasible `J` is priced by the exact
+counting model, each in its best verifier-legal row order, before one is chosen; `--exact-top N`
+turns this into a screened search that exact-prices only the best `N` estimates).
+`--address-order optimize` (the default here) keeps the optimized row order below when the exact
+model says it is cheaper. `--gauge global` gauges
 any shape. The `--words` paths keep their old defaults (calibrated planner, given row order, gauge
 only for codex), so the headline command is unchanged.
 
