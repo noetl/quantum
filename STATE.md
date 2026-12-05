@@ -129,7 +129,7 @@ Toffolis per file at 6 ancillas 4,704 -> 4,039, at 11 ancillas 3,974 -> 3,963) m
 planner pick J 11 / 6 ancillas / K 7 (128 angle qubits) instead of J 10 / 11 / K 8. Official
 verifier on MS-A2, 3 salts PASS: error_1 5.00, error_2 19.53 mHa, lambda_eff 49.0449 (unchanged),
 T 65,340.009 (worst salt), Q 741, score 2,374,605,821.22, **1.4131x** (local). Geometric mean
-with invsqrt 11.075x and dqi 4.4959x (PR #45): **4.1284x** (local calculation).
+with invsqrt 11.0899x and dqi 4.4959x (PR #45): **4.1302x** (local calculation).
 
 ## Original invsqrt generator (merged to main in PR #38)
 
@@ -161,9 +161,9 @@ design of PR #38.
 table, `f = (28, 27, 24)`. Official local run via `generate.py` on the AMD box
 (`official_full: true`), PASS on `""`, `noetl-s1`, `noetl-s2` (200,540,928 shots each):
 Q 103, Toffoli 1578, 34 rotations, `rotation_eps` 3.342660075237009e-13,
-`toffoli_equivalent` 1820.5737664548376, score **187519.09794484827**, worst error /
-tolerance 0.9027, **11.075x** better than the reference. Circuit sha256 (Linux)
-`706e487d...ed73fde`, canonical fingerprint `118df873...319eb72`. The variants table is in
+`toffoli_equivalent` 1820.5737664548376, score **187267.06482104328** (round 3; was 187519.098), worst error /
+tolerance 0.9027, **11.0899x** better than the reference. Circuit sha256 (Linux)
+`706e487d...ed73fde`, canonical fingerprint `b5299c77...218683c`. The variants table is in
 `tasks/invsqrt/README.md`. The generators now publish atomically (`publish_pair`), and the
 canonical fingerprint parser handles conditional bit writers. Local only: nothing was
 submitted or pushed. It is original
