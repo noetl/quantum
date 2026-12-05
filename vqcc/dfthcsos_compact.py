@@ -736,21 +736,31 @@ def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=N
     return uu, ww, _err(f), hist
 
 
-def grid_vectors(u, tree, brot: int):
-    """Decoded angle-grid vectors (root sign gauge, nearest words) and their words."""
+def grid_vectors(u, tree, brot: int, gauge: bool = True, aware: int = 0):
+    """Decoded angle-grid vectors and words (root sign gauge if ``gauge``).
+
+    ``aware=0``: nearest words; ``aware=k > 0``: the error-aware projector quantizer
+    ``quantize_vectors(radius=k)`` (never worse than nearest rounding per row).
+    """
 
     from vqcc import dfthcsos_words as wm
 
-    uh = sign_gauge_root(unit_rows(u))
+    uh = sign_gauge_root(unit_rows(u)) if gauge else unit_rows(u)
     r, b, n = uh.shape
-    words = wm.angles_to_words(wm.vectors_to_angles(uh.reshape(-1, n), tree), int(brot))
+    if aware:
+        words = wm.quantize_vectors(uh.reshape(-1, n), tree, int(brot), radius=int(aware),
+                                    try_global_sign=False)
+    else:
+        words = wm.angles_to_words(wm.vectors_to_angles(uh.reshape(-1, n), tree), int(brot))
     vec = wm.words_to_vectors(words, tree, int(brot)).reshape(r, b, n)
     return vec, words.reshape(r, b, n - 1)
 
 
 def lm_quantize(m, u, w, tree, brot: int, *, stages: int = 8, steps: int = 15,
                 cg_iters: int = 40, lambda_penalty: float = 0.0, log=print, ckpt=None,
-                woff=None, model: FitModel | None = None):
+                woff=None, model: FitModel | None = None, polish_rounds: int = 0,
+                polish_frac: float = 0.05, polish_steps: int = 15, gauge: bool = True,
+                aware: int = 0):
     """Progressive row quantization with LM refits on the exact packed loss (= error_2).
 
     Rows (vectors) are snapped to their nearest angle-grid vectors in ``stages`` batches,
@@ -758,11 +768,18 @@ def lm_quantize(m, u, w, tree, brot: int, *, stages: int = 8, steps: int = 15,
     and all weights are refitted by :func:`lm_fit` (``steps`` LM steps) and the remaining rows'
     grid points recomputed.  Returns ``(U_grid, w, words (R x B x N-1), err2, log rows)``.
     Progressive freezing with refits is Ahmed Berat Ozer's published technique; our code.
+
+    ``polish_rounds`` then repeats: unfreeze the ``polish_frac`` not yet tried rows with the
+    largest loss gradient, refit them (``polish_steps`` LM steps) and re-snap; kept only if the grid error
+    decreases (deterministic).  ``gauge=False`` skips the root sign gauge (keeps vectors that
+    are already on a non-star grid exactly on it); ``aware`` selects the row quantizer of
+    :func:`grid_vectors`.
     """
 
     r, b, c = np.asarray(w).shape
     model = model or FitModel(m, r, b, c)
-    uh = sign_gauge_root(unit_rows(u))
+    sg = sign_gauge_root if gauge else (lambda v: v)
+    uh = sg(unit_rows(u))
     w = np.asarray(w, dtype=np.float64).copy()
     frozen = np.zeros((r, b), bool)
     store_v = np.zeros_like(uh)
@@ -770,7 +787,7 @@ def lm_quantize(m, u, w, tree, brot: int, *, stages: int = 8, steps: int = 15,
     per = int(math.ceil(r * b / max(1, int(stages))))
     rows = []
     for st in range(int(stages)):
-        grid, words = grid_vectors(uh, tree, brot)
+        grid, words = grid_vectors(uh, tree, brot, gauge, aware)
         sens = np.linalg.norm(grid - uh, axis=2) * np.linalg.norm(w, axis=2)
         sens[frozen] = -1.0
         order = np.argsort(-sens.ravel(), kind="stable")
@@ -788,7 +805,7 @@ def lm_quantize(m, u, w, tree, brot: int, *, stages: int = 8, steps: int = 15,
                                  lambda_penalty=lambda_penalty, log=lambda *_: None,
                                  model=model)
         # exact grid values for frozen rows; the root gauge for the others
-        uh = np.where(frozen[..., None], store_v, sign_gauge_root(uh))
+        uh = np.where(frozen[..., None], store_v, sg(uh))
         e = model.err_mha(uh, w)
         rows.append((st + 1, int(frozen.sum()), e_snap, e))
         log(f"  quantize b{brot} stage {st + 1}: frozen {int(frozen.sum())}/{r * b} "
@@ -796,6 +813,39 @@ def lm_quantize(m, u, w, tree, brot: int, *, stages: int = 8, steps: int = 15,
         if ckpt:
             save_state(ckpt, uh, w, np.zeros((r, c)) if woff is None else woff, e, [],
                        extra={"frozen": frozen, "words": store_w})
+    e_cur = model.err_mha(store_v, w)
+    gn = GNModel(packed_target(model), model.M2, r, b, c)
+    nfree = max(1, int(round(polish_frac * r * b)))
+    tried = np.zeros((r, b), bool)
+    for pr in range(int(polish_rounds)):
+        _, _, gx = gn.loss_grad(store_v, w)
+        gu, _ = gn.vjp(store_v, w, gn.atoms(store_v), gx)
+        score = np.linalg.norm(gu, axis=2)
+        if (~tried).sum() < nfree:
+            tried[:] = False
+        score[tried] = -1.0  # rejected / used rows wait until every row had a turn
+        pick = np.argsort(-score.ravel(), kind="stable")[:nfree]
+        tried.flat[pick] = True
+        fr = np.ones((r, b), bool)
+        fr.flat[pick] = False
+        uu, ww, _, _ = lm_fit(m, store_v, w, polish_steps, cg_iters=cg_iters, frozen=fr,
+                              lambda_penalty=lambda_penalty, log=lambda *_: None, model=model)
+        uu = np.where(fr[..., None], store_v, sg(uu))
+        grid, words = grid_vectors(uu, tree, brot, gauge, aware)
+        trial_v = np.where(fr[..., None], store_v, grid)
+        trial_w = np.where(fr[..., None], store_w, words)
+        uu2, ww2, _, _ = lm_fit(m, trial_v, ww, 3, cg_iters=cg_iters, frozen=np.ones((r, b), bool),
+                                lambda_penalty=lambda_penalty, log=lambda *_: None, model=model)
+        e_new = model.err_mha(trial_v, ww2)
+        ok = e_new < e_cur - 1e-9
+        if ok:
+            store_v, store_w, w, e_cur = trial_v, trial_w, ww2, e_new
+        rows.append((int(stages) + pr + 1, int(r * b), e_new, e_cur))
+        log(f"  polish b{brot} round {pr + 1}: {nfree} rows -> {e_new:.3f} "
+            f"({'kept' if ok else 'rejected'}), best {e_cur:.3f} mHa")
+        if ckpt:
+            save_state(ckpt, store_v, w, np.zeros((r, c)) if woff is None else woff, e_cur, [],
+                       extra={"frozen": np.ones((r, b), bool), "words": store_w})
     return store_v, w, store_w, model.err_mha(store_v, w), rows
 
 

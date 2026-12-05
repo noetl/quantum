@@ -3,7 +3,9 @@
     python scripts/dfthcsos_compact_table.py STATE.npz --brot 8 --out TABLE.npz \
         [--profile thorough] [--tree official|star|star-cosupport] [--report REPORT.json]
 
-``STATE.npz`` holds research coordinates ``U, w, Woff`` (``vqcc.dfthcsos_compact`` output).
+``STATE.npz`` holds research coordinates ``U, w, Woff`` (``vqcc.dfthcsos_compact`` output) or
+is a saved table (``words, tree_edges, W, H2_I, brot``; its two-body rows are decoded, e.g. to
+polish an LM-quantized table with ``--lm-quantize 1 --lm-steps 0 --polish-rounds N``).
 Runs ``build_table(data_dir, brot, profile, factorization=..., tree_edges=...)`` (progressive
 quantization, global refits, offsets, gauge; official ``evaluate`` metrics, not the circuit
 verifier), saves the table in the ``generate.py --words-npz`` layout (``words, tree_edges, W,
@@ -50,6 +52,10 @@ def main(argv=None) -> int:
                     help="first snap rows to the grid in STAGES batches with LM refits "
                          "(vqcc.dfthcsos_compact.lm_quantize), then build_table on the result")
     ap.add_argument("--lm-steps", type=int, default=15)
+    ap.add_argument("--polish-rounds", type=int, default=0)
+    ap.add_argument("--aware", type=int, default=0, help="error-aware row quantizer radius")
+    ap.add_argument("--polish-frac", type=float, default=0.05)
+    ap.add_argument("--save-grid", help="also save the LM-quantized factorization (U,w,Woff,words)")
     ap.add_argument("--one-body", default="4,6", help="one-body word search radius,passes")
     ap.add_argument("--lambda-penalty", type=float, default=0.0)
     args = ap.parse_args(argv)
@@ -57,7 +63,14 @@ def main(argv=None) -> int:
     out = _outside_repo(Path(args.out))
     report_path = _outside_repo(Path(args.report)) if args.report else out.with_suffix(".json")
     with np.load(args.state, allow_pickle=False) as z:
-        fac = {k: np.array(z[k], dtype=np.float64) for k in ("U", "w", "Woff")}
+        if "words" in z.files and "W" in z.files:  # a saved table: decode its two-body rows
+            wz = np.asarray(z["W"], dtype=np.float64)
+            nn = z["words"].shape[1] + 1
+            vec = words_mod.words_to_vectors(z["words"][nn:], z["tree_edges"], int(z["brot"]))
+            fac = {"U": vec.reshape(wz.shape[0], wz.shape[1], nn), "w": wz,
+                   "Woff": np.asarray(z["H2_I"], dtype=np.float64) - wz.sum(axis=1)}
+        else:
+            fac = {k: np.array(z[k], dtype=np.float64) for k in ("U", "w", "Woff")}
     r, b, c = fac["w"].shape
     n = fac["U"].shape[2]
     tree = None
@@ -74,9 +87,14 @@ def main(argv=None) -> int:
         gv, gw, _, e, _ = cm.lm_quantize(m, fac["U"], fac["w"], qtree, args.brot,
                                          stages=args.lm_quantize, steps=args.lm_steps,
                                          lambda_penalty=args.lambda_penalty,
+                                         polish_rounds=args.polish_rounds,
+                                         polish_frac=args.polish_frac,
+                                         gauge=tree is not None, aware=args.aware,
                                          log=lambda s_: print(s_, flush=True))
         print(f"lm_quantize: grid err2 {e:.3f} mHa ({time.time() - t0:.0f}s)", flush=True)
         fac = {"U": gv, "w": gw, "Woff": fac["Woff"]}
+        if args.save_grid:
+            np.savez(_outside_repo(Path(args.save_grid)), **fac)
     ob = tuple(int(v) for v in args.one_body.split(","))
     table = words_mod.build_table(args.data_dir, args.brot, args.profile, factorization=fac,
                                   tree_edges=tree, one_body=ob)
