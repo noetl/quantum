@@ -72,16 +72,19 @@ class DqiParams:
     bm_dslack: int | None = 1
     bm_sslack: int | None = 0
     bm_dbits: int | None = 7  # D register width; None = exact (7 wraps only for <= 3 errors)
-    # decoder family: "auto" (= "slotfree": the BM options above) | "pmjb": round 5 packed
-    # J-fraction with block-Moebius chunks (vqcc/dqi_pmjb_model.py, vqcc/dqi_pmjb_circuit.py)
+    # decoder family: "auto" (= "pmjb" on the full instance m 4095 / n 70 / degree 12 when ``bm``
+    # is "auto", else "bm") | "pmjb": round 5 packed J-fraction with block-Moebius chunks
+    # (vqcc/dqi_pmjb_model.py, vqcc/dqi_pmjb_circuit.py; full instance only) | "bm": the
+    # Berlekamp-Massey family selected by ``bm`` (round 4 = ``DqiParams(**ROUND4)``)
     decoder: str = "auto"
     pmjb_m: int = 5  # block size of the pmjb J stage
 
     @property
     def decoder_impl(self) -> str:
         if self.decoder == "auto":
-            return "slotfree"
-        if self.decoder not in ("slotfree", "pmjb"):
+            full = (self.m, self.n, self.degree) == (4095, 70, 12)
+            return "pmjb" if full and self.bm == "auto" else "bm"
+        if self.decoder not in ("bm", "pmjb"):
             raise ValueError(f"unknown decoder {self.decoder!r}")
         return self.decoder
 
@@ -208,6 +211,8 @@ ROUND3B_B2 = dict(inverse_streamed="off", bm="bennett")
 ROUND3B = dict(bm="bennett")
 """``DqiParams(**ROUND3B)``: round 3b final (main 806d75f: Q 2,676, T 637,226, 4.4959x)."""
 
+# round 4 default (slot-free BM, depth-1 push stack): Q 1,770, T 676,398
+ROUND4 = dict(decoder="bm")
 SLOTFREE_EXACT = dict(bm="slotfree", bm_depth=None, bm_dslack=None, bm_sslack=None, bm_dbits=None)
 """``DqiParams(**SLOTFREE_EXACT)``: the slot-free BM with no approximation (stack depth t - 1 =
 34, full windows, 8-bit D): exact for every promised input (Q 2,167, T 790,214 for n = 70;

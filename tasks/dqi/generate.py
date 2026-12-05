@@ -64,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--inverse", choices=("auto", "codex", "kickmix"), default="auto")
     ap.add_argument("--bm", choices=("auto", "bennett", "slotfree"), default="auto",
                     help="BM family (DqiParams.bm); auto = the current default")
-    ap.add_argument("--decoder", choices=("auto", "slotfree", "pmjb"), default="auto",
+    ap.add_argument("--decoder", choices=("auto", "bm", "pmjb"), default="auto",
                     help="decoder family (DqiParams.decoder); auto = the current default")
     ap.add_argument("--pmjb-m", type=int, default=None, help="pmjb block size (DqiParams.pmjb_m)")
     ap.add_argument("--bm-depth", default=None,

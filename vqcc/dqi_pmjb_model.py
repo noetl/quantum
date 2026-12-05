@@ -1429,7 +1429,7 @@ def build_continuants2(n: int = 70):
         ins = offs[s - 1] if s else None
         R, Rl = P.new_and("cR", (["!" + ins] if ins else []) + ["!" + z0s[s]])
         PG = offs[s + 1] if s + 2 < t else None
-        G = offs[s - 1] if (s >= 1 and s + 1 < t) else None
+        G = offs[s - 1] if s >= 1 else None     # gap block (s-1, s), incl. the last two levels
         _ct_step(P, s, W, A, B, S, R, G, PG)
         P.del_and(R, Rl)
         A, B = [W[2 * s + 1]] + B, [W[2 * s]] + A
