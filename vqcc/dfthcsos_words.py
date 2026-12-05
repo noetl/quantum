@@ -794,6 +794,7 @@ def progressive_quantize_factorization(
     *,
     stages: int = 8,
     refit_iterations: int = 3,
+    freeze_zero_tol: float | None = None,
 ) -> ProgressiveFit:
     """Freeze sensitive angle words in stages with a continuous joint refit.
 
@@ -802,6 +803,10 @@ def progressive_quantize_factorization(
     row. At every stage the selected words are fixed exactly while all other
     continuous angles *and all weights* are refitted against true
     ``error_2``. Candidate order and iteration counts are fixed.
+
+    ``freeze_zero_tol`` (``None``: off, the previous behaviour) freezes every angle with
+    ``|theta/pi| <= freeze_zero_tol`` at word 0 before the first stage, so intended zeros
+    (sparse vectors on a star tree) stay exactly zero through the refits.
     """
     ideal = np.asarray(two_body_vectors, dtype=np.float64)
     current_weights = np.asarray(weights, dtype=np.float64).copy()
@@ -812,8 +817,11 @@ def progressive_quantize_factorization(
     angles = vectors_to_angles(ideal.reshape(-1, ideal.shape[-1]), edges)
     frozen = np.zeros_like(angles, dtype=bool)
     frozen_words = np.zeros_like(angles, dtype=np.int64)
-    num_stages = max(1, min(int(stages), angles.size))
-    batch = (angles.size + num_stages - 1) // num_stages
+    if freeze_zero_tol is not None:
+        frozen = np.abs(angles) <= float(freeze_zero_tol)
+        angles[frozen] = 0.0
+    num_stages = max(1, min(int(stages), int((~frozen).sum()) or 1))
+    batch = (int((~frozen).sum()) + num_stages - 1) // num_stages
     scale = 1 << (int(brot) - 1)
     total_iterations = 0
     total_evaluations = 0
@@ -1762,7 +1770,21 @@ def _build_factorization_table(
         inputs.ref["tei"],
         stages=int(settings["stages"]),
         refit_iterations=int(settings["stage_iters"]),
+        freeze_zero_tol=1e-12 if explicit_tree else None,
     )
+    zero_words = None
+    if explicit_tree:
+        zero_words = np.abs(
+            vectors_to_angles(ideal.reshape(-1, ideal.shape[-1]), tree)
+        ).reshape(*ideal.shape[:2], ideal.shape[-1] - 1) <= 1e-12
+
+    def keep_zeros(candidate: IntArray) -> IntArray:
+        candidate = np.asarray(candidate, dtype=np.int64)
+        if zero_words is None or not zero_words.any():
+            return candidate
+        candidate = candidate.copy()
+        candidate[zero_words] = 0
+        return candidate
 
     def decode(two_words: IntArray) -> FloatArray:
         return words_to_vectors(
@@ -1814,6 +1836,7 @@ def _build_factorization_table(
                 passes=1,
             )
 
+    projected_words = keep_zeros(projected_words)
     global_iters = int(settings["global_iters"])
     two_vectors, fitted, fitted_error = globally_fit(
         progressive.words, progressive.weights, global_iters
@@ -1847,6 +1870,10 @@ def _build_factorization_table(
             max_changes=int(settings["max_word_changes"]),
         )
         if word_fit.changes:
+            word_fit = GlobalWordFit(
+                words=keep_zeros(word_fit.words), error_2=word_fit.error_2,
+                rounds=word_fit.rounds, changes=word_fit.changes,
+            )
             trial_vectors, trial_weights, trial_error = globally_fit(
                 word_fit.words, fitted, max(6, global_iters // 2)
             )

@@ -906,13 +906,15 @@ def chunks_for_star(order, batch_size: int) -> np.ndarray:
     return out
 
 
-def star_order_by_cosupport(u, root: int = 0, tol: float = 1e-12) -> list[int]:
+def star_order_by_cosupport(u, root: int = 0, tol: float = 1e-12,
+                            weighted: bool = False) -> list[int]:
     """Orbital order (root first) for a star tree: spectral (Fiedler) order of the orbital
-    co-support graph of the rows of ``u`` (``... x N``), so orbitals used together share files."""
+    co-support graph of the rows of ``u`` (``... x N``), so orbitals used together share files.
+    ``weighted`` uses ``|u|`` instead of the support indicator (for dense vectors)."""
 
     u = np.asarray(u, dtype=np.float64).reshape(-1, np.shape(u)[-1])
     n = u.shape[1]
-    s = (np.abs(u) > tol).astype(np.float64)
+    s = np.abs(u) if weighted else (np.abs(u) > tol).astype(np.float64)
     co = s.T @ s
     others = [i for i in range(n) if i != root]
     a = co[np.ix_(others, others)]
@@ -1032,10 +1034,13 @@ def main(argv=None) -> int:
     mask = None
     if args.init == "resume" and "mask" in (s0 := _load_npz(ckpt)):
         mask = s0["mask"].astype(bool)
+    chunks = None
+    if args.prune_rounds and args.prune_chunk_j:  # fixed star order for every round
+        star = star_order_by_cosupport(u, weighted=True)
+        chunks = chunks_for_star(star, args.prune_chunk_j)
+        log(f"star order {star}")
+        (out / "star_order.json").write_text(json.dumps(star))
     for rnd in range(args.prune_rounds):
-        chunks = None
-        if args.prune_chunk_j:
-            chunks = chunks_for_star(star_order_by_cosupport(u), args.prune_chunk_j)
         mask = prune_mask(u, w, mask, args.prune_frac, chunks=chunks)
         u = unit_rows(u * mask)
         e0 = model.err_mha(u, w)
