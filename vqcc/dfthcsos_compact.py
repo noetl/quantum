@@ -48,6 +48,7 @@ from pathlib import Path
 
 import numpy as np
 
+from vqcc import dfthcsos_lmstate as lmstate
 from vqcc.dfthcsos_fit import FitModel
 
 #: official reference score of the organisers' baseline (ratio denominator)
@@ -645,47 +646,11 @@ class GNModel:
         return gu, gw
 
 
-LM_STATE_VERSION = 2  # 1 (implicit): lm_lam/lm_step/lm_U/lm_w only; 2: + objective config
-
-
-def _lm_config(r, b, n, lambda_penalty, penalty_eps, cg_iters, frozen, mask) -> dict:
-    """The LM objective/configuration a damping value belongs to (stored with the state)."""
-
-    fz = np.zeros((r, b), bool) if frozen is None else np.asarray(frozen, bool).copy()
-    mk = np.ones((r, b, int(n)), bool) if mask is None else np.asarray(mask) != 0
-    return {"lm_version": np.asarray(LM_STATE_VERSION),
-            "lm_lambda_penalty": np.asarray(float(lambda_penalty)),
-            "lm_penalty_eps": np.asarray(float(penalty_eps)),
-            "lm_cg_iters": np.asarray(int(cg_iters)), "lm_frozen": fz, "lm_mask": mk}
-
-
-def _check_lm_config(state, cfg: dict) -> None:
-    """Refuse to continue an LM state on a different objective/configuration."""
-
-    if "lm_version" not in state:
-        raise ValueError(
-            "LM state without lm_version (written before the objective was checkpointed): its "
-            "lambda_penalty/penalty_eps/frozen/mask cannot be validated; start a new LM run from "
-            "its U/w instead (state=None, CLI --lm-restart)")
-    ver = int(np.asarray(state["lm_version"]))
-    if ver != LM_STATE_VERSION:
-        raise ValueError(f"LM state version {ver}, this code reads {LM_STATE_VERSION}")
-    bad = [k[3:] for k, v in cfg.items() if k != "lm_version"
-           and (np.shape(state[k]) != np.shape(v) or not np.array_equal(np.asarray(state[k]), v))]
-    if bad:
-        raise ValueError(
-            "LM state was written with a different objective/configuration (" + ", ".join(
-                f"{k}: stored {_short(state['lm_' + k])} vs now {_short(cfg['lm_' + k])}"
-                for k in bad)
-            + "); resume with the same settings, or start a new LM run from its U/w "
-              "(state=None, CLI --lm-restart)")
-
-
-def _short(v) -> str:
-    v = np.asarray(v)
-    if v.ndim == 0:
-        return repr(v.item())
-    return f"{v.dtype}{list(v.shape)} ({int(np.count_nonzero(v))} set)"
+# The versioned LM checkpoint schema lives in vqcc.dfthcsos_lmstate (shared with the GPU fitter).
+LM_STATE_VERSION = lmstate.LM_STATE_VERSION
+_lm_config = lmstate.lm_config
+_check_lm_config = lmstate.check_lm_config
+_short = lmstate._short
 
 
 def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=None,
@@ -715,6 +680,8 @@ def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=N
     different objective must start a new LM run: pass ``state=None``, e.g. ``--lm-restart``) or
     if the LM keys carry no version (pre-versioning files cannot be validated).  Without LM keys
     (older state files) the run starts from ``(u, w)`` with the ``lam`` argument, as before.
+    The schema (write and validation) is :mod:`vqcc.dfthcsos_lmstate`, shared with the GPU
+    ``lm_fit_gpu``: a checkpoint from either fitter resumes on the other.
     ``state_out``, if given, is filled with the final optimizer keys.
     """
 
@@ -729,7 +696,7 @@ def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=N
     woff = np.zeros((r, c)) if woff is None else np.asarray(woff)
     step0 = 0
     cfg = _lm_config(r, b, np.shape(u)[-1], lambda_penalty, penalty_eps, cg_iters, frozen, mask)
-    if state is not None and "lm_lam" in state:
+    if lmstate.has_lm_state(state):
         _check_lm_config(state, cfg)
         uh = np.asarray(state["lm_U"], dtype=np.float64).copy()
         w = np.asarray(state["lm_w"], dtype=np.float64).copy()
@@ -752,7 +719,7 @@ def lm_fit(m, u, w, iters: int, *, cg_iters: int = 40, lam: float = 1e-2, ckpt=N
     t0 = time.time()
 
     def resume_keys(done):
-        return {"lm_lam": lam, "lm_step": step0 + done, "lm_U": uh, "lm_w": w, **cfg}
+        return lmstate.lm_resume_keys(lam, step0 + done, uh, w, cfg)
 
     step = 0
     for step in range(1, int(iters) + 1):
