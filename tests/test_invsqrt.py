@@ -141,11 +141,16 @@ class ModelAndCircuitTests(unittest.TestCase):
 
 
 # The raw .kmb bytes are platform-dependent: the pip kickmix build numbers classical bits
-# differently (Mac 908a66d83055688e8a9a560d40378c31a7f3dde7f1538d81848b18c8316f8980, Linux
-# 7711afb13a720297cebc0026ae2373d8d7557894ea63b00e7263898ce2380f0e).  The canonical
+# differently (Linux, round 3: 096b972509146552b6a843c070838cc4fa6af6dd76595651ab00b71c48f96d7b;
+# the Mac bytes differ and are not pinned).  The canonical
 # fingerprint (SSA-style: every classical-bit write gets a fresh id; immune to the builder's
 # free-list reuse order) is identical on every machine.
-FROZEN_CANONICAL_FINGERPRINT = "118df87397753aabd75facb63e2cb18de9af07d46247d9a0c44929cb1319eb72"
+FROZEN_ENV = {"python": "3.13.18", "numpy": "2.5.5", "host": "Linux-x86_64-glibc2.39"}
+# The refit tests evaluate nine (b1, b2) candidates x nine trim offsets over 3.1M inputs: slow,
+# and the exact-equality one is only meaningful in the freezing environment.  Opt in with
+# VQCC_FREEZE_CHECK=1 (set on the MS-A2 box); ordinary CI skips both.
+FREEZE_CHECK = os.environ.get("VQCC_FREEZE_CHECK") == "1"
+FROZEN_CANONICAL_FINGERPRINT = "b5299c773ac65e02ff7dc65e0b2f0e7af3eab6071f684fa9376b86943218683c"
 
 
 @unittest.skipIf(km is None, "kickmix is not installed")
@@ -205,11 +210,72 @@ class FrozenTableTests(unittest.TestCase):
         other = self.ic.InvSqrtParams(f=(29, 28, 26))
         self.assertIsNone(self.ic.load_frozen_tables(other))
 
+    _refit_cache = None
+
+    @classmethod
+    def _refit(cls):
+        """ONE refit per test run, shared by both refit tests: (tables, edge hits, design)."""
+        if cls._refit_cache is None:
+            ic = cls.ic
+            design = ic.make_design(cls.params, True)  # runs refit_tables once
+            cls._refit_cache = (design.tables, ic.REFIT_STATS["trim_edge_hits"], design)
+        return cls._refit_cache
+
+    @unittest.skipUnless(FREEZE_CHECK, "slow refit; set VQCC_FREEZE_CHECK=1")
     def test_refit_passes_the_exhaustive_model_check(self) -> None:
-        ic = self.ic
-        design = ic.make_design(self.params, True)
+        _, edge_hits, design = self._refit()
         self.assertLess(design.worst_ratio, 1.0)
         self.assertGreater(design.min_margin_turns, 0.0)
+        self.assertEqual(edge_hits, 0, "trim window too narrow (selected candidates)")
+
+    @unittest.skipUnless(FREEZE_CHECK, "freeze-environment check; set VQCC_FREEZE_CHECK=1")
+    def test_refit_reproduces_the_frozen_table_in_the_freezing_environment(self) -> None:
+        # The float64 fit can differ in the last bit with python/numpy/libm/LAPACK, so exact
+        # equality is only asserted when explicitly requested, and then the environment must
+        # be the recorded one (a mismatch fails loudly instead of comparing the wrong thing).
+        ic = self.ic
+        doc = json.loads(ic.frozen_path(self.params).read_text(encoding="ascii"))
+        self.assertEqual(doc["frozen_env"], FROZEN_ENV)
+        self.assertEqual(ic.freeze_env(), doc["frozen_env"])
+        refit, _, _ = self._refit()
+        frozen = ic.load_frozen_tables(self.params)
+        for j, (a, b) in enumerate(zip(refit, frozen)):
+            self.assertTrue(np.array_equal(a, b), f"table b_{j} differs from the frozen file")
+
+    def test_degree_zero_with_joint_rounding_does_not_crash(self) -> None:
+        # Dispatch-level check (no exhaustive fit): degree 0 must bypass _joint_round
+        # even with joint > 0 (it used to raise IndexError on cand[1]).
+        from unittest import mock
+
+        ic = self.ic
+        p0 = ic.InvSqrtParams(k=9, degree=0, f=(28,), drop=(), joint=1)
+        zeros = [np.zeros(1 << p0.k, dtype=np.int64)]
+
+        def fake_trim(params, tables, with_ratio=False):
+            if with_ratio:
+                n = len(tables[0])
+                return tables, np.zeros(n), np.zeros(n, dtype=bool)
+            return tables
+
+        with mock.patch.object(ic, "_fit_tables", return_value=zeros), \
+                mock.patch.object(ic, "_trim_b0", side_effect=fake_trim) as trim, \
+                mock.patch.object(ic, "_joint_round") as joint:
+            tables = ic.refit_tables(p0)
+        joint.assert_not_called()
+        trim.assert_called_once()
+        self.assertEqual(len(tables), 1)
+        self.assertEqual(len(tables[0]), 1 << p0.k)
+
+    def test_pinned_margin_and_predicted_score(self) -> None:
+        ic = self.ic
+        design = ic.make_design(self.params)
+        self.assertGreater(design.min_margin_turns, 5.16e-12)  # measured 5.1662e-12
+        self.assertAlmostEqual(design.worst_ratio, 0.9027, places=3)
+        circuit = ic.build_invsqrt_circuit(self.params)
+        self.assertEqual(circuit.operation_statistics().num_toffoli_like, 1578)
+        self.assertEqual(circuit.num_qubits, 103)
+        cost = ic.predicted_cost(design, 1578, 103)
+        self.assertAlmostEqual(cost["score"], 187267.06, delta=1.0)
 
 
 @unittest.skipIf(km is None, "kickmix is not installed")
