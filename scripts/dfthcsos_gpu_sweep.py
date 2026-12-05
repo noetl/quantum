@@ -60,6 +60,38 @@ def lam_h2(w) -> float:
     return 0.25 * float(np.sum(np.abs(np.asarray(w)).sum(axis=1) ** 2))
 
 
+def run_phase(step, on_chunk, st, history, errs, *, max_steps, chunk, win, rel):
+    """One fit phase in LM chunks with plateau / stall detection (resumable, data-free).
+
+    ``step(n, st, history) -> (state_out, err2, history)`` runs up to ``n`` LM steps from the
+    resume state ``st["lm"]`` (``None`` at the start of a phase); its ``state_out["lm_step"]``
+    (steps done in this phase, counted by the fitter) is authoritative: the fitter may stop
+    early when its damping exceeds 1e6.  ``errs`` are the phase's ``(lm_step, err2)`` plateau
+    samples so far (restored from the checkpoint's ``phase_errs`` on resume, so a resumed
+    phase ends exactly where an uninterrupted one does; ``None`` = a fresh phase without
+    history).  ``on_chunk(state_out, err2, history, errs, st)`` runs after every chunk (the
+    checkpoint).  Returns ``(steps done, end reason, history)``.
+    """
+
+    errs = list(errs or [])
+    done = int(st["lm"]["lm_step"]) if st.get("lm") is not None else 0
+    reason = "max_steps"
+    while done < max_steps:
+        so, e, history = step(min(chunk, max_steps - done), st, history)
+        done = int(so["lm_step"])
+        st["lm"] = so
+        errs.append((done, e))
+        on_chunk(so, e, history, errs, st)
+        if so["lm_lam"] > 1e6:
+            reason = "lm_stalled"
+            break
+        old = [ev for (d, ev) in errs if d <= done - win]
+        if old and (old[-1] - e) < rel * old[-1]:
+            reason = "plateau"
+            break
+    return done, reason, history
+
+
 class Run:
     def __init__(self, args):
         self.args = args
@@ -176,36 +208,39 @@ class Run:
                 continue
             ck = self.out / f"fit_{k}_ckpt.npz"
             state = None
-            done = 0
+            errs = None
             if ck.exists():  # resume an interrupted phase exactly
                 s = _load(ck)
                 state, history = s, s["history"]
-                done = int(s["lm_step"])
-                self.log(f"fit phase {k}: resume at step {done}")
+                if "phase_errs" in s:
+                    errs = [(int(d), float(ev)) for d, ev in s["phase_errs"].reshape(-1, 2)]
+                elif len(history):  # checkpoint from before phase_errs: last sample only
+                    errs = [(int(s["lm_step"]),
+                             float(np.asarray(history).reshape(-1, 3)[-1][1]))]
+                self.log(f"fit phase {k}: resume at step {int(s['lm_step'])}")
+            elif history is not None and len(history):
+                errs = [(0, float(np.asarray(history).reshape(-1, 3)[-1][1]))]
             t0 = time.time()
-            errs = []  # (cumulative steps in phase, err2)
-            if history is not None and len(history):
-                errs.append((done, float(np.asarray(history).reshape(-1, 3)[-1][1])))
-            reason = "max_steps"
-            while done < max_steps:
-                n = min(self.args.chunk, max_steps - done)
+
+            def step(n, st, hist, _mu=mu):
                 so: dict = {}
-                u, w, e, history = self.lm(u, w, n, mu=mu, state=state, history=history,
-                                           state_out=so)
-                done += n
-                so["lm_step"] = done
-                state = so
-                gpu.save_state(ck, u, w, woff, e, history, extra=so)
-                errs.append((done, e))
-                self.log(f"fit phase {k} (mu {mu:g}): step {done} err2 {e:.4f} mHa lam_h2 "
-                         f"{lam_h2(w):.1f} lam {so['lm_lam']:.1e} ({time.time() - t0:.0f}s)")
-                if so["lm_lam"] > 1e6:
-                    reason = "lm_stalled"
-                    break
-                old = [ev for (d, ev) in errs if d <= done - win]
-                if old and (old[-1] - e) < rel * old[-1]:
-                    reason = "plateau"
-                    break
+                uu, ww, e, hist = self.lm(st["u"], st["w"], n, mu=_mu, state=st["lm"],
+                                          history=hist, state_out=so)
+                st.update(u=uu, w=ww)
+                return so, e, hist
+
+            def on_chunk(so, e, hist, errs_, st, _k=k, _mu=mu, _ck=ck, _t0=t0):
+                gpu.save_state(_ck, st["u"], st["w"], woff, e, hist,
+                               extra={**so, "phase_errs": np.asarray(errs_, float).reshape(-1, 2)})
+                self.log(f"fit phase {_k} (mu {_mu:g}): step {so['lm_step']} err2 {e:.4f} mHa "
+                         f"lam_h2 {lam_h2(st['w']):.1f} lam {so['lm_lam']:.1e} "
+                         f"({time.time() - _t0:.0f}s)")
+
+            st = {"u": u, "w": w, "lm": state}
+            done, reason, history = run_phase(step, on_chunk, st, history, errs,
+                                              max_steps=max_steps, chunk=self.args.chunk,
+                                              win=win, rel=rel)
+            u, w = st["u"], st["w"]
             e = self.model().err_mha(u, w)
             fr[f"phase{k}"] = {"mu": mu, "steps": done, "err2": e, "lam_h2": lam_h2(w),
                                "seconds": time.time() - t0, "end": reason,

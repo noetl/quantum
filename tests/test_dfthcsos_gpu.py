@@ -499,6 +499,69 @@ class GNMatvecApiTests(unittest.TestCase):
         np.testing.assert_allclose(hu.numpy(), (h0u + 0.5 * du).numpy(), rtol=1e-14)
 
 
+def _sweep_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "dfthcsos_gpu_sweep", ROOT / "scripts" / "dfthcsos_gpu_sweep.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class SweepPhaseTests(unittest.TestCase):
+    """``run_phase`` of the sweep driver with a fake fitter (no torch, no data)."""
+
+    KW = {"max_steps": 2000, "chunk": 50, "win": 300, "rel": 0.003}
+
+    @staticmethod
+    def _fake(stall_at=None):
+        def step(n, st, hist):
+            s0 = int(st["lm"]["lm_step"]) if st.get("lm") is not None else 0
+            s1, lam = s0 + n, 1e-3
+            if stall_at is not None and s0 < stall_at <= s1:  # the fitter gives up early
+                s1, lam = stall_at, 2e6
+            return {"lm_step": s1, "lm_lam": lam}, 1.0 + 10.0 / (1.0 + s1), hist
+        return step
+
+    def _run(self, st, errs, saved, stop_after=None):
+        mod = _sweep_module()
+
+        class Stop(Exception):
+            pass
+
+        def on_chunk(so, e, hist, errs_, st_):
+            saved.append((dict(so), list(errs_)))
+            if stop_after is not None and len(saved) == stop_after:
+                raise Stop
+
+        try:
+            return mod.run_phase(self._fake(), on_chunk, st, None, errs, **self.KW)
+        except Stop:
+            return None
+
+    def test_resumed_phase_ends_like_uninterrupted(self):
+        full: list = []
+        ref = self._run({"lm": None}, [(0, 11.0)], full)
+        self.assertEqual(ref[1], "plateau")
+        self.assertLess(ref[0], self.KW["max_steps"])
+        for cut in (1, 3, 7, len(full) - 1):
+            part: list = []
+            self.assertIsNone(self._run({"lm": None}, [(0, 11.0)], part, stop_after=cut))
+            so, errs = part[-1]  # what the checkpoint holds (lm state + phase_errs)
+            got = self._run({"lm": so}, errs, [])
+            self.assertEqual(got[:2], ref[:2], cut)
+
+    def test_lm_step_from_fitter_is_authoritative(self):
+        mod = _sweep_module()
+        saved: list = []
+        done, reason, _ = mod.run_phase(
+            self._fake(stall_at=120), lambda so, *a: saved.append(dict(so)), {"lm": None},
+            None, None, **self.KW)
+        self.assertEqual((done, reason), (120, "lm_stalled"))
+        self.assertEqual([s["lm_step"] for s in saved], [50, 100, 120])
+
+
 class NoTorchTests(unittest.TestCase):
     def test_module_imports_without_torch_and_fails_clearly(self):
         code = (
