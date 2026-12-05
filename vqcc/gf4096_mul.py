@@ -262,3 +262,120 @@ def ixor_mul42(
         builder.cx(ys[c], ys[t])
     if own:
         builder.free(anc)
+
+
+# -- controlled product without a held 12-qubit product (dqi round 6) ------------------------
+
+CMUL63_TOFFOLI = 63
+"""``ixor_cmul63``: 21 masked base forms + the 42 product ANDs."""
+
+
+@functools.lru_cache(maxsize=None)
+def ctrl_groups(triples: tuple[tuple[int, int, int], ...]):
+    """Split the triples into consecutive groups whose x-forms span a small space: per group
+    (basis x-forms, [(basis subset, y-form, out) per triple]).  For ``MUL42_TRIPLES`` these are
+    the 7 evaluation points: basis a0, a1, a2, terms a0, a1, a2, a0+a1, a0+a2, a1+a2."""
+
+    def span_coeffs(basis, f):
+        # brute force over subsets (basis has <= 3 forms)
+        for sub in range(1 << len(basis)):
+            acc = 0
+            for i in range(len(basis)):
+                if (sub >> i) & 1:
+                    acc ^= basis[i]
+            if acc == f:
+                return [i for i in range(len(basis)) if (sub >> i) & 1]
+        return None
+
+    out = []
+    basis: list[int] = []
+    terms: list = []
+    for fx, fy, o in triples:
+        c = span_coeffs(basis, fx) if basis else None
+        if c is None and len(basis) == 3:
+            out.append((tuple(basis), tuple(terms)))
+            basis, terms = [], []
+            c = None
+        if c is None:
+            basis.append(fx)
+            c = [len(basis) - 1]
+        terms.append((tuple(c), fy, o))
+    if terms:
+        out.append((tuple(basis), tuple(terms)))
+    return tuple(out)
+
+
+def _expose_bits(builder, reg, form):
+    bits = [i for i in range(len(reg)) if (form >> i) & 1]
+    pivot, rest = bits[0], bits[1:]
+    for i in rest:
+        builder.cx(reg[i], reg[pivot])
+    return pivot, rest
+
+
+def _unexpose_bits(builder, reg, pivot, rest):
+    for i in reversed(rest):
+        builder.cx(reg[i], reg[pivot])
+
+
+def ixor_cmul63(
+    builder: km.CircuitBuilder,
+    ctrl: object,
+    x: km.array,
+    y: km.array,
+    target: km.array,
+    field: km.GF2Field | None = None,
+) -> None:
+    """``target ^= ctrl * x * y`` (``ctrl`` one qubit); ``x``, ``y`` restored.
+
+    Low-qubit controlled product: per group of triples (an evaluation point of the 42-AND
+    algorithm) the control is ANDed into the group's basis x-forms (3 ``init_and`` into 3
+    clean qubits ``m``); each triple's x-form is a sum of basis forms, so it is exposed on one
+    ``m`` wire by CNOTs among ``m`` and ANDed with its y-form into one rolling ancilla (CNOTed
+    into the output bits, ``del_and`` at once).  The ``m`` qubits are then deleted by
+    ``del_and`` with the same exposed x-forms (measurement-based: HMR + conditioned CZ).
+    63 Toffoli (21 + 42) and at most 4 extra qubits, instead of the 42 + 12 Toffoli and 13
+    qubits of a fresh product copied under control."""
+
+    field = field or km.GF2Field(len(x))
+    d = field.degree
+    xs, ys, ts = _qubit_ids(x), _qubit_ids(y), _qubit_ids(target)
+    if not (len(xs) == len(ys) == len(ts) == d):
+        raise ValueError("operands and target must have the field degree")
+    everything = xs + ys + ts + [ctrl]
+    if len(set(everything)) != len(everything):
+        raise ValueError("ixor_cmul63 needs distinct ctrl, x, y and target qubits")
+    triples = triples_for(field)
+    groups = ctrl_groups(tuple(triples))
+    y_steps, y_restore = operand_schedule(tuple(t[1] for t in triples), d)
+    anc = builder.alloc_qubits(1)[0]
+    k = 0
+    for basis, terms in groups:
+        m = list(builder.alloc_qubits(len(basis)))
+        for i, f in enumerate(basis):
+            p, rest = _expose_bits(builder, xs, f)
+            builder.init_and(ctrl, xs[p], m[i])
+            _unexpose_bits(builder, xs, p, rest)
+        for coeffs, _fy, out in terms:
+            cx_y, qy = y_steps[k]
+            k += 1
+            for c, t in cx_y:
+                builder.cx(ys[c], ys[t])
+            pm, rest = coeffs[0], coeffs[1:]
+            for i in rest:
+                builder.cx(m[i], m[pm])
+            builder.init_and(m[pm], ys[qy], anc)
+            for bit in range(d):
+                if (out >> bit) & 1:
+                    builder.cx(anc, ts[bit])
+            builder.del_and(m[pm], ys[qy], anc)
+            for i in reversed(rest):
+                builder.cx(m[i], m[pm])
+        for i in reversed(range(len(basis))):
+            p, rest = _expose_bits(builder, xs, basis[i])
+            builder.del_and(ctrl, xs[p], m[i])
+            _unexpose_bits(builder, xs, p, rest)
+        builder.free(km.array(m))
+    for c, t in y_restore:
+        builder.cx(ys[c], ys[t])
+    builder.free(km.array([anc]))
