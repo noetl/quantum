@@ -308,7 +308,7 @@ def cost(prog: Prog, ops=None, base_q=840):
             cur.inverses += 1
             cur.toffoli += MINV_T if op[3] else INV_T
             tr = 33 + 1 + len(op[3])
-        elif k == "zt":
+        elif k in ("zt", "zd"):        # tree computed, flag copied, tree deleted (both ways)
             cur.zero_tests += 1
             cur.toffoli += ZT_T
             tr = 11
@@ -321,6 +321,10 @@ def cost(prog: Prog, ops=None, base_q=840):
             tr = len(op[3]) - 1
         elif k in ("ab", "xb"):
             n = max(len(op[2]) - 1, 0)
+            cur.ands += n
+            cur.toffoli += n
+        elif k == "ad":                 # chains of > 2 literals are recomputed
+            n = max(len(op[2]) - 2, 0)
             cur.ands += n
             cur.toffoli += n
         elif k == "or":
