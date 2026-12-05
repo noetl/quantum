@@ -599,6 +599,116 @@ class SweepPhaseTests(unittest.TestCase):
         self.assertEqual([s["lm_step"] for s in saved], [50, 100, 120])
 
 
+    def test_min_steps_holds_plateau_while_err2_rises(self):
+        """A penalty phase: err2 first rises (mu starts), then falls.  Without ``min_steps``
+        the rise reads as a plateau after ``win`` steps; with it the phase runs on, and a
+        resumed phase still ends where the uninterrupted one does."""
+
+        mod = _sweep_module()
+
+        def step(n, st, hist):
+            s0 = int(st["lm"]["lm_step"]) if st.get("lm") is not None else 0
+            s1 = s0 + n
+            e = 5.0 + 2.0 * min(s1, 400) / 400 - 4.0 * (1.0 - np.exp(-max(0, s1 - 400) / 300))
+            return {"lm_step": s1, "lm_lam": 1e-3}, e, hist
+
+        kw = {**self.KW, "max_steps": 3000}
+        early = mod.run_phase(step, lambda *a: None, {"lm": None}, None, [(0, 5.0)], **kw)
+        self.assertEqual(early[:2], (300, "plateau"))
+        full: list = []
+        ref = mod.run_phase(step, lambda so, e, h, errs_, st: full.append(
+            (dict(so), list(errs_))), {"lm": None}, None, [(0, 5.0)], **kw, min_steps=600)
+        self.assertGreater(ref[0], 600)
+        self.assertEqual(ref[1], "plateau")
+        for cut in (2, 8, 11):  # resume before and after min_steps
+            so, errs = full[cut]
+            got = mod.run_phase(step, lambda *a: None, {"lm": so}, None, errs, **kw,
+                                min_steps=600)
+            self.assertEqual(got[:2], ref[:2], cut)
+        # the stall check is not held back by min_steps
+        stalled = mod.run_phase(self._fake(stall_at=120), lambda *a: None, {"lm": None}, None,
+                                None, **self.KW, min_steps=600)
+        self.assertEqual(stalled[:2], (120, "lm_stalled"))
+
+
+class SweepDriverTests(unittest.TestCase):
+    """Data-free checks of the sweep driver's optional research stages and file plumbing."""
+
+    def test_research_api(self):
+        mod = _sweep_module()
+        self.assertIs(mod.research_api("dfthcsos_gpu", "lm_fit_gpu", stage="x"),
+                      gpu.lm_fit_gpu)
+        self.assertIs(mod.research_api("dfthcsos_gpu", stage="x"), gpu)
+        with self.assertRaises(SystemExit) as cm:
+            mod.research_api("dfthcsos_no_such_module_xyz", "f", stage="polish")
+        self.assertIn("vqcc.dfthcsos_no_such_module_xyz.f", str(cm.exception))
+        self.assertIn("stage polish", str(cm.exception))
+        with self.assertRaises(SystemExit) as cm:
+            mod.research_api("dfthcsos_gpu", "no_such_function_xyz", stage="lmq")
+        self.assertIn("no_such_function_xyz", str(cm.exception))
+
+    def _main(self, out, *extra):
+        mod = _sweep_module()
+        return mod, mod.main(["--shape", "2,3,2", "--src", str(Path(out) / "none.npz"),
+                              "--out", str(out), "--device", "cpu", *extra])
+
+    def test_missing_research_stage_fails_before_any_work(self):
+        import importlib.util
+
+        from vqcc import dfthcsos_compact as cmp
+
+        have = {"lmq": hasattr(cmp, "lm_quantize"),
+                "polish": importlib.util.find_spec("vqcc.dfthcsos_polish") is not None}
+        if all(have.values()):
+            self.skipTest("a research tree: both research APIs are present")
+        with tempfile.TemporaryDirectory() as tmp:
+            for stage, api, grid in (("lmq", "lm_quantize", "grid_b8.npz"),
+                                     ("polish", "hard_grid_descent", "grid_b8_pol.npz")):
+                if have[stage]:
+                    continue
+                out = Path(tmp) / stage
+                with self.assertRaises(SystemExit) as cm:
+                    self._main(out, "--stages", f"init,fit,{stage}")
+                self.assertIn(api, str(cm.exception))
+                self.assertFalse((out / "init.npz").exists())  # init did not run
+                # the stage's output exists: a reuse, no research API needed
+                np.savez(out / grid, U=np.zeros(1))
+                self.assertEqual(self._main(out, "--stages", stage)[1], 0)
+
+    def test_table_stage_without_grids_skips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "run"
+            _, rc = self._main(out, "--stages", "table")
+            self.assertEqual(rc, 0)
+            log = (out / "sweep.log").read_text()
+            self.assertIn("table b8: no grid_b8.npz, skipped", log)
+            self.assertIn("table b8_pol: no grid_b8_pol.npz, skipped", log)
+            res = out / "results.json"  # nothing recorded (written only when a stage records)
+            self.assertFalse(res.exists() and "table_b8" in res.read_text())
+
+    def test_official_tree_from_baseline_npz(self):
+        mod = _sweep_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "data" / "sample_submission" / "dfthcsos"
+            base.mkdir(parents=True)
+            edges = np.array([[0, 1], [1, 2], [1, 3]], dtype=np.int32)
+            np.savez(base / "submission.npz", tree_edges=edges, other=np.ones(2))
+            args = mod.argparse.Namespace(out=str(Path(tmp) / "run"), shape="2,3,2",
+                                          data_dir=str(Path(tmp) / "data"))
+            run = mod.Run(args)
+            tree = run.official_tree()
+            self.assertEqual(tree.dtype, np.int64)
+            np.testing.assert_array_equal(tree, edges)
+
+    def test_out_inside_repo_refused(self):
+        mod = _sweep_module()
+        args = mod.argparse.Namespace(out=str(ROOT / "tmp_sweep_out_refused"), shape="2,3,2",
+                                      data_dir=None)
+        with self.assertRaises(SystemExit):
+            mod.Run(args)
+        self.assertFalse((ROOT / "tmp_sweep_out_refused").exists())
+
+
 class NoTorchTests(unittest.TestCase):
     def test_module_imports_without_torch_and_fails_clearly(self):
         code = (

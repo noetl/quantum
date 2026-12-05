@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Compact dfthcsos shape pipeline with every Levenberg-Marquardt call on the GPU (research).
 
-Runs inside a research tree that holds the compact-factorization code
-(``vqcc/dfthcsos_compact.py``: ``merge_init``, ``solve_core``, ``offsets_from``,
-``lm_quantize``, ``grid_vectors``; ``scripts/dfthcsos_compact_table.py``) next to
-``vqcc/dfthcsos_gpu.py``.  Stages (each resumable from the files in ``--out``):
+Uses the compact-factorization code (``vqcc/dfthcsos_compact.py``: ``merge_init``,
+``solve_core``, ``offsets_from``; ``scripts/dfthcsos_compact_table.py``) and
+``vqcc/dfthcsos_gpu.py``.  The ``lmq`` and ``polish`` stages also need research APIs that are
+not on main (``dfthcsos_compact.lm_quantize`` and the hard-grid module
+``vqcc/dfthcsos_polish.py`` of the b8 research branch): run them in a research tree that has
+them; elsewhere they stop with a clear error (see :func:`research_api`).  Stages (each
+resumable from the files in ``--out``):
 
 ``init``   merge-before-drop init of ``--shape`` from ``--src`` (CPU), rank-C core solve
            weights, a weight-only LM refit on the GPU (all vectors frozen) -> ``init.npz``.
@@ -48,10 +51,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-try:  # torch is only needed by the GPU stages (the table stage runs where the verifier does)
-    from vqcc import dfthcsos_gpu as gpu  # noqa: E402
-except ImportError:  # pragma: no cover
-    gpu = None
+# imports without torch (lazy); only the GPU stages need it, the table stage runs on any host
+from vqcc import dfthcsos_gpu as gpu  # noqa: E402
 
 STAGES = ("init", "fit", "lmq", "polish", "table")
 
@@ -65,6 +66,26 @@ def lam_h2(w) -> float:
     """``1/4 sum_rc (sum_b |w_rbc|)^2``: the two-body LCU norm proxy (no offset term)."""
 
     return 0.25 * float(np.sum(np.abs(np.asarray(w)).sum(axis=1) ** 2))
+
+
+def research_api(module: str, name: str | None = None, *, stage: str):
+    """``vqcc.<module>`` (or its attribute ``name``) for a stage that needs a research API that
+    may be missing from this tree; SystemExit with a clear message when it is."""
+
+    import importlib
+
+    what = f"vqcc.{module}" + (f".{name}" if name else "")
+    try:
+        mod = importlib.import_module(f"vqcc.{module}")
+    except ModuleNotFoundError as exc:
+        if exc.name != f"vqcc.{module}":
+            raise
+        mod = None
+    if mod is not None and (name is None or hasattr(mod, name)):
+        return getattr(mod, name) if name else mod
+    raise SystemExit(f"stage {stage} needs {what}, which this tree does not have (a research "
+                     f"API that is not on main): run the stage in a research tree that has it, "
+                     f"or leave it out of --stages")
 
 
 def phase_end(so, errs, done, *, win, rel, min_steps=0):
@@ -212,8 +233,9 @@ class Run:
         woff = cm.offsets_from(src["U"], src["w"], src["Woff"], uu, ww)
         gpu.save_state(path, uu, ww, woff, e, [])
         self.res["init"] = {"err2_pursuit": e_somp, "err2_core": e_core, "err2": e,
-                            "lam_h2": lam_h2(ww), "clusters": init["clusters"], "max_size": a.max_size,
-                            "eig_per_dir": a.eig_per_dir, "init_noise": a.init_noise, "seed": a.seed,
+                            "lam_h2": lam_h2(ww), "clusters": init["clusters"],
+                            "max_size": a.max_size, "eig_per_dir": a.eig_per_dir,
+                            "init_noise": a.init_noise, "seed": a.seed,
                             "seconds": time.time() - t0}
         self.save_res()
         self.log(f"init: weight-only GPU LM {self.args.init_wsteps} -> {e:.4f} mHa, lam_h2 "
@@ -317,6 +339,7 @@ class Run:
         if gpath.exists():
             self.log(f"lmq: reuse {gpath}")
             return
+        lm_quantize = research_api("dfthcsos_compact", "lm_quantize", stage="lmq")
         st = _load(self.out / a.lmq_from)
         u, w, woff = st["U"], st["w"], st["Woff"]
         r, b, c = self.shape
@@ -348,7 +371,7 @@ class Run:
         self.log(f"lmq b{a.brot}: from {a.lmq_from} err2 {e_in:.4f}, stages {a.lmq_stages} x "
                  f"{a.lmq_steps} LM ({a.lmq_cg_dtype} cg {a.lmq_cg}), aware {a.aware}, mu {mu:g}")
         try:
-            gv, gw, words, e, rows = cm.lm_quantize(
+            gv, gw, words, e, rows = lm_quantize(
                 None, u, w, tree, a.brot, stages=a.lmq_stages, steps=a.lmq_steps,
                 cg_iters=a.lmq_cg, lambda_penalty=mu, polish_rounds=a.polish_rounds,
                 polish_frac=a.polish_frac, gauge=False, aware=a.aware, model=_Shim(),
@@ -391,6 +414,7 @@ class Run:
                 np.savez(fpath, U=fac["U"], w=fac["w"], Woff=fac["Woff"])
                 self._run_table(fpath, tpath, rpath)
             else:
+                self.log(f"table {tag}: no {gpath.name}, skipped")
                 continue
             self._record_table(f"table_{tag}", tpath, rpath)
 
@@ -424,7 +448,6 @@ class Run:
         -> ``grid_b<brot>_pol.npz`` (the table stage turns it into a table)."""
 
         from vqcc import dfthcsos_compact as cm
-        from vqcc import dfthcsos_polish as pol
 
         a = self.args
         tag = f"b{a.brot}_pol"
@@ -432,6 +455,7 @@ class Run:
         if gout.exists():
             self.log(f"polish: reuse {gout}")
             return
+        hard_grid_descent = research_api("dfthcsos_polish", "hard_grid_descent", stage="polish")
         g = _load(self.out / f"grid_b{a.brot}.npz")
         two = np.asarray(g["words"], dtype=np.int64)
         tree = self.official_tree()
@@ -454,7 +478,7 @@ class Run:
         cm.lm_fit = lm_fit_routed
         t0 = time.time()
         try:
-            res = pol.hard_grid_descent(
+            res = hard_grid_descent(
                 None, two, g["w"], tree, a.brot, rounds=a.gp_rounds, radius=a.gp_radius,
                 row_frac=1.0, refit_steps=a.gp_refit, cg_iters=a.gp_cg, lambda_penalty=a.gp_mu,
                 min_gain=a.gp_min_gain, model=_Shim(),
@@ -520,6 +544,11 @@ def main(argv=None) -> int:
     for s in stages:
         if s not in STAGES:
             raise SystemExit(f"unknown stage {s}")
+    # stages that need research APIs missing from this tree fail now, not after a long fit
+    if "lmq" in stages and not (run.out / f"grid_b{args.brot}.npz").exists():
+        research_api("dfthcsos_compact", "lm_quantize", stage="lmq")
+    if "polish" in stages and not (run.out / f"grid_b{args.brot}_pol.npz").exists():
+        research_api("dfthcsos_polish", "hard_grid_descent", stage="polish")
     run.log(f"args {vars(args)}")
     for s in STAGES:
         if s in stages:
