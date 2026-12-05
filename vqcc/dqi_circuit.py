@@ -80,8 +80,8 @@ class DqiParams:
     # block size of the pmjb J stage (pmjb only; n = 70: 2..7, 9, 11..13, 17..22, see
     # ``vqcc.dqi_pmjb_model.check_block_size``)
     pmjb_m: int = 5
-    # pmjb op-program revision (pmjb only): 6 (round 6: peak-lowered, same decoding on every
-    # row) | 5 (round 5, ``DqiParams(**ROUND5)``)
+    # pmjb op-program revision (pmjb only): 6 (round 6: peak-lowered; decoding equal to round 5
+    # on every measured row, see tasks/dqi/README.md) | 5 (round 5, ``DqiParams(**ROUND5)``)
     pmjb_rev: int = 6
     # pmjb water level (rev 6 only): ops whose live qubits + transient exceed it use the
     # low-qubit controlled product / lean inverse (``vqcc.dqi_pmjb_model.lower_peaks``);

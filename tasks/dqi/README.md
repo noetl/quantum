@@ -25,8 +25,8 @@ Round 6 `dqi.kmb` sha256 `371bc5725a716078b442552b0c8fecad200d0e9c48cfb90bd734e1
 `decoder="pmjb"`, `pmjb_m=5`, `pmjb_rev=6`, `pmjb_qcap=1048`).  Same decoding outcome as round 5
 on every measured shot: on the round-5 rate shots (4 x 10^6, same seeds and rows) round 6 has
 exactly round 5's 7 dirty and 11 clean-wrong rows and equal values on every clean row (see
-"Round 6: equivalence with round 5"; measured, not proven for every row), so the failure model
-is round 5's (expected ~0.32 verifier errors per run); the one phase error is that approximation.
+"Round 6: equivalence with round 5"; measured, not proven for every row), so the measured failure
+estimate is round 5's (expected ~0.32 verifier errors per run); the one phase error is that approximation.
 Round 5 is rebuilt byte-identically by `DqiParams(**ROUND5)` (`generate.py --pmjb-rev 5`).
 
 Round 5 `dqi.kmb` sha256 `bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`
