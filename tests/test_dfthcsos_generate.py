@@ -308,7 +308,23 @@ class GeneratorTests(unittest.TestCase):
                           (table["tree_edges"], np.int64)):
                 digest.update(np.ascontiguousarray(a, dtype=dt).tobytes())
             self.assertEqual(info["weights_sha256"], digest.hexdigest())
+            # gauge not accepted: the submitted hashes equal the input-table hashes
+            self.assertEqual(report["submitted_weights_sha256"], info["weights_sha256"])
+            self.assertEqual(report["submitted_factorization_sha256"],
+                             report["factorization_sha256"])
+            self.assertIn("before the gauge", report["hash_scope"]["factorization_sha256"])
+            self.assertIn("after the gauge", report["hash_scope"]["submitted_weights_sha256"])
             self.assertEqual(info["metrics"]["err2_mHa"], 18.1)
+            # the stubbed words module has no evaluator: the gauge keeps the table, says why
+            self.assertEqual(report["gauge"]["mode"], "global")
+            self.assertFalse(report["gauge"]["accepted"])
+            self.assertIn("skipped", report["gauge"]["reason"])
+            code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "e"),
+                                 "--words", "codex", "--profile", "fast", "--salts", "",
+                                 "--gauge", "off"])
+            self.assertEqual(code, 0)
+            report = json.loads((tmp / "o" / "e.dev.report.json").read_text())
+            self.assertEqual(report["gauge"], {"mode": "off", "accepted": False})
 
     def test_words_codex_fails_closed_without_module(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -381,6 +397,9 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(report["params"]["brot"], 11)
             self.assertEqual(report["shape_RBC"], [2, 3, 4])
             self.assertEqual(len(report["factorization_sha256"]), 64)
+            # words-npz tables are not gauged: submitted == input factorization hash
+            self.assertEqual(report["submitted_factorization_sha256"],
+                             report["factorization_sha256"])
             with np.load(tmp / "o" / "d.dev" / "submission.npz") as z:
                 np.testing.assert_array_equal(z["W"], table["W"])
                 self.assertEqual(z["U"].shape, (2, 3, 76))
@@ -623,6 +642,114 @@ class CTruncateGateAndBlasTests(unittest.TestCase):
         src = GENERATE.read_text(encoding="utf-8")
         self.assertIn('save_table.name + ".part.npz"', src)
         self.assertIn("os.replace(tmp_table, save_table)", src)
+
+
+class GaugeStepTests(unittest.TestCase):
+    """--gauge flag parsing and the accept/keep logic of _apply_gauge (no verifier needed)."""
+
+    BASE = {"lambda_eff": 49.04, "Lambda": 298.0, "error_1": 0.0190, "error_2": 0.0193,
+            "E_gap": 3.95}
+    LIMITS = {"frobenius": 0.020, "lambda": 49.0, "e_gap": 3.914898}
+
+    def setUp(self):
+        self.module = _module()
+
+    def test_flag_parsing(self):
+        for argv in (["--gauge", "maybe"], ["--gaug", "off"], ["--gauge-starts", "two"]):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.module.main(argv)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.module.main(["--gauge-starts", "0"]), 2)
+        self.assertIn("--gauge-starts must be >= 1", out.getvalue())
+        self.assertGreaterEqual(self.module.GAUGE_STARTS, 1)
+
+    def test_decision(self):
+        dec = self.module._gauge_decision
+        ok = dict(self.BASE, lambda_eff=48.3, Lambda=294.0, error_1=0.0190 + 5e-7)
+        self.assertEqual(dec(self.BASE, ok, self.LIMITS), (True, "accepted"))
+        for bad, why in ((dict(ok, lambda_eff=49.05), "lambda_eff"),
+                         (dict(ok, error_2=0.0193 + 2e-6), "error_2 moved"),
+                         (dict(ok, E_gap=3.9), "E_gap"),
+                         (dict(ok, Lambda=48.9), "Lambda")):
+            accepted, reason = dec(self.BASE, bad, self.LIMITS)
+            self.assertFalse(accepted)
+            self.assertIn(why, reason)
+        # a feasible E_gap that moved more than a gauge can is rejected (keep the table)
+        moved = dict(ok, E_gap=3.95 * (1 + 3e-5))
+        accepted, reason = dec(self.BASE, moved, self.LIMITS)
+        self.assertFalse(accepted)
+        self.assertIn("E_gap moved", reason)
+        moved_down = dict(ok, E_gap=3.95 - 1e-3)  # still far above the 3.9149 floor
+        self.assertFalse(dec(self.BASE, moved_down, self.LIMITS)[0])
+        # float32-rounding-sized moves (the round-4 headline: 4.055117010 -> 4.055116862) pass
+        head = dict(self.BASE, E_gap=4.055117010)
+        self.assertEqual(dec(head, dict(head, lambda_eff=48.3, Lambda=294.0,
+                                        E_gap=4.055116862), self.LIMITS), (True, "accepted"))
+        self.assertTrue(dec(self.BASE, dict(ok, E_gap=3.95 * (1 - 9e-6)), self.LIMITS)[0])
+        over = dict(self.BASE, error_1=0.0205)
+        self.assertFalse(dec(over, dict(over, lambda_eff=48.0), self.LIMITS)[0])
+        self.assertFalse(dec(self.BASE, {"lambda_eff": 1.0}, self.LIMITS)[0])
+
+    def _weights(self):
+        rng = np.random.default_rng(2)
+        return {"U": rng.normal(size=(2, 3, 76)).astype(np.float32),
+                "W": rng.normal(size=(2, 3, 4)).astype(np.float32),
+                "H2_I": rng.normal(size=(2, 4)).astype(np.float32),
+                "H1_I": np.float32(1.0), "Hsym_lower": np.zeros(2926, np.float32)}
+
+    def _evaluate(self, error_shift=0.0):
+        from vqcc.dfthcsos_gauge import lambda_h2
+
+        calls = []
+
+        def evaluate(params, words, tree, brot, verifier_root=None):
+            w = np.asarray(params["W"], np.float64)
+            native = np.asarray(params["H2_I"], np.float64) - w.sum(axis=1)
+            lam = 60.0 + lambda_h2(w, native)
+            calls.append(lam)
+            return dict(self.BASE, Lambda=lam, lambda_eff=lam / 6.0,
+                        error_1=self.BASE["error_1"] + (error_shift if len(calls) > 1 else 0.0))
+        return evaluate, calls
+
+    def test_apply_gauge_accepts_rounded_float32_arrays(self):
+        from vqcc.dfthcsos_gauge import global_gauge_polish
+
+        weights = self._weights()
+        evaluate, calls = self._evaluate()
+        out, entry = self.module._apply_gauge(
+            weights, None, None, 10, Path("unused"), starts=2, evaluate=evaluate,
+            polish=lambda *a, **k: global_gauge_polish(*a, **k, rounds=2, iters=10))
+        self.assertTrue(entry["accepted"], entry)
+        self.assertEqual(len(calls), 2)
+        self.assertLess(entry["lambda_h2_after"], entry["lambda_h2_before"])
+        self.assertEqual(out["W"].dtype, np.float32)
+        self.assertEqual(out["H2_I"].dtype, np.float32)
+        self.assertIs(out["U"], weights["U"])
+        # the submitted bytes are exactly what the second evaluation saw
+        w = np.asarray(out["W"], np.float64)
+        from vqcc.dfthcsos_gauge import lambda_h2
+        self.assertAlmostEqual(60.0 + lambda_h2(w, out["H2_I"] - w.sum(axis=1)), calls[1])
+
+    def test_apply_gauge_keeps_the_table_on_reject_or_error(self):
+        from vqcc.dfthcsos_gauge import global_gauge_polish
+
+        weights = self._weights()
+        polish = lambda *a, **k: global_gauge_polish(*a, **k, rounds=1, iters=5)  # noqa: E731
+        evaluate, _ = self._evaluate(error_shift=1e-5)
+        out, entry = self.module._apply_gauge(weights, None, None, 10, Path("unused"),
+                                              starts=1, evaluate=evaluate, polish=polish)
+        self.assertFalse(entry["accepted"])
+        self.assertIn("error_1 moved", entry["reason"])
+        self.assertIs(out, weights)
+
+        def broken(*a, **k):
+            raise RuntimeError("no verifier")
+        out, entry = self.module._apply_gauge(weights, None, None, 10, Path("unused"),
+                                              starts=1, evaluate=broken, polish=polish)
+        self.assertFalse(entry["accepted"])
+        self.assertIn("skipped: RuntimeError", entry["reason"])
+        self.assertIs(out, weights)
 
 
 if __name__ == "__main__":
