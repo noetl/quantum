@@ -16,7 +16,53 @@ heuristic(R, B, C, brot)` and `Q_total = 90 + J * brot + max(544, angles_temp)` 
 shape (`R, B, C = 65, 60, 60`). Constraints: every ANGLE_k has at most 128 qubits, `error_1,
 error_2 <= 20 mHa`, `Lambda > 49.0`, `E_gap > 3.914898`.
 
-## Headline result: 1.4588x the reference
+## Headline result: 1.8471x the reference (compact factorization)
+
+```
+DATA=/path/to/competition-data scripts/dfthcsos_compact_pipeline.sh ~/scratch/dfthcsos-compact
+```
+
+A compact `(R, B, C)` = (16, 129, 44) factorization replaces the baseline shape (65, 60, 30):
+L = 2140 addresses instead of 3976, so each dense angle file costs 2,127 Toffolis instead of
+3,963. Official verifier on MS-A2 (`official_full: true`, salts `""`, `noetl-s1`, `noetl-s2` all
+PASS): brot 10, J 11, 6 ancillas, K 7, 128 angle qubits (12 + 110 + 6); error_1 5.129 mHa,
+error_2 19.677 mHa, E_gap 4.11556, gauge Lambda_h2 458.29 -> 419.85 (accepted), Lambda 432.9208,
+lambda_eff 59.5524; T_total 37,942 = 2 * 7 * 2,127 + 8,164, Q_total 804 = 197 + 607; **score
+1,816,668,149.27 = 1.8471x** the reference 3,355,599,588.3155 (was 2,300,290,111.36 = 1.4588x,
+PR #47). `submission_sha256` fa19ec77a57b7899ec2425b76fac7a8b72d1330768b2835ea3b6d8c1c59d2d0f,
+`submitted_weights_sha256` 8e8a10453fcd94f59e6d0bbdf68b69bbed79f99774311c7caa3d22bb32aaec06.
+lambda_eff is worse than at the baseline shape (59.55 vs 48.30), but T_total drops by 41%.
+
+### Recipe (`scripts/dfthcsos_compact_pipeline.sh`)
+
+Every step is code in this repository. Outputs go to `WORK_DIR`, which must be outside the
+repository (they are derived from the licensed data). BLAS/OpenMP threads are pinned by
+`THREADS` (default 6), and finished steps are skipped on a restart. Expected values come from
+the verified run. Wall times are from MS-A2 at 6 threads, with the machine shared.
+
+| step | command (inside the script) | expected | wall |
+| --- | --- | --- | --- |
+| 1 seed | `scripts/dfthcsos_compress.py --C 30 --targets "" --save-iters 1500 --maxcor 50`: organisers' baseline (65,60,60), per-group SVD truncation to C 30, joint L-BFGS | err2 16.133 -> 20.112 (truncated) -> **16.165** mHa, `comp_R65_C30.npz` | ~17 min |
+| 2 merge | `python -m vqcc.dfthcsos_compact --shape 16,129,44 --init merge --src comp_R65_C30.npz --lbfgs-iters 0`, then `state.npz = init.npz` | pursuit 1351.185, rank-44 core 2929.427, w-only 300 it **758.402** mHa | ~10 min |
+| 3 LM | `... --init resume --lm-steps 350 --lm-cg 60 --lbfgs-iters 0 --keep-woff` | step 10 33.18, 100 17.149, 200 14.543, 300 13.286, **350 12.829** mHa (continuous) | ~76 min |
+| 4 table | `scripts/dfthcsos_compact_table.py state_s350.npz --brot 10 --tree official --profile thorough` | error_1 5.129, error_2 **19.677** mHa, Lambda 471.354, E_gap 4.1156 | ~7.5 min |
+| 5 generate | `tasks/dfthcsos/generate.py --factorization table.npz --brot 10 --batch-size auto --ancillas auto --gauge global` | J 11 / anc 6 / K 7, T 37,942, Q 804, score 1,816,668,149.27 (3 salts) | ~5 min |
+
+How the verified run was actually made: step 1 by a research prototype of
+`vqcc.dfthcsos_fit.compress` (same algorithm and loss, L-BFGS memory 50); steps 2 and 3 by
+`vqcc.dfthcsos_compact` at the dfth5 research code, whose fit path is the one in this branch (the
+only later changes are in pruning and address ordering, which this run does not use). Step 2 was
+started with `--lbfgs-iters 20000` and stopped after the init; `init.npz` was copied to
+`state.npz`, which the script does with `--lbfgs-iters 0`. Step 3 ran as a 4000-step job, and
+its step-350 checkpoint (written every 10 steps, Woff carried over from the init) was quantized.
+`--keep-woff` makes a 350-step run save exactly that checkpoint. Steps 4 and 5 ran with this
+branch's code.
+
+### Reproducing: what is and is not bit-exact
+
+REPRO_PLACEHOLDER
+
+### Previous headline: 1.4588x (PR #47, round 4)
 
 ```
 python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \
@@ -316,6 +362,11 @@ The per-group orthogonal column gauge of `[w_r ; w_B,r]` was published by manwit
 Barlow, who credits Alex Chilton and haideptry; group dropping with a refit after each drop is
 Ahmed Berat Ozer's technique; the arbitrary-shape quantizer (`build_table(factorization=...)`) is
 Codex's. The SVD truncation, the w-only refit, the packed loss and the pipeline are our own code.
+The compact headline also uses two published ideas, in our own implementation: merging groups
+so that B >= 129, which is Michael Rustad's observation (it halves the inner-QROAM temporary
+register at brot 8; at brot 10 it only sets the shape), and progressive quantization with a refit
+of the remaining continuous variables after each freeze stage (Ahmed Berat Ozer). The merge
+init, the Levenberg-Marquardt fit (`vqcc/dfthcsos_compact.py`) and the pipeline script are ours.
 
 ## Originality and data provenance
 
@@ -358,7 +409,7 @@ Word tables and auto parameters:
 # --profile is fast | balanced | thorough (default balanced, anything else is refused)
 python tasks/dfthcsos/generate.py --words codex --profile balanced --brot 10 \
     --batch-size auto --ancillas auto
-# 1.4588x (headline, round 4; 1.4131x in PR #46, 1.2932x with the PR #43 loader): C-truncated
+# 1.4588x (PR #47 headline, round 4; 1.4131x in PR #46, 1.2932x with the PR #43 loader): C-truncated
 # factorization; --save-table keeps the final table; --gauge global (default, --gauge-starts 20)
 # rotates W/H2_I per group to lower Lambda (words and errors unchanged), --gauge off skips it
 python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \
@@ -394,7 +445,9 @@ kickmix, fixture data or unpinned verifier files make the output a `*.dev` direc
   enough room to pay for the lost quality elsewhere.
 * **Smaller R*B is the big lever** but needs a much better continuous factorization first.
 * **brot 8 with B >= 129** (merging groups) halves the inner-QROAM temporary register (Michael
-  Rustad's observation); not tried.
+  Rustad's observation). The (16,129,44) fit would score about 3.2x at brot 8 (Q 495), but it
+  quantizes to error_2 of about 58 mHa: it needs quantization-aware fitting, not a longer
+  continuous fit. brot 9 on the same fit gives error_2 32.2 mHa (1.89x if it were feasible).
 * Cheaper loaders for the same table (round 3 brought 6 ancillas from 4,704 to 4,039; the floor
   at 11 ancillas moved from 3,974 to 3,963).
 
