@@ -25,16 +25,24 @@ literals.  Two things make this cheaper than the textbook one-ancilla-per-level 
   as ``a`` under the control and ``a XOR b`` under ``control AND b``; a fan-out under ``c >= 2``
   conjuncts costs ``c - 1`` Toffolis (an AND ladder over the first ``c - 1`` conjuncts, cleared
   with free ``CZ`` fixes, plus one ``CCX`` on one target bit, CNOT-conjugated onto every set
-  bit).  With a single-qubit parent that is one Toffoli per pair, as with the sibling trick, but it needs no
-  ancilla, so levels ``2 .. n-1`` are the only holder candidates.
+  bit).  With a single-qubit parent that is one Toffoli per pair, as with the sibling trick,
+  but it needs no ancilla, so levels ``2 .. n-1`` are the only holder candidates.
 * **Transitions.**  A holder is not cleared when its subtree is done: it lingers, and the next
   node materialised at the same level is reached by ``x ^= AND(old) XOR AND(new)`` when that is
   a single AND (one literal flipped, added or removed), ``len - 1`` Toffolis via a CCX, instead
-  of a clear plus a fresh ladder.  Children are walked in reflected Gray-code order so that
-  consecutive nodes differ in one literal.  The holder is cleared once at the end of its run by
-  ``HMR`` plus a *conditioned* multi-controlled ``Z`` over its ``c`` controls (``c - 2``
-  Toffoli-like gates on half of the shots), or, for selection-only controls, a deferred phase
-  polynomial (below).
+  of a clear plus a fresh ladder.  When the walk budget leaves room for one more qubit, a
+  holder whose next node has one literal more is *extended*: ``AND(holder, l)`` goes into a
+  fresh qubit (one Toffoli) and the old holder is cleared as usual; when the next node has
+  one literal fewer, it is *shrunk*: a fresh ladder builds the smaller AND, and the old holder
+  ``= new AND l`` is cleared by ``HMR`` plus a free ``CZ(new, l)``.  With every split in
+  XOR-difference form a holder two levels below its parent thus walks its three nodes
+  (``+b``, ``+a+b``, ``+a``) for three Toffolis, as cheap as two holder levels, so a holder at
+  every other level costs nothing extra: the deeper holders are idle (flushed) while it
+  moves, which is where the extra qubit comes from.  Children are walked in reflected
+  Gray-code order so that consecutive nodes differ in one literal.  The holder is cleared once
+  at the end of its run by ``HMR`` plus a *conditioned* multi-controlled ``Z`` over its ``c``
+  controls (``c - 2`` Toffoli-like gates on half of the shots), or, for selection-only
+  controls, a deferred phase polynomial (below).
 * **XOR-difference splits.**  At the split levels in ``diff`` (by default the levels that are
   not kept) the left half is loaded under the parent's control unchanged and ``left XOR right``
   under ``control AND b``: one literal fewer on the left, so the dropped region's nodes carry
@@ -444,14 +452,57 @@ class _Walker:
         q, p = big[extra.pop()]
         return list(small.values()) + [(q, 0 if p else 1)]
 
+    @staticmethod
+    def _extra(small, big):
+        """The literal ``l`` with ``big == small + [l]`` (same polarities), else ``None``."""
+
+        key = lambda q: getattr(q, "id", q)  # noqa: E731
+        ks = {key(q): bool(p) for q, p in small}
+        if len(big) != len(small) + 1:
+            return None
+        extra = [(q, p) for q, p in big if key(q) not in ks]
+        if len(extra) != 1:
+            return None
+        if any(ks.get(key(q)) != bool(p) for q, p in big if key(q) in ks):
+            return None
+        return extra[0]
+
+    def _extend(self, hx, old, sel_only: bool, lit):
+        """Holder ``hx = AND(old)`` -> a fresh holder of ``AND(old) AND lit`` (one Toffoli);
+        ``hx`` is then cleared as usual (its phase fix needs ``old`` only)."""
+
+        x = self.em.alloc()
+        self._and((hx, 1), lit, x)
+        self._clear(hx, old, sel_only)
+        return x
+
+    def _shrink(self, hx, new, lit):
+        """Holder ``hx = AND(new) AND lit`` -> a fresh holder of ``AND(new)``; ``hx`` is cleared
+        by ``HMR`` and a free ``CZ(new holder, lit)``."""
+
+        em = self.em
+        temps = self._ladder(new)
+        x = temps.pop()
+        self._unladder(new[:-1], temps)
+        bit = em.hmr(hx)
+        em.free(hx)
+        self._flip([lit])
+        em.push(bit)
+        em.cz(x, lit[0])
+        em.pop()
+        self._flip([lit])
+        em.free_bit(bit)
+        return x
+
     def _materialise(self, ctl, level: int, then) -> None:
         """Run ``then(single-qubit control)`` for the node ``ctl`` (``c >= 2`` conjuncts) at a
         kept ``level``.
 
         The holder is not cleared afterwards: it lingers, and the next node materialised at the
         same level is reached by a *transition* ``x ^= AND(old) ^ AND(new)`` when that is one
-        AND (the Gray-code walk makes consecutive nodes differ in one literal), instead of a
-        clear plus a fresh ``c - 1`` ladder, whichever is cheaper.
+        AND (the Gray-code walk makes consecutive nodes differ in one literal), by *extend* /
+        *shrink* (a fresh holder, see the module docstring) when the budget has room for it, or
+        by a clear plus a fresh ``c - 1`` ladder, whichever is priced cheapest.
         """
 
         ctrls = ctl.controls()
@@ -466,10 +517,26 @@ class _Walker:
             # with 3 .. DEFER_MAX_CONTROLS controls is cleared through the deferred phase
             # polynomial at a different (shared) cost.  It only affects which option is picked,
             # never correctness.
-            rebuild = max(0, len(old) - 2) / 2 + len(ctrls) - 1
-            if g is not None and max(0, len(g) - 1) <= rebuild:
+            clear = max(0, len(old) - 2) / 2
+            options = [(clear + len(ctrls) - 1, 3, "rebuild")]
+            if g is not None:
+                options.append((max(0, len(g) - 1), 0, "xor"))
+            ext = self._extra(old, ctrls)
+            if ext is not None and self._room(1):
+                # extend: AND(hx, l) into a fresh qubit, then clear hx
+                options.append((1 + clear, 1, "extend"))
+            shr = self._extra(ctrls, old)
+            if shr is not None and self._room(len(ctrls) - 1):
+                # shrink: a fresh AND(ctrls), then hx is cleared with a free CZ
+                options.append((len(ctrls) - 1, 2, "shrink"))
+            _, _, how = min(options)
+            if how == "xor":
                 self._xor_and(g, hx)
                 x = hx
+            elif how == "extend":
+                x = self._extend(hx, old, sel_only, ext)
+            elif how == "shrink":
+                x = self._shrink(hx, ctrls, shr)
             else:
                 self._clear(hx, old, sel_only)
         if x is None:
@@ -710,10 +777,10 @@ def count_loader(vals, num_addresses: int, n: int, kept, budget: int | None = No
                  diff=None) -> tuple[float, int]:
     """(expected Toffolis per shot, peak ancillas) of a loader over packed rows ``vals``.
 
-    ``budget`` (``None``: unlimited) is a hint for the walk, not a cap, and enforces nothing
-    (the leaf-pair load of ``_fan_pair`` no longer depends on it).  The returned peak may exceed
-    ``budget``: only ``plan_loader`` (its ``fits()`` check on the returned peak) enforces
-    ``max_anc``.
+    ``budget`` (``None``: unlimited) is a hint, not a cap: a holder transition that needs extra
+    qubits (extend, shrink) is used only while the live ancillas plus those extra qubits stay
+    within ``budget``; nothing else is limited.  The returned peak may exceed ``budget``: only
+    ``plan_loader`` (its ``fits()`` check on the returned peak) enforces ``max_anc``.
     """
 
     em = _CountEmit()

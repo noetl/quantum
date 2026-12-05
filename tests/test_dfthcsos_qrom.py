@@ -194,6 +194,18 @@ class LoaderTests(unittest.TestCase):
                     with self.subTest(rows=rows, kept=kept, diff=diff, budget=budget):
                         self.check_plan(table, 3, n, kept, budget, diff, shots=8)
 
+    def test_extend_shrink_transitions_kickmix(self):
+        # gapped holders with every split in XOR-difference form at walk budgets 4 .. 7: the
+        # extend / shrink holder transitions are exact on kickmix and match count_loader
+        rng = np.random.default_rng(15)
+        n = 8
+        for rows in (256, 255, 129):
+            table = random_table(rng, rows, 2, 3)
+            for kept in ((3, 5, 7), (2, 4, 6, 7), (4, 7)):
+                for budget in (4, 5, 6, 7):
+                    with self.subTest(rows=rows, kept=kept, budget=budget):
+                        self.check_plan(table, 3, n, kept, budget, tuple(range(1, n)), shots=4)
+
     def test_low_ancilla_budgets(self):
         rng = np.random.default_rng(11)
         for rows in (512, 497, 300, 257):
