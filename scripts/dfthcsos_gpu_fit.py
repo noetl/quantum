@@ -15,9 +15,10 @@ Adam checkpoint resumes exactly when ``--resume`` is given and the file carries 
 GPU LM checkpoint continues only with the same ``--lambda-penalty``, ``--penalty-eps``,
 ``--lm-cg``, mask and frozen rows (checked before the target is loaded); a changed objective,
 or an unversioned LM checkpoint (no ``lm_version``: GPU files from before the shared schema),
-needs ``--lm-restart`` (a new LM run from the file's ``U``/``w``, history kept).  A ``mask``
-key (``R x B x N`` booleans, ``True`` = free; what the CPU pipeline's pruning rounds save) is
-honoured with or without ``--resume``: the masked vector components stay pinned at zero in
+needs ``--lm-restart`` (a new LM run from the file's ``U``/``w``, history kept).  A component mask
+(``R x B x N`` booleans, ``True`` = free: the ``mask`` key the CPU pruning rounds and every
+masked checkpoint save, or the ``lm_mask`` of an LM state, e.g. a CPU ``lm_fit`` checkpoint;
+:func:`vqcc.dfthcsos_lmstate.state_mask`) is honoured with or without ``--resume``: the masked vector components stay pinned at zero in
 every method and ``mask`` is written back into every checkpoint, so a pruned state round-trips
 between the CPU and GPU fitters (``--drop-mask`` discards it; continuing an LM state then needs
 ``--lm-restart``, the mask being part of its objective).  The target ``M`` is read from
@@ -65,11 +66,12 @@ def _prepare(st, args):
         raise SystemExit(f"U {u.shape} does not match w {w.shape}")
     woff = st["Woff"].astype(np.float64) if "Woff" in st else np.zeros((r, c))
     history = st.get("history") if args.resume else None
-    mask = None
-    if "mask" in st and not args.drop_mask:
-        mask = st["mask"].astype(bool)
-        if mask.shape != u.shape:
-            raise SystemExit(f"mask {mask.shape} does not match U {u.shape}")
+    try:  # the top-level mask or the LM state's lm_mask (CPU checkpoints), consistent
+        mask = lmstate.state_mask(st, u.shape)
+    except ValueError as exc:
+        raise SystemExit(f"--init {args.init}: {exc}") from None
+    if args.drop_mask:
+        mask = None
     lm_state = None
     if args.method == "lm":
         cfg = lmstate.lm_config(r, b, u.shape[2], args.lambda_penalty, args.penalty_eps,
@@ -157,7 +159,7 @@ def main(argv=None) -> int:
     if mask is not None:
         log(f"mask from --init: {int((~mask).sum())} of {mask.size} vector components pinned "
             f"to zero (density {float(mask.mean()):.3f})")
-    elif "mask" in st:
+    elif args.drop_mask and ("mask" in st or "lm_mask" in st):
         log("mask in --init dropped (--drop-mask)")
     meta = {"shape": [r, b, c], "args": vars(args), "torch": torch.__version__,
             "device": dev_name, "init_err2": e0, "fitter": "vqcc.dfthcsos_gpu",

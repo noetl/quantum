@@ -22,6 +22,12 @@ be validated: continuing its optimizer state raises.  Such a file is still usabl
 explicit restart path, which starts a new LM run (damping from the caller) from its ``U``/``w``:
 ``state=None`` in the Python API, ``--lm-restart`` in ``python -m vqcc.dfthcsos_compact`` and in
 ``scripts/dfthcsos_gpu_fit.py``.
+
+The component mask of a checkpoint lives in two keys: the top-level ``mask`` (``R x B x N``
+booleans, ``True`` = free; written by every CPU and GPU fitter checkpoint that has a mask and by
+the CPU pruning rounds) and, in an LM state, the ``lm_mask`` of its objective.  Both CLIs read it
+through :func:`state_mask` before they optimize, so a masked checkpoint of either fitter keeps
+its components pinned on the other (and a continued LM state validates).
 """
 
 from __future__ import annotations
@@ -99,6 +105,26 @@ def select_lm_state(st, *, resume: bool, restart: bool, cfg: dict | None = None)
     if cfg is not None:
         check_lm_config(st, cfg)
     return st
+
+
+def state_mask(st, shape=None):
+    """The component mask of checkpoint ``st`` (``R x B x N`` booleans, ``True`` = free), or
+    ``None`` when it has none.
+
+    Recovered from the top-level ``mask`` key or the LM state's ``lm_mask`` (an all-``True``
+    ``lm_mask`` means "no mask").  When both are present they must agree; ``shape`` (e.g. the
+    shape of ``U``), if given, must match.  Raises ``ValueError`` otherwise."""
+
+    top = None if "mask" not in st else np.asarray(st["mask"]) != 0
+    lm = None if "lm_mask" not in st else np.asarray(st["lm_mask"]) != 0
+    if top is not None and lm is not None and (
+            top.shape != lm.shape or not np.array_equal(top, lm)):
+        raise ValueError(f"checkpoint mask {_short(top)} and LM state lm_mask {_short(lm)} "
+                         "disagree")
+    mask = top if top is not None else (None if lm is None or lm.all() else lm)
+    if mask is not None and shape is not None and mask.shape != tuple(shape):
+        raise ValueError(f"mask {mask.shape} does not match U {tuple(shape)}")
+    return mask
 
 
 def _short(v) -> str:
