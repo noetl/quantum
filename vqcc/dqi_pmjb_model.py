@@ -336,17 +336,21 @@ def cost(prog: Prog, ops=None, base_q=840):
 # emitters
 
 
-def series_inv(P: Prog, regs, gctrl=(), tctrl=None):
-    """regs (stored series T, T_0 = c) -> c^2 / T in place; g = 1/c masked by gctrl.
-    Writes to index i are controlled by tctrl[i] (frozen positions)."""
+def series_inv(P: Prog, regs, gctrl=(), tctrl=None, g_ext=None):
+    """regs (stored series T, T_0 = c) -> c^2 / T in place; g = 1/c masked by gctrl
+    (or a live register g_ext holding 1/c).  Writes to index i are controlled by tctrl[i]
+    (frozen positions)."""
 
     N = len(regs)
     if N < 3:
         return          # 1 or 2 words: the map is the identity
     tctrl = tctrl or {}
-    g = P.fresh("g")
-    P.alloc(g)
-    P.iv(g, regs[0], gctrl)
+    if g_ext is None:
+        g = P.fresh("g")
+        P.alloc(g)
+        P.iv(g, regs[0], gctrl)
+    else:
+        g = g_ext
 
     def row(kk, first):
         w = P.fresh("w")
@@ -367,8 +371,9 @@ def series_inv(P: Prog, regs, gctrl=(), tctrl=None):
         if 2 * kk > N - 1:
             continue
         row(kk, 2 * kk)
-    P.idl(g, regs[0], gctrl)
-    P.free(g)
+    if g_ext is None:
+        P.idl(g, regs[0], gctrl)
+        P.free(g)
 
 
 def rot_left(P, regs, amt, ctrl):
@@ -423,6 +428,27 @@ def j_window(P: Prog, regs, nlev, gp=None):
                 rot_right(P, win[:-2], 1, (bb,))
             rot_right(P, win, 1, (a,))
         bits.append((z0, z1, off, offl, extra, win[0], win[1]))
+        inside = off
+    return bits
+
+
+def j_decisions(P: Prog, regs, nlev):
+    """Recompute the decision bits of ``j_window`` from the J'd words (no level ops)."""
+
+    bits = []
+    inside = None
+    for k in range(nlev):
+        win = regs[2 * k:]
+        if len(win) < 2:
+            break
+        z0, z1 = P.fresh("z0"), P.fresh("z1")
+        P.alloc(z0, 1)
+        P.alloc(z1, 1)
+        P.zt(z0, win[0])
+        P.zt(z1, win[1])
+        lits = [z0, "!" + z1] + (["!" + inside] if inside else [])
+        off, offl = P.new_and("off", lits)
+        bits.append((z0, z1, off, offl, [], win[0], win[1]))
         inside = off
     return bits
 
@@ -615,15 +641,23 @@ def build_j_stage(gf: GF, n: int = 70, m: int = 4, unrotate: bool = True):
         P.alloc(z1m, 1)
         P.zt(z0m, X[2 * m])
         P.zt(z1m, X[2 * m + 1])
-        oa = bits[m - 1][2]
-        ob, obl = P.new_and("ob", [bits[m - 2][2], "!" + z0m])
-        G = f"G{ci}"
-        P.alloc(G, 1)
+        oa, ob, G = f"oa{ci}", f"ob{ci}", f"G{ci}"
+        for r in (oa, ob, G):
+            P.alloc(r, 1)
+        oal, obl = [bits[m - 1][2]], [bits[m - 2][2], "!" + z0m]
+        P.xb(oa, oal)
+        P.xb(ob, obl)
         P.xb(G, [oa])
         P.xb(G, [ob])
         Gs.append(G)
         nf1, nf1l = P.new_and("nf1", ["!" + gp, "!" + oa, "!" + ob])
         nf2, nf2l = P.new_and("nf2", ["!" + gp, "!" + ob])
+        # the decision chain is not needed any more: delete it now (recomputed at the end)
+        P.zd(z1m, X[2 * m + 1])
+        P.zd(z0m, X[2 * m])
+        P.free(z1m)
+        P.free(z0m)
+        j_window_del(P, bits)
         # cv
         P.stage("chunk-cv")
         Cr = [f"C{ci}_{k}" for k in range(1, m + 1)]
@@ -650,6 +684,11 @@ def build_j_stage(gf: GF, n: int = 70, m: int = 4, unrotate: bool = True):
                 ex.R[r] ^= V[:, k]
 
         P.oracle(f"cv{ci}", cv_f, cv_r, cv_cost(m), "fwd")
+        # g = 1/Y_0 = 1/V_0 (lambda = 1), before D0/D1 exist
+        P.stage("chunk-inv")
+        g = f"g{ci}"
+        P.alloc(g)
+        P.iv(g, Vr[0])
         # dn pass
         P.stage("chunk-dn")
         D0, D1 = f"D0_{ci}", f"D1_{ci}"
@@ -670,7 +709,7 @@ def build_j_stage(gf: GF, n: int = 70, m: int = 4, unrotate: bool = True):
         rot_left(P, Ser, 2, (ob,))
         P.stage("chunk-inv")
         tc = {L - 1: (nf1,), L - 2: (nf2,)}
-        series_inv(P, Ser, (), tc)
+        series_inv(P, Ser, (), tc, g_ext=g)
         P.stage("chunk-div")
         for i in range(m + 2):
             P.cx(Ser[i], Vr[i])
@@ -683,6 +722,9 @@ def build_j_stage(gf: GF, n: int = 70, m: int = 4, unrotate: bool = True):
         rot_right(P, Ser, 1, (oa,))
         P.free(D0)
         P.free(D1)
+        P.stage("chunk-inv")
+        P.idl(g, Vr[0])
+        P.free(g)
         P.stage("chunk-cv")
         P.oracle(f"cvr{ci}", cv_r, cv_r, cv_cost(m), "fwd")
         for r in Cr + Vr:
@@ -694,15 +736,23 @@ def build_j_stage(gf: GF, n: int = 70, m: int = 4, unrotate: bool = True):
             P.sw(X[i], T[i], (G,))
         for i in range(2 * m):
             P.sw(X[i], T[i])
-        where = {X[i]: T[i] for i in range(K)}
         P.del_and(nf2, nf2l)
         P.del_and(nf1, nf1l)
-        P.del_and(ob, obl)
+        rb = j_decisions(P, T[:K], m)
+        z0m, z1m = P.fresh("z0m"), P.fresh("z1m")
+        P.alloc(z0m, 1)
+        P.alloc(z1m, 1)
+        P.zt(z0m, T[2 * m])
+        P.zt(z1m, T[2 * m + 1])
+        P.xb(ob, [rb[m - 2][2], "!" + z0m])
+        P.xb(oa, [rb[m - 1][2]])
+        P.free(ob)
+        P.free(oa)
         P.zd(z1m, T[2 * m + 1])
         P.zd(z0m, T[2 * m])
         P.free(z1m)
         P.free(z0m)
-        j_window_del(P, bits, where)
+        j_window_del(P, rb)
         P.stage("chunk-J(X)")
         bits2 = j_window(P, X[:2 * m], m)
         j_window_del(P, bits2)
