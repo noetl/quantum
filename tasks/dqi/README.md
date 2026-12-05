@@ -71,8 +71,11 @@ built, not a proof of absolute provenance.
 Decoder options (`DqiParams`, `tasks/dqi/generate.py`): `decoder="auto"` builds pmjb on the full
 instance unless a BM-only option (`BM_ONLY`: `bm`, `bm_bound`, `omega_inverse`, `bm_depth`,
 `bm_dslack`, `bm_sslack`, `bm_dbits`) has a non-default value, which selects the BM decoder;
-`decoder="pmjb"` with a BM-only option, `pmjb_m` with a decoder that resolves to BM, and an
-unsupported `pmjb_m` raise `ValueError` at construction.  The generator maps any BM flag
+`decoder="pmjb"` with a BM-only option, a non-default `pmjb_m` with a decoder that resolves to BM
+(the default 5 cannot be told apart from "not given"), a non-default slot-free-only option
+(`bm_depth`, `bm_dslack`, `bm_sslack`, `bm_dbits`) with `bm="bennett"`, and an unsupported `pmjb_m`
+raise `ValueError` at construction; the generator also refuses `--bm bennett` with any
+`--bm-depth` / `--bm-dbits` / `--bm-exact`.  The generator maps any BM flag
 (`--bm`, `--bm-depth`, `--bm-dbits`, `--bm-exact`) to `decoder="bm"` and refuses `--decoder
 pmjb` / `--pmjb-m` with them before building anything; the report's `params` (`variant()`) lists
 only the options of the decoder that was built.  `pmjb_m` must be at least 2 and leave the last

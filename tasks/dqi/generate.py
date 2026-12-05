@@ -66,6 +66,9 @@ def option_conflict(args) -> str | None:
     bm = bm_flags_given(args)
     if bm and args.decoder == "pmjb":
         return f"{', '.join(bm)} configure the BM decoder; they cannot be combined with --decoder pmjb"
+    if args.bm == "bennett" and (args.bm_depth is not None or args.bm_dbits is not None
+                                 or args.bm_exact):
+        return "--bm-depth / --bm-dbits / --bm-exact configure the slot-free BM; not --bm bennett"
     if args.pmjb_m is not None and (bm or args.decoder == "bm"):
         return "--pmjb-m configures the pmjb decoder; it cannot be combined with --decoder bm or BM flags"
     return None

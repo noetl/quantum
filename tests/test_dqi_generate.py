@@ -132,6 +132,13 @@ class DecoderOptionTests(unittest.TestCase):
         for k in ("bm", "bm_bound", "omega_inverse", "bm_depth", "bm_dslack", "bm_sslack", "bm_dbits"):
             self.assertNotIn(k, v)
 
+    def test_bennett_refuses_slotfree_flags(self):
+        for argv in (["--bm", "bennett", "--bm-depth", "1"], ["--bm", "bennett", "--bm-dbits", "7"],
+                     ["--bm", "bennett", "--bm-depth", "exact"], ["--bm", "bennett", "--bm-exact"]):
+            with self.assertRaises(ValueError):
+                self.params(*argv)
+        self.assertEqual(self.params("--bm", "bennett").decoder_impl, "bm")
+
     def test_bm_flags_select_bm(self):
         for argv, depth, dbits in ((["--bm-depth", "exact"], 34, 7),
                                    (["--bm-depth", "1"], 1, 7),
