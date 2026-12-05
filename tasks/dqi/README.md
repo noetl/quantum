@@ -12,13 +12,22 @@ shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures 
 
 ## Result (official verifier, MS-A2, `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`)
 
-| | reference | round 2 | round 3a | round 3b (main) | **round 4 (this branch)** |
-| --- | --- | --- | --- | --- | --- |
-| Q | 1,893 | 2,730 | 2,720 | 2,676 | **1,770** |
-| T (mean Toffoli per shot) | 5,725,109.13 | 916,412 | 728,147 | 637,226 | **676,398** (static: no data-dependent gate) |
-| value / phase failures per 102,400 shots, salts `""` / `noetl-s1` / `noetl-s2` | | 0 / 0 | 0 / 0 | 0 / 0 | **2 / 5 / 2 value, 0 phase** (classified; see "How failures show up") |
-| score, worst salt | 24,439,466,758,900 | 8,136,222,006,454.6 | 6,417,466,368,792.71 | 5,435,912,212,891.75 | **2,570,675,845,609.32** (`noetl-s1`; `""` and `noetl-s2`: 2,545,846,173,941.98) |
-| ratio | 1.0 | 3.0038x | 3.8083x | 4.4959x | **9.5070x** |
+| | reference | round 2 | round 3a | round 3b (main) | round 4 | **round 5 (this branch)** |
+| --- | --- | --- | --- | --- | --- | --- |
+| Q | 1,893 | 2,730 | 2,720 | 2,676 | 1,770 | **1,084** |
+| T (mean Toffoli per shot) | 5,725,109.13 | 916,412 | 728,147 | 637,226 | 676,398 | **1,631,621** (static: no data-dependent gate) |
+| value / phase failures per 102,400 shots, salts `""` / `noetl-s1` / `noetl-s2` | | 0 / 0 | 0 / 0 | 0 / 0 | 2 / 5 / 2 value, 0 phase | **0 value; 0 / 1 / 0 phase** (classified) |
+| score, worst salt | 24,439,466,758,900 | 8,136,222,006,454.6 | 6,417,466,368,792.71 | 5,435,912,212,891.75 | 2,570,675,845,609.32 | **2,294,428,734,636.88** (`noetl-s1`; `""` and `noetl-s2`: 2,283,939,415,649.29) |
+| ratio | 1.0 | 3.0038x | 3.8083x | 4.4959x | 9.5070x | **10.6517x** |
+
+Round 5 `dqi.kmb` sha256 `bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`
+(57,809,842 operations; `official_full: true`, MS-A2, 2026-12-05, default `DqiParams()` =
+`decoder="pmjb"`, `pmjb_m=5`, commit 7625f99).  The phase failure is the documented approximate
+decoding (see "Round 5: approximations": 7e-6/shot measured, expected 0.72 per 102,400-shot run;
+a second chunk growth decodes cleanly to a wrong error, which the verifier counts as a phase
+error).  An intermediate round-5 circuit (no gap block on the last two levels, T 1,631,309, sha
+`52721bc8...6c02`) scored 1 / 1 / 0 value errors, worst salt 2,293,989,991,959.99 (10.6537x).
+Round 4 is rebuilt by `DqiParams(**ROUND4)`.
 
 Round 4 `dqi.kmb` sha256 `21c6b04dc314e3bff960ea7966e8b1db1aa2e00fa4ef597fa6a957205c592db1`
 (43,124,640 operations; `official_full: true`, MS-A2, 2026-12-05, default `DqiParams()`).  The
@@ -46,7 +55,10 @@ made the slot-free BM the default, and `DqiParams(**ROUND3B)` (= `bm="bennett"`)
 
 ## Originality
 
-This is an independent implementation and architecture using standard Berlekamp-Massey (BM),
+Round 5 (`decoder="pmjb"`) is an own design as well: an in-place J-fraction of the syndrome
+series with block-Moebius chunks and in-place continuants (no competitor circuit, sample
+submission or reference circuit code was read or rewritten).  Rounds 2-4:
+this is an independent implementation and architecture using standard Berlekamp-Massey (BM),
 Forney and Chien, run as a reversible compute / use / uncompute ("Bennett") sandwich.  It is not
 derived from the reference circuit (which uses a Proos-Zalka synchronized extended Euclid), the
 sample submission or any public competitor circuit (`portfolio/` was not read).  The only inputs
@@ -282,7 +294,100 @@ report `params`.
 * Step 0 has `Lam_0 = 1` known, so its d-product could be CNOTs (-42 T, 0.006%): not worth a
   special case.
 
-## Round 4: slot-free Berlekamp-Massey (`bm="slotfree"`, the default)
+## Round 5: packed J-fraction, block-Moebius chunks (`decoder="pmjb"`, the default)
+
+Own design (no competitor circuit was read; `portfolio/` untouched).  Model:
+`vqcc/dqi_pmjb_model.py` (a static reversible op program on named 12-bit registers, a numpy
+executor that checks every erasure and every release, and a gate-level cost counter).  Circuit:
+`vqcc/dqi_pmjb_circuit.py` (one op = one `_Builder` primitive: `ixor_mul42`, MBU `mbu_sum`, the
+streamed masked inverse, zero-test trees, `init_and`/`del_and`, CSWAP).  The circuit is the
+model's op list emitted 1:1, so the model's Toffoli count per stage equals the circuit's.
+
+**Idea.**  Instead of Berlekamp-Massey on separate `Lam`/`Bt` registers (round 4: S 840 + 864 +
+stack), the syndrome tape itself is transformed in place into the J-fraction (continued fraction
+with `x`-linear partial quotients) of `S(z)`: level `k` stores its pivot `gamma_k` and
+`beta_k` in tape words `2k, 2k+1`.  Then the tail-first continuants turn the tape into `Lambda`
+(t words + one constant-1 word) and `Omega` (t words) in place, Chien runs unchanged on those
+registers, and both stages are mirrored.  No register of size t is ever held besides the tape.
+
+* **J stage (cap 1).**  Level `k` = series inversion of the remaining tape (`c^2 / T` in place).
+  A zero pivot (`gamma_k = 0`) is a *gap block*: lookahead of one level (`off_k`: word `2k` zero,
+  word `2k+1` not), the next level is skipped (`inside`).  Exactly the per-level J of
+  `vqcc/dqi_pmj_model.j_forward(cap=1)`.
+* **Block-Moebius chunks (m = 5).**  Per-level inversion costs `O(N^2)` per level.  Five levels
+  are done as one Moebius map on the right part: the 2m+2 = 12 left words are copied (X), J'd
+  in place (window J), converted by an in-place head-first continuant transform ("cv") into the
+  block's `C` (monic, m words) and `V = Gamma * p^_last` (`Gamma = gamma` of the last level, held as
+  `1/Gamma`), the right part gets `Dn = C * T - ...` (dn pass), one series inversion and
+  `(V + R) / C` (division).  The cv is then mirrored (X back to its J'd words) and its bits are
+  deleted; X is swapped with the tape's left words (the tape now holds the J'd words), the raw
+  words in X get the window J and X is cleared against the tape.  A gap block at a
+  chunk edge (types a/b, edge `oa`/`ob`, or termination when the series ends) rotates the right
+  part by one or two; a chunk that needs one more level grows (`G`, cap one growth per shot: the
+  extra two words are parked at the tape end, frozen by `nf1/nf2`).
+* **Continuants (tail first, merged slots).**  Monic `M <- (x + v) M + c M_prev`
+  (`v = beta/gamma`, `c = Gamma/gamma`, B scaled in place by `c`), a gap block
+  `M <- (x^2 + v1 x + v2) M + c M_prev`.  Regular and gap rows share one slot step: two
+  controlled word swaps align the gap words, a controlled rotation of A by one position aligns
+  the indices, so both share the c-scaling and the v-row and gap rows add one v2-row
+  (164,265 T instead of 246,687 for separate steps).  A gap block may sit on the last two
+  levels (slot t-1 with D = 0).  Omega = `Gamma * B` in place; `Lambda_0` is a
+  constant-1 word.  The same merge in the head-first cv: chunk-cv 122,826 -> 90,690 T.
+* **Decision bits.**  Zero tests (11 T each, deletion 11) and AND chains; the cv bits are kept
+  lean (only `off`, `al`, level-m tests live) and recomputed for the mirror.
+
+Stage counts (circuit = model): J stage 502,442, continuants 164,265, Chien 327,600 (unchanged,
+80 per position), continuants reverse 134,872 (forward fresh products deleted by MBU become
+MBU in the mirror), J reverse 502,442: **T 1,631,621**.  **Q 1,084** = S 840 + the J-stage peak at
+the cv inverse (X 144 + iG/ig 24 + c 12 + growth/edge bits + the 35-qubit inverse transient).
+Net vs round 4: Q^2 0.375x, T 2.41x, R 1.19673 (1 failure) vs 1.2131 (5): **1.120x** better on
+the worst salt.
+
+### Round 5: approximations (measured on 10^6 verifier-distributed shots)
+
+`scripts/dqi_pmjb_decoder_rates.py --shots 1000000` (6 processes, MS-A2, seed 20261204): the
+complete op-program model (J stage + continuants, exactly the emitted programs) on shots drawn as
+the verifier does.  **7 failures / 10^6 = 7e-6 per shot** (2 value errors = dirty, 5 clean wrong
+decodes = phase errors; expected 0.72 per official run, observed 0 / 1 / 0 phase, 0 value):
+
+| cause | measured | note |
+| --- | --- | --- |
+| cap-1 J itself fails (zero pivots closer than the lookahead) | 1 / 10^6 (dirty) | inherent to `j_forward(cap=1)` |
+| a second chunk growth in one shot (cap 1) | 5 / 10^6 (clean, wrong error) | 2,786 / 10^6 shots grow once (handled) |
+| other J-stage mismatch | 1 / 10^6 (dirty) | the shot has zero pivots at levels 18 and 20 |
+| continuants | 0 / 10^6 | adjacent gap blocks would be a counted failure; none in 10^6 |
+
+The first 10^6 run (before the continuants supported a gap block on the last two levels) had
+12 failures: the same 7 plus 5 such shots.  Earlier measurement (Step 2, J stage only, other
+seed): 6 / 10^6.  The failing shots (seed, row, cause, zero-pivot levels) are printed by the
+script; two of them are circuit tests in `tests/test_dqi_pmjb.py`.
+
+Omega checked against `Lambda * S mod z^t` on 8,000 subsampled clean shots: 0 mismatches.
+Earlier measurement (Step 2, J stage only, other seed): 6 / 10^6.
+
+Checks: `scripts/dqi_pmjb_cv_check.py` (cv vs the exact polynomial algebra, 36k chunk rows, exact
+mirror), `scripts/dqi_pmjb_cont_check.py` (continuants vs `sigma_omega_from_tape` and `omega` on
+100k shots incl. ~0.7% zero-pivot rows, exact mirror), `scripts/dqi_pmjb_rates.py` (J stage vs
+`j_forward`, round trip), `scripts/dqi_pmjb_full_check.py` (the full circuit in kickmix vs the
+model, shot by shot: value error == model dirty, phase == the phase of the error Chien/Forney
+decode from the model's `(Lambda, Omega)`, raw and verifier-classified; 3,077 shots incl. 1,024
+random non-promise tapes: 0 mismatches), `tests/test_dqi_pmjb.py` (model vs references, a
+last-two-levels gap shot, the circuit shot by shot incl. a dirty and a double-growth failure
+shot, the op-stream scan of the forward half).
+
+**Physical validity (round 5).**  The only measurements are X-basis `HMR`s: of
+measurement-based uncomputation (fresh products `t = x*y` deleted by `HMR` +
+`gf2_phase_by_product(x, y)`, `del_and`, the streamed inverse's deletion, zero-test trees) and of
+every released scratch register, which is exactly |0> by construction (the model executor
+checks each release on every shot; on |0> the outcome has no effect and is unused, and a dirty
+release would show as a random phase in the shot checks instead of being hidden by the next
+`R`).  So every `R` follows an `HMR` or is a first use (op-stream scan in `tests/test_dqi_pmjb.py`).
+No syndrome-dependent qubit is measured in the Z basis or branched on: every data-dependent
+choice (gap blocks, chunk edges, growth, nulls, termination) is a quantum control bit from zero
+tests and AND chains, recomputed and uncomputed reversibly.  Classical control reads only the
+`E_j` input bits (the final phase mask) and HMR outcomes (phase fix-ups).  No `Z_POW`.
+
+## Round 4: slot-free Berlekamp-Massey (`bm="slotfree"`; the default until round 5)
 
 Model: `vqcc/dqi_slotfree_model.py` (register-level, scalar; full design and the erasure proofs
 in its docstring) and `vqcc/dqi_slotfree_batch.py` (numpy, for the rates).  Circuit:

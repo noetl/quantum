@@ -118,6 +118,21 @@ Default (approximate) circuit sha256
 `DqiParams(**ROUND3B)` rebuilds main.  Geometric mean with invsqrt 11.075x and dfthcsos
 1.4588x (PR #47): **5.3554x** (local calculation).
 
+Round 5 (branch `feat/dqi-narrow`, PR pending): packed J-fraction decoder with block-Moebius
+chunks (`DqiParams(decoder="pmjb")`, now the full-instance default; `vqcc/dqi_pmjb_model.py`,
+`vqcc/dqi_pmjb_circuit.py`): the syndrome tape is turned into its J-fraction in place (m = 5
+levels per series inversion, cap-1 lookahead for zero pivots, one chunk growth per shot), then
+in-place continuants give Lambda / Omega in the tape registers, Chien is unchanged, and both
+stages are mirrored.  No Lam/Bt registers: Q 1,084.  Local official run on MS-A2
+(`official_full: true`, 3 salts, 102,400 shots each, default `DqiParams()`, commit 7625f99):
+Q 1,084, T 1,631,621, 0 value errors, phase errors 0 / 1 / 0, worst-salt score
+2,294,428,734,636.88, **10.6517x** the reference (round 4: 9.5070x).  The phase error is a
+documented approximation (7e-6 per shot on 10^6 verifier-distributed shots: cap-1 J, one chunk
+growth per shot).  Circuit sha256
+`bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`. Nothing submitted.
+`DqiParams(**ROUND4)` rebuilds round 4.  Geometric mean with invsqrt 11.075x and dfthcsos
+1.4588x: **5.5623x** (local calculation).
+
 ## Original dfthcsos generator (merged to main in PR #40)
 
 `tasks/dfthcsos/generate.py` builds our own `ANGLE_k` loaders (`vqcc/dfthcsos_qrom.py`: unary

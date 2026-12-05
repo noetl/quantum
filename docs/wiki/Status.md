@@ -30,8 +30,8 @@ submitted. Detail: [`STATE.md`](https://github.com/noetl/quantum/blob/main/STATE
 | :-- | :-- | :-- |
 | invsqrt | **11.075x** (score 187,519.10; 6.9384x after [PR #38](https://github.com/noetl/quantum/pull/38)) | [PR #42](https://github.com/noetl/quantum/pull/42), merged |
 | dfthcsos | **1.4588x** (score 2,300,290,111.36, `--c-truncate 30`, `--gauge global`, J 11 / 6 ancillas / K 7, 3,963 Toffolis per file; 1.4131x after [PR #46](https://github.com/noetl/quantum/pull/46), 1.2932x after [PR #43](https://github.com/noetl/quantum/pull/43), 1.1994x after [PR #40](https://github.com/noetl/quantum/pull/40)) | [PR #47](https://github.com/noetl/quantum/pull/47), merged |
-| dqi | **9.5070x** (round 4, slot-free BM: Q 1,770, T 676,398, worst-salt score 2,570,675,845,609.32, value errors 2 / 5 / 2 from a documented 3.2e-5/shot approximation, the exact decoder (stack depth 34) would be Q 2,167, T 790,214; main: 4.4959x, Q 2,676, T 637,226, [PR #45](https://github.com/noetl/quantum/pull/45)) | branch `feat/dqi-round4`, PR pending |
-| **Geometric mean** | **5.3554x** with dqi round 4 (local calculation = cbrt(11.075 x 9.5070 x 1.4588); main: 4.1724x) | |
+| dqi | **10.6517x** (round 5, packed J-fraction with block-Moebius chunks, `decoder="pmjb"`: Q 1,084, T 1,631,621, worst-salt score 2,294,428,734,636.88, 0 value errors, phase errors 0 / 1 / 0 from a documented 7e-6/shot approximation; round 4 slot-free BM: 9.5070x, Q 1,770, T 676,398, branch `feat/dqi-round4`; main: 4.4959x, Q 2,676, T 637,226, [PR #45](https://github.com/noetl/quantum/pull/45)) | branch `feat/dqi-narrow`, PR pending |
+| **Geometric mean** | **5.5623x** with dqi round 5 (local calculation = cbrt(11.075 x 10.6517 x 1.4588); with round 4: 5.3554x; main: 4.1724x) | |
 
 The leaderboard score is the geometric mean of the three per-task ratios (per this page), so this
 is the number comparable to the Track A and B rows above, not a Kaggle measurement.
