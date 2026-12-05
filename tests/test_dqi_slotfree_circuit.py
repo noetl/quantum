@@ -226,14 +226,22 @@ class SlotFreeFullInstance(unittest.TestCase):
     """Full instance (m 4095, n 70, degree 12) static counts of the round-4 default."""
 
     def test_default_is_slotfree_depth1(self):
-        p = DqiParams()
-        self.assertEqual((p.bm_impl, p.bm_depth, p.bm_dslack, p.bm_sslack, p.bm_dbits),
-                         ("slotfree", 1, 1, 0, 7))
+        """Round 4 (``ROUND4``): the BM family's default is the slot-free BM, depth 1.  Since
+        round 5 the full-instance default decoder is pmjb (tests/test_dqi_pmjb.py)."""
+        from vqcc.dqi_circuit import ROUND4
+
+        p = DqiParams(**ROUND4)
+        self.assertEqual((p.decoder_impl, p.bm_impl, p.bm_depth, p.bm_dslack, p.bm_sslack,
+                          p.bm_dbits), ("bm", "slotfree", 1, 1, 0, 7))
+        self.assertEqual(DqiParams().decoder_impl, "pmjb")
+        self.assertEqual(DqiParams(m=15, n=6, degree=4).decoder_impl, "bm")
 
     def test_forward_cost_and_peak(self):
         from vqcc.dqi_slotfree_model import SlotFreeOptions, dwin, swin, uwin
 
-        c = build_dqi_circuit(DqiParams(), stop_after="bm_forward")
+        from vqcc.dqi_circuit import ROUND4
+
+        c = build_dqi_circuit(DqiParams(**ROUND4), stop_after="bm_forward")
         o, t = SlotFreeOptions(), 35
         products = sum(dwin(r, t, o) + 1 + 1 + uwin(r, t) + 1 for r in range(70))
         swaps = sum(swin(r, t, o) + 1 for r in range(70))
@@ -248,12 +256,14 @@ class SlotFreeFullInstance(unittest.TestCase):
         # alloc: S 840 + Lam 432 + Bt 432 + Dreg 7 + stack 12 = 1,723; round working peak 47
         # (no M register: M lives in A's qubits)
         self.assertEqual(c.num_qubits, 1723 + 47)
-        exact = build_dqi_circuit(DqiParams(bm_dbits=None), stop_after="bm_forward")
+        exact = build_dqi_circuit(DqiParams(**ROUND4, bm_dbits=None), stop_after="bm_forward")
         self.assertEqual((exact.operation_statistics().num_toffoli_like, exact.num_qubits),
                          (146372 + 70 * 4, 1771))
 
     def test_total(self):
-        c = build_dqi_circuit(DqiParams())
+        from vqcc.dqi_circuit import ROUND4
+
+        c = build_dqi_circuit(DqiParams(**ROUND4))
         # forward 146,372; Omega 2 x 28,062; Chien 4095 x 80; the reverse pass mirrors the forward
         # (its A product replaces the forward's MBU erase) except that f is erased by del_and
         # instead of computed by init_and: -1 per round
@@ -294,7 +304,9 @@ class SlotFreeFullInstance(unittest.TestCase):
             bm_forward(f, S, SlotFreeOptions())
         bm_forward(f, S, SlotFreeOptions(depth=34))
         bm_forward(f, S, SlotFreeOptions(dbits=None))
-        p = DqiParams()
+        from vqcc.dqi_circuit import ROUND4
+
+        p = DqiParams(**ROUND4)
         c = build_dqi_circuit(p)
         rng = np.random.default_rng(13)
         errors = [e] * 16 + [random_error(f, rng, 35) for _ in range(8)]

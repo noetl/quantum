@@ -50,7 +50,64 @@ DEFAULT_SALTS = ",noetl-s1,noetl-s2"  # the empty salt is the verifier's default
 DEFAULT_SHOTS = 102400
 
 
-def main(argv: list[str] | None = None) -> int:
+def bm_flags_given(args) -> list[str]:
+    """The BM-only command-line options that were given (they select the BM decoder)."""
+
+    return [flag for flag, on in (("--bm", args.bm != "auto"),
+                                  ("--bm-depth", args.bm_depth is not None),
+                                  ("--bm-dbits", args.bm_dbits is not None),
+                                  ("--bm-exact", args.bm_exact)) if on]
+
+
+def option_conflict(args) -> str | None:
+    """A reason to refuse the decoder options before anything is built, or None.  BM flags with
+    ``--decoder pmjb`` and ``--pmjb-m`` with a BM selection would otherwise be silently ignored."""
+
+    bm = bm_flags_given(args)
+    if bm and args.decoder == "pmjb":
+        return f"{', '.join(bm)} configure the BM decoder; they cannot be combined with --decoder pmjb"
+    if args.bm == "bennett" and (args.bm_depth is not None or args.bm_dbits is not None
+                                 or args.bm_exact):
+        return "--bm-depth / --bm-dbits / --bm-exact configure the slot-free BM; not --bm bennett"
+    if args.pmjb_m is not None and (bm or args.decoder == "bm"):
+        return "--pmjb-m configures the pmjb decoder; it cannot be combined with --decoder bm or BM flags"
+    return None
+
+
+def params_from_args(args):
+    """``DqiParams`` for the parsed options.  Any BM flag (``bm_flags_given``) builds the BM
+    decoder (``decoder="bm"``), never pmjb with the flag ignored.  Raises ``ValueError`` on a
+    conflict or an unsupported value (e.g. ``--pmjb-m 0``)."""
+
+    from vqcc.dqi_circuit import SLOTFREE_EXACT, DqiParams
+
+    why = option_conflict(args)
+    if why:
+        raise ValueError(why)
+    bm_kw = {"bm": args.bm} if args.bm != "auto" else {}
+    try:
+        if args.bm_depth is not None:
+            bm_kw["bm_depth"] = None if args.bm_depth == "exact" else int(args.bm_depth)
+        if args.bm_dbits is not None:
+            bm_kw["bm_dbits"] = None if args.bm_dbits == "exact" else int(args.bm_dbits)
+    except ValueError:
+        raise ValueError("--bm-depth / --bm-dbits take an integer or 'exact'") from None
+    if args.bm_exact:
+        bm_kw = dict(SLOTFREE_EXACT)
+    if bm_flags_given(args):
+        bm_kw["decoder"] = "bm"
+    elif args.decoder != "auto":
+        bm_kw["decoder"] = args.decoder
+    if args.pmjb_m is not None:
+        bm_kw["pmjb_m"] = args.pmjb_m
+    params = DqiParams(m=args.m, n=args.n, degree=args.degree, inverse=args.inverse, **bm_kw)
+    if args.pmjb_m is not None and params.decoder_impl != "pmjb":
+        raise ValueError("--pmjb-m given, but the decoder resolves to 'bm' (pmjb is the full "
+                         "instance only)")
+    return params
+
+
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=str(ROOT / "submissions" / "dqi.kmb"))
@@ -63,7 +120,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--degree", type=int, default=12, help="instance size (non-default = dev run)")
     ap.add_argument("--inverse", choices=("auto", "codex", "kickmix"), default="auto")
     ap.add_argument("--bm", choices=("auto", "bennett", "slotfree"), default="auto",
-                    help="BM family (DqiParams.bm); auto = the current default")
+                    help="BM family (DqiParams.bm); any BM flag (--bm other than auto, "
+                         "--bm-depth, --bm-dbits, --bm-exact) builds the BM decoder")
+    ap.add_argument("--decoder", choices=("auto", "bm", "pmjb"), default="auto",
+                    help="decoder family (DqiParams.decoder); auto = the current default")
+    ap.add_argument("--pmjb-m", type=int, default=None,
+                    help="pmjb block size (DqiParams.pmjb_m; n = 70: 2..7, 9, 11..13, 17..22)")
     ap.add_argument("--bm-depth", default=None,
                     help="slot-free push-stack depth (DqiParams.bm_depth; 'exact' = t - 1, the "
                          "depth that never overflows: 34 for n = 70)")
@@ -81,7 +143,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fingerprint", action="store_true",
                     help="also record the canonical SSA fingerprint (slow for the full circuit)")
     ap.add_argument("--timeout", type=int, default=7200, help="seconds per verifier run")
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    why = option_conflict(args)
+    if why:
+        print(f"dqi: refused. {why}. No circuit was written.")
+        return 2
 
     root = _data_dir(args.data_dir, ROOT)
     script = root / OFFICIAL_SCRIPTS["dqi"]
@@ -111,16 +181,13 @@ def main(argv: list[str] | None = None) -> int:
         _, env = launch_env(root, script, False)
         kickmix_file, _ = probe_kickmix(root, env, root)
 
-    from vqcc.dqi_circuit import SLOTFREE_EXACT, DqiParams, build_dqi_circuit, canonical_fingerprint
+    from vqcc.dqi_circuit import build_dqi_circuit, canonical_fingerprint
 
-    bm_kw = {"bm": args.bm} if args.bm != "auto" else {}
-    if args.bm_depth is not None:
-        bm_kw["bm_depth"] = None if args.bm_depth == "exact" else int(args.bm_depth)
-    if args.bm_dbits is not None:
-        bm_kw["bm_dbits"] = None if args.bm_dbits == "exact" else int(args.bm_dbits)
-    if args.bm_exact:
-        bm_kw = dict(SLOTFREE_EXACT)
-    params = DqiParams(m=args.m, n=args.n, degree=args.degree, inverse=args.inverse, **bm_kw)
+    try:
+        params = params_from_args(args)
+    except ValueError as e:
+        print(f"dqi: refused. {e}. No circuit was written.")
+        return 2
     reduced = args.num_shots is not None
     salts = args.salts.split(",")
     verifier_sha = _sha256_file(script)

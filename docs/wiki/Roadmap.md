@@ -50,7 +50,8 @@ the packaging gate. It is not an optimizer.
    [Status, Kaggle submissions](Status#kaggle-submissions)):
   invsqrt 11.0899x (round 3, PR #48, merged; 11.075x in PR #42; 6.9384x in PR #38), dfthcsos 1.8471x (compact (16,129,44) factorization, PR #50, merged; main before: 1.4588x in PR #47; 1.4131x in PR #46, 1.2932x in PR #43, 1.1994x in PR #40), dqi 9.5070x (round 4, slot-free BM, Q 1,770, T 676,398,
   PR #49, merged; 4.4959x in PR #45; 3.0038x in PR #41), geometric mean
-  5.7963x with PR #50 (before PR #50: 5.3578x). See `STATE.md` and `tasks/*/README.md`.
+  5.7963x with PR #50 (before PR #50: 5.3578x).  dqi round 5 (packed J-fraction, block-Moebius chunks, Q 1,084,
+  T 1,631,621): 10.6517x, geometric mean 6.0202x; branch `feat/dqi-pmjb`, PR #53. See `STATE.md` and `tasks/*/README.md`.
 
 ## Explicitly out of scope until someone asks
 

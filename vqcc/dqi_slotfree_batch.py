@@ -28,14 +28,17 @@ class Tables:
         return np.where(a != 0, self.exp[(self.order - self.log[a]) % self.order], 0)
 
 
-def sample(f: Field, rng: np.random.Generator, probs, count: int):
-    """(syndromes [N, n], positions [N, t] padded with -1, weights [N]) from the DQI distribution."""
+def sample(f: Field, rng: np.random.Generator, probs, count: int, with_values: bool = False):
+    """(syndromes [N, n], positions [N, t] padded with -1, weights [N]) from the DQI distribution;
+    ``with_values``: also the error values [N, t] (0-padded).  The random stream is the same
+    either way."""
 
     p = f.p
     tb = Tables(f)
     w = rng.choice(len(probs), size=count, p=probs)
     S = np.zeros((count, p.n), dtype=np.int64)
     pos = np.full((count, p.t), -1, dtype=np.int64)
+    val = np.zeros((count, p.t), dtype=np.int64)
     rows = np.arange(1, p.n + 1, dtype=np.int64)[:, None]
     for k in np.flatnonzero(w).tolist():
         kk = int(w[k])
@@ -44,7 +47,8 @@ def sample(f: Field, rng: np.random.Generator, probs, count: int):
         ex = (tb.log[vals][None, :] + rows * ps[None, :]) % p.order
         S[k] = np.bitwise_xor.reduce(tb.exp[ex], axis=1)
         pos[k, :kk] = ps
-    return S, pos, w
+        val[k, :kk] = vals
+    return (S, pos, w, val) if with_values else (S, pos, w)
 
 
 def forward(f: Field, S: np.ndarray, o: SlotFreeOptions):

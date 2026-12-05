@@ -101,7 +101,7 @@ T 637,226, eps+ 8.66e-4, R 1.19126, score 5,435,912,212,891.75, **4.4959x** the 
 Circuit sha256 `7a359348a6963839fade2fe70ca380bab8b675b183205876a96970cda2fbca0a`. Submitted in
 Kaggle submission 2 (ref 59366385, main 806d75f, public score 4.12838).
 
-Round 4 (branch `feat/dqi-round4`, PR #49): slot-free Berlekamp-Massey (signed length
+Round 4 (branch `feat/dqi-round4`, PR #49, merged): slot-free Berlekamp-Massey (signed length
 counter `D = r - 2L`, tie -> replace, `Lam_0 * delta = 1` so no `b`, reverse-recoverable replace
 flag, one-word push stack, adaptive windows; `vqcc/dqi_slotfree_model.py`), so the 910 slot/flag
 garbage qubits are gone.  Local official run on MS-A2 (`official_full: true`, 3 salts, 102,400
@@ -116,8 +116,26 @@ the default salt: 0 / 0 errors, 5.53x (not a candidate; exact circuit sha256 `d2
 Default (approximate) circuit sha256
 `21c6b04dc314e3bff960ea7966e8b1db1aa2e00fa4ef597fa6a957205c592db1`. This `dqi.kmb` was submitted in Kaggle
 submission 3 (ref 59381997, public score 5.80839; see "Submission status" below).
-`DqiParams(**ROUND3B)` rebuilds the round 3b circuit (main `806d75f`; main now defaults to round 4).  Geometric mean with invsqrt 11.0899x (PR #48, merged) and dfthcsos
-1.4588x (PR #47, merged): **5.3578x** (local calculation; before PR #49: 4.1743x).
+`DqiParams(**ROUND3B)` rebuilds round 3b.  Round 4 is merged (PR #49).
+
+Round 5 (branch `feat/dqi-pmjb`, PR #53): packed J-fraction decoder with block-Moebius
+chunks (`DqiParams(decoder="pmjb")`, now the full-instance default; `vqcc/dqi_pmjb_model.py`,
+`vqcc/dqi_pmjb_circuit.py`): the syndrome tape is turned into its J-fraction in place (m = 5
+levels per series inversion, cap-1 lookahead for zero pivots, one chunk growth per shot), then
+in-place continuants give Lambda / Omega in the tape registers, Chien is unchanged, and both
+stages are mirrored.  No Lam/Bt registers: Q 1,084.  Local official run on MS-A2
+(`official_full: true`, 3 salts, 102,400 shots each, default `DqiParams()`, commit 7625f99):
+Q 1,084, T 1,631,621, 0 value errors, phase errors 0 / 1 / 0, worst-salt score
+2,294,428,734,636.88, **10.6517x** the reference (round 4: 9.5070x).  The phase error is a
+documented approximation (cap-1 J, one chunk growth per shot), measured on 4 x 10^6
+verifier-distributed shots (4 seeds): decoder failures 4.5e-6/shot (95% CI 2.7e-6..7.1e-6, a
+conservative mask-free rate) = 1.75e-6 value (dirty) + 2.75e-6 clean wrong decodes, each a
+verifier phase error with probability 1/2; expected verifier errors 0.32 per 102,400-shot run
+(0.18 value + 0.14 phase).  Reversibility and zero-release hold on model-clean shots; a dirty
+shot is a value error.  Circuit sha256
+`bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`. Round 5 not submitted.
+`DqiParams(**ROUND4)` rebuilds round 4.  Geometric mean with invsqrt 11.0899x (PR #48) and dfthcsos
+1.8471x (PR #50): **6.0202x** (local calculation; main: 5.7963x).
 
 ## Original dfthcsos generator (merged to main in PR #40)
 
