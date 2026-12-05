@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""Compact dfthcsos shape pipeline with every Levenberg-Marquardt call on the GPU (research).
+
+Runs inside a research tree that holds the compact-factorization code
+(``vqcc/dfthcsos_compact.py``: ``merge_init``, ``solve_core``, ``offsets_from``,
+``lm_quantize``, ``grid_vectors``; ``scripts/dfthcsos_compact_table.py``) next to
+``vqcc/dfthcsos_gpu.py``.  Stages (each resumable from the files in ``--out``):
+
+``init``   merge-before-drop init of ``--shape`` from ``--src`` (CPU), rank-C core solve
+           weights, a weight-only LM refit on the GPU (all vectors frozen) -> ``init.npz``.
+``fit``    GPU LM phases ``--phases mu:max_steps,...`` (e.g. ``0:3000,1e-7:2000,5e-7:3000``)
+           in chunks; a phase ends at ``max_steps`` or when err2 improves by less than
+           ``--plateau WINDOW:REL`` (relative, over WINDOW steps).  Low precision CG
+           (``--cg-dtype``) for the phases, then ``--polish-steps`` float64-CG steps at the
+           last ``mu``.  -> ``fit_<k>.npz`` per phase, ``fit.npz`` (with recomputed offsets).
+``lmq``    the LM progressive row quantizer of the compact module at ``--brot`` with its
+           ``lm_fit`` routed to :func:`vqcc.dfthcsos_gpu.lm_fit_gpu` (frozen rows), then
+           ``--lmq-wfinal`` float64 weight-only GPU steps on the grid -> ``grid_b<brot>.npz``.
+``table``  ``scripts/dfthcsos_compact_table.py`` on the grid factorization (CPU:
+           ``build_table`` + official ``evaluate`` + exact-loader cost prediction)
+           -> ``table_b<brot>.npz`` / ``.json``.
+
+Progress and per-stage numbers (err2, ``lam_h2``, wall time) go to ``<out>/sweep.log`` and
+``<out>/results.json``.  ``--out`` must be outside any repository: every file there is
+derived from competition data.
+
+    python scripts/dfthcsos_gpu_sweep.py --shape 8,129,44 --src comp_R65_C30.npz \\
+        --out ~/projects/quantum-gpu/runs/sweep/8_129_44 --stages init,fit,lmq
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from vqcc import dfthcsos_gpu as gpu  # noqa: E402
+
+STAGES = ("init", "fit", "lmq", "table")
+
+
+def _load(path):
+    with np.load(path, allow_pickle=False) as z:
+        return {k: np.array(z[k]) for k in z.files}
+
+
+def lam_h2(w) -> float:
+    """``1/4 sum_rc (sum_b |w_rbc|)^2``: the two-body LCU norm proxy (no offset term)."""
+
+    return 0.25 * float(np.sum(np.abs(np.asarray(w)).sum(axis=1) ** 2))
+
+
+class Run:
+    def __init__(self, args):
+        self.args = args
+        self.out = Path(args.out).expanduser().resolve()
+        if (ROOT in self.out.parents) or self.out == ROOT:
+            raise SystemExit(f"{self.out} is inside the code tree; outputs are data-derived")
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.shape = tuple(int(v) for v in args.shape.split(","))
+        self.logf = open(self.out / "sweep.log", "a", buffering=1)
+        self.res_path = self.out / "results.json"
+        self.res = json.loads(self.res_path.read_text()) if self.res_path.exists() else {}
+        self.res.setdefault("shape", list(self.shape))
+        self._m = None
+        self._model = None
+
+    # -- helpers -----------------------------------------------------------------------------
+    def log(self, msg):
+        line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+        print(line, flush=True)
+        self.logf.write(line + "\n")
+
+    def save_res(self):
+        tmp = self.res_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.res, indent=1, default=float))
+        os.replace(tmp, self.res_path)
+
+    def target(self):
+        if self._m is None:
+            from vqcc.dfthcsos_fit import load_target
+
+            _, _, self._m = load_target(self.args.data_dir)
+        return self._m
+
+    def model(self):
+        if self._model is None:
+            m = self.target()
+            mp, _ = gpu.packed_target_torch(m, self.args.device)
+            m2 = float(np.sum(m * m))
+            r, b, c = self.shape
+            self._model = gpu.GPUModel(mp, m2, r, b, c, device=self.args.device,
+                                       cg_dtype=self.args.cg_dtype)
+        return self._model
+
+    def lm(self, u, w, steps, *, mu=0.0, cg_dtype=None, cg=None, frozen=None, state=None,
+           history=None, log=None, state_out=None, ckpt=None):
+        a = self.args
+        cgd = cg_dtype or a.cg_dtype
+        if cg is None:
+            cg = a.cg32 if cgd == "float32" else a.cg64
+        return gpu.lm_fit_gpu(None, None, u, w, steps, cg_iters=cg, cg_dtype=cgd,
+                              lambda_penalty=mu, frozen=frozen, state=state, history=history,
+                              log=log or (lambda *_: None), state_out=state_out, ckpt=ckpt,
+                              every=a.ckpt_every, model=self.model())
+
+    # -- stages ------------------------------------------------------------------------------
+    def stage_init(self):
+        from vqcc import dfthcsos_compact as cm
+
+        path = self.out / "init.npz"
+        if path.exists():
+            self.log(f"init: reuse {path}")
+            return
+        r, b, c = self.shape
+        t0 = time.time()
+        src = _load(Path(self.args.src).expanduser())
+        init = cm.merge_init(src["U"], src["w"], r, b, c)
+        u, w = init["U"], init["w"]
+        model = self.model()
+        e_somp = model.err_mha(u, w)
+        core = cm.solve_core(gpu.packed_target_numpy(self.target()), u, c)
+        e_core = model.err_mha(u, core["w"])
+        if e_core < e_somp:
+            w = core["w"]
+        self.log(f"init merge clusters {init['clusters']}; err2 pursuit {e_somp:.3f}, "
+                 f"core {e_core:.3f} mHa ({time.time() - t0:.0f}s)")
+        frz = np.ones((r, b), bool)
+        uu, ww, e, _ = self.lm(u, w, self.args.init_wsteps, cg_dtype="float64", frozen=frz)
+        woff = cm.offsets_from(src["U"], src["w"], src["Woff"], uu, ww)
+        gpu.save_state(path, uu, ww, woff, e, [])
+        self.res["init"] = {"err2_pursuit": e_somp, "err2_core": e_core, "err2": e,
+                            "lam_h2": lam_h2(ww), "clusters": init["clusters"],
+                            "seconds": time.time() - t0}
+        self.save_res()
+        self.log(f"init: weight-only GPU LM {self.args.init_wsteps} -> {e:.4f} mHa, lam_h2 "
+                 f"{lam_h2(ww):.1f} ({time.time() - t0:.0f}s) -> {path}")
+
+    def _phases(self):
+        out = []
+        for item in self.args.phases.split(","):
+            mu, steps = item.split(":")
+            out.append((float(mu), int(steps)))
+        return out
+
+    def stage_fit(self):
+        from vqcc import dfthcsos_compact as cm
+
+        final = self.out / "fit.npz"
+        if final.exists():
+            self.log(f"fit: reuse {final}")
+            return
+        st = _load(self.out / "init.npz")
+        u, w, woff = st["U"], st["w"], st["Woff"]
+        win, rel = self.args.plateau.split(":")
+        win, rel = int(win), float(rel)
+        phases = self._phases()
+        fr = self.res.setdefault("fit", {})
+        history = None
+        for k, (mu, max_steps) in enumerate(phases):
+            ppath = self.out / f"fit_{k}.npz"
+            if ppath.exists():
+                s = _load(ppath)
+                u, w, history = s["U"], s["w"], s["history"]
+                self.log(f"fit phase {k}: reuse {ppath} err2 {float(s['err2']):.4f}")
+                continue
+            ck = self.out / f"fit_{k}_ckpt.npz"
+            state = None
+            done = 0
+            if ck.exists():  # resume an interrupted phase exactly
+                s = _load(ck)
+                state, history = s, s["history"]
+                done = int(s["lm_step"])
+                self.log(f"fit phase {k}: resume at step {done}")
+            t0 = time.time()
+            errs = []  # (cumulative steps in phase, err2)
+            if history is not None and len(history):
+                errs.append((done, float(np.asarray(history).reshape(-1, 3)[-1][1])))
+            reason = "max_steps"
+            while done < max_steps:
+                n = min(self.args.chunk, max_steps - done)
+                so: dict = {}
+                u, w, e, history = self.lm(u, w, n, mu=mu, state=state, history=history,
+                                           state_out=so)
+                done += n
+                so["lm_step"] = done
+                state = so
+                gpu.save_state(ck, u, w, woff, e, history, extra=so)
+                errs.append((done, e))
+                self.log(f"fit phase {k} (mu {mu:g}): step {done} err2 {e:.4f} mHa lam_h2 "
+                         f"{lam_h2(w):.1f} lam {so['lm_lam']:.1e} ({time.time() - t0:.0f}s)")
+                if so["lm_lam"] > 1e6:
+                    reason = "lm_stalled"
+                    break
+                old = [ev for (d, ev) in errs if d <= done - win]
+                if old and (old[-1] - e) < rel * old[-1]:
+                    reason = "plateau"
+                    break
+            e = self.model().err_mha(u, w)
+            fr[f"phase{k}"] = {"mu": mu, "steps": done, "err2": e, "lam_h2": lam_h2(w),
+                               "seconds": time.time() - t0, "end": reason,
+                               "cg_dtype": self.args.cg_dtype}
+            self.save_res()
+            gpu.save_state(ppath, u, w, woff, e, history)
+            self.log(f"fit phase {k} done ({reason}): err2 {e:.4f} lam_h2 {lam_h2(w):.1f}")
+        mu_last = phases[-1][0] if phases else 0.0
+        if self.args.polish_steps:
+            t0 = time.time()
+            u, w, e, history = self.lm(u, w, self.args.polish_steps, mu=mu_last,
+                                       cg_dtype="float64", history=history,
+                                       log=lambda s_: self.log("polish" + s_))
+            fr["polish"] = {"mu": mu_last, "steps": self.args.polish_steps, "err2": e,
+                            "lam_h2": lam_h2(w), "seconds": time.time() - t0,
+                            "cg_dtype": "float64"}
+            self.log(f"fit polish fp64 {self.args.polish_steps}: err2 {e:.4f} lam_h2 "
+                     f"{lam_h2(w):.1f} ({time.time() - t0:.0f}s)")
+        src = _load(Path(self.args.src).expanduser())
+        woff = cm.offsets_from(src["U"], src["w"], src["Woff"], u, w)
+        e = self.model().err_mha(u, w)
+        gpu.save_state(final, u, w, woff, e, history)
+        fr["final"] = {"err2": e, "lam_h2": lam_h2(w)}
+        self.save_res()
+        self.log(f"fit: final err2 {e:.4f} lam_h2 {lam_h2(w):.1f} -> {final}")
+
+    def stage_lmq(self):
+        from vqcc import dfthcsos_compact as cm
+        from vqcc import dfthcsos_words as wm
+
+        a = self.args
+        gpath = self.out / f"grid_b{a.brot}.npz"
+        if gpath.exists():
+            self.log(f"lmq: reuse {gpath}")
+            return
+        st = _load(self.out / a.lmq_from)
+        u, w, woff = st["U"], st["w"], st["Woff"]
+        r, b, c = self.shape
+        model = self.model()
+        run = self
+
+        class _Shim:  # what lm_quantize needs of a FitModel, evaluated on the GPU
+            M2 = model.m2
+
+            @staticmethod
+            def err_mha(uu, ww):
+                return model.err_mha(uu, ww)
+
+            @staticmethod
+            def _packed_target():
+                return model.mp.cpu().numpy()
+
+        def lm_fit_routed(m, uu, ww, iters, *, cg_iters=40, frozen=None, lambda_penalty=0.0,
+                          log=None, model=None, **_):
+            return run.lm(uu, ww, iters, mu=lambda_penalty, cg_dtype=a.lmq_cg_dtype,
+                          cg=a.lmq_cg, frozen=frozen)
+
+        cpu_lm = cm.lm_fit
+        cm.lm_fit = lm_fit_routed
+        tree = wm._build_inputs(a.data_dir)[4]  # official tree (as the table script)
+        mu = a.lmq_mu if a.lmq_mu >= 0 else self._phases()[-1][0]
+        t0 = time.time()
+        e_in = model.err_mha(u, w)
+        self.log(f"lmq b{a.brot}: from {a.lmq_from} err2 {e_in:.4f}, stages {a.lmq_stages} x "
+                 f"{a.lmq_steps} LM ({a.lmq_cg_dtype} cg {a.lmq_cg}), aware {a.aware}, mu {mu:g}")
+        try:
+            gv, gw, words, e, rows = cm.lm_quantize(
+                None, u, w, tree, a.brot, stages=a.lmq_stages, steps=a.lmq_steps,
+                cg_iters=a.lmq_cg, lambda_penalty=mu, polish_rounds=a.polish_rounds,
+                polish_frac=a.polish_frac, gauge=False, aware=a.aware, model=_Shim(),
+                log=self.log, ckpt=self.out / f"lmq_b{a.brot}_ckpt.npz")
+        finally:
+            cm.lm_fit = cpu_lm
+        e_q = e
+        if a.lmq_wfinal:  # weight-only float64 refit on the exact grid vectors
+            uu, ww, _, _ = self.lm(gv, gw, a.lmq_wfinal, mu=mu, cg_dtype="float64",
+                                   frozen=np.ones((r, b), bool))
+            e2 = model.err_mha(gv, ww)
+            self.log(f"lmq: weight-only fp64 {a.lmq_wfinal} steps {e_q:.4f} -> {e2:.4f}")
+            if e2 < e_q:
+                gw, e = ww, e2
+        np.savez(gpath, U=gv, w=gw, Woff=woff, words=words)
+        self.res[f"lmq_b{a.brot}"] = {"from": a.lmq_from, "err2_in": e_in, "err2_grid": e,
+                                     "err2_stages": e_q, "lam_h2": lam_h2(gw),
+                                     "stages": a.lmq_stages, "steps": a.lmq_steps,
+                                     "aware": a.aware, "mu": mu, "rows": rows,
+                                     "seconds": time.time() - t0}
+        self.save_res()
+        self.log(f"lmq b{a.brot}: grid err2 {e:.4f} lam_h2 {lam_h2(gw):.1f} "
+                 f"({time.time() - t0:.0f}s) -> {gpath}")
+
+    def stage_table(self):
+        a = self.args
+        gpath = self.out / f"grid_b{a.brot}.npz"
+        tpath = self.out / f"table_b{a.brot}.npz"
+        rpath = self.out / f"table_b{a.brot}.json"
+        if rpath.exists():
+            self.log(f"table: reuse {rpath}")
+        else:
+            # pass the grid factorization (U, w, Woff only: no 'W' key -> not read as a table)
+            fac = _load(gpath)
+            fpath = self.out / f"grid_b{a.brot}_fac.npz"
+            np.savez(fpath, U=fac["U"], w=fac["w"], Woff=fac["Woff"])
+            t0 = time.time()
+            cmd = [sys.executable, str(ROOT / "scripts" / "dfthcsos_compact_table.py"),
+                   str(fpath), "--brot", str(a.brot), "--out", str(tpath), "--report",
+                   str(rpath), "--data-dir", a.data_dir, "--one-body", a.one_body]
+            self.log("table: " + " ".join(cmd))
+            with open(self.out / f"table_b{a.brot}.log", "a") as lf:
+                subprocess.run(cmd, check=True, stdout=lf, stderr=subprocess.STDOUT,
+                               env=dict(os.environ, PYTHONPATH=str(ROOT)))
+            self.log(f"table done ({time.time() - t0:.0f}s)")
+        rep = json.loads(rpath.read_text())
+        met = rep["metrics"]
+        best = (rep.get("prediction") or [{}])[0]
+        self.res[f"table_b{a.brot}"] = {
+            "error_1_mHa": 1e3 * met["error_1"], "error_2_mHa": 1e3 * met["error_2"],
+            "Lambda": met["Lambda"], "E_gap": met["E_gap"], "lambda_eff": met["lambda_eff"],
+            "feasible": rep["feasible"], "table": str(tpath),
+            "pred": {k: best.get(k) for k in ("J", "anc", "K", "T", "Q", "score", "ratio")}}
+        self.save_res()
+        self.log(f"table b{a.brot}: {json.dumps(self.res[f'table_b{a.brot}'], default=float)}")
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
+    ap.add_argument("--data-dir", default=os.environ.get("VQCC_DATA_DIR") or os.environ.get("DATA"))
+    ap.add_argument("--shape", required=True, help="R,B,C")
+    ap.add_argument("--src", required=True, help="merge source factorization (U, w, Woff)")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--stages", default="init,fit,lmq,table")
+    ap.add_argument("--device", default="cuda")
+    ap.add_argument("--init-wsteps", type=int, default=30, help="weight-only LM after init")
+    ap.add_argument("--phases", default="0:4000,1e-7:3000,5e-7:4000", help="mu:max_steps,...")
+    ap.add_argument("--plateau", default="300:0.003",
+                    help="WINDOW:REL end a phase when err2 fell < REL (relative) in WINDOW steps")
+    ap.add_argument("--chunk", type=int, default=50, help="LM steps between plateau checks")
+    ap.add_argument("--cg-dtype", default="float32", choices=("float32", "float64"))
+    ap.add_argument("--cg32", type=int, default=66, help="CG iterations with float32 matvecs")
+    ap.add_argument("--cg64", type=int, default=60, help="CG iterations with float64 matvecs")
+    ap.add_argument("--polish-steps", type=int, default=60, help="final float64-CG LM steps")
+    ap.add_argument("--ckpt-every", type=int, default=10**9)
+    ap.add_argument("--brot", type=int, default=8)
+    ap.add_argument("--lmq-from", default="fit.npz")
+    ap.add_argument("--lmq-stages", type=int, default=40)
+    ap.add_argument("--lmq-steps", type=int, default=20)
+    ap.add_argument("--lmq-cg", type=int, default=44)
+    ap.add_argument("--lmq-cg-dtype", default="float32", choices=("float32", "float64"))
+    ap.add_argument("--lmq-mu", type=float, default=-1.0, help="LMQ penalty (<0: last phase mu)")
+    ap.add_argument("--lmq-wfinal", type=int, default=20)
+    ap.add_argument("--aware", type=int, default=2)
+    ap.add_argument("--polish-rounds", type=int, default=0)
+    ap.add_argument("--polish-frac", type=float, default=0.05)
+    ap.add_argument("--one-body", default="4,6")
+    args = ap.parse_args(argv)
+    run = Run(args)
+    stages = [s for s in args.stages.split(",") if s]
+    for s in stages:
+        if s not in STAGES:
+            raise SystemExit(f"unknown stage {s}")
+    run.log(f"args {vars(args)}")
+    for s in STAGES:
+        if s in stages:
+            getattr(run, f"stage_{s}")()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

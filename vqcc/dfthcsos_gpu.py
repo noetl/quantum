@@ -383,7 +383,8 @@ def lm_fit_gpu(mp, m2, u, w, iters: int, *, cg_iters: int = 60, lam: float = 1e-
                cg_dtype="float64", lambda_penalty: float = 0.0, penalty_eps: float = 1e-8,
                mask=None, every: int = 10, ckpt=None, log=print,
                max_seconds: float | None = None, woff=None, history=None, state=None,
-               state_out: dict | None = None, device="cuda", model: GPUModel | None = None):
+               state_out: dict | None = None, device="cuda", model: GPUModel | None = None,
+               frozen=None):
     """Levenberg-Marquardt (Gauss-Newton + Jacobi-preconditioned CG) on ``(unit U, w)``.
 
     The algorithm of the CPU ``lm_fit``: each outer step solves ``(H_GN + lam diag(H_GN)) v =
@@ -397,6 +398,8 @@ def lm_fit_gpu(mp, m2, u, w, iters: int, *, cg_iters: int = 60, lam: float = 1e-
     more ``cg_iters`` in float32 matches the float64 trajectory.  ``mask`` pins vector
     components to zero.  ``lambda_penalty`` (``mu``) adds ``mu/4 sum_rc (sum_b sqrt(w_rbc^2 +
     eps))^2`` (err2 in the log/history stays the fit error alone; ``lam_h2`` is logged).
+    ``frozen`` (``R x B`` booleans) keeps those vectors exactly fixed (only their weights move),
+    as the CPU ``lm_fit(frozen=)`` used by the LM row quantizer.
 
     Checkpoints (every ``every`` steps and when the loop ends) hold ``U, w, Woff, err2,
     history`` plus ``lm_lam``, ``lm_step``, ``lm_U``, ``lm_w``; ``state`` (such a dict, from a
@@ -409,6 +412,11 @@ def lm_fit_gpu(mp, m2, u, w, iters: int, *, cg_iters: int = 60, lam: float = 1e-
     cgd = _dtype(cg_dtype) if cg_dtype is not None else model.cg_dtype
     r, b, c = model.R, model.B, model.C
     msk = None if mask is None else model.t(np.asarray(mask, dtype=np.float64))
+    fz = None
+    if frozen is not None:  # 1 = free vector, 0 = frozen (exactly kept)
+        fz = model.t((~np.asarray(frozen, bool))[..., None].astype(np.float64))
+    # matvec mask: pinned components and frozen rows
+    mmask = msk if fz is None else (fz.expand(r, b, model.N) if msk is None else msk * fz)
     hist = _hist(history)
     it0 = int(hist[-1][0]) if hist else 0
     t_off = float(hist[-1][2]) if hist else 0.0
@@ -447,8 +455,8 @@ def lm_fit_gpu(mp, m2, u, w, iters: int, *, cg_iters: int = 60, lam: float = 1e-
         gu, gw = model.vjp(uh, w, k, gx)
         if mu:
             gw = gw + 0.5 * mu * ps[:, None, :] * pd
-        if msk is not None:
-            gu = gu * msk
+        if mmask is not None:
+            gu = gu * mmask
         # Jacobi preconditioner = diagonal of the GN Hessian: exact for w,
         # 4[(Xp_rc.K_rb)^2 + |Xp_rc|^2]; for u a per-atom scalar 8 sum_c w^2 |Xp_rc|^2
         xr = xp.reshape(r, c, -1)
@@ -461,8 +469,10 @@ def lm_fit_gpu(mp, m2, u, w, iters: int, *, cg_iters: int = 60, lam: float = 1e-
         floor = 1e-12 * max(float(dw_diag.max()), float(du_diag.max()), 1e-300)
         dw_diag = torch.clamp(dw_diag, min=floor)
         du_diag = torch.clamp(du_diag, min=floor).contiguous()
+        if fz is not None:
+            du_diag = torch.where(fz > 0, du_diag, torch.ones_like(du_diag))
         low = cgd != model.dtype
-        ctx = model.gn_context(uh, w, xp, dtype=cgd, mask=msk, pd=pd, mu=mu, k=k)
+        ctx = model.gn_context(uh, w, xp, dtype=cgd, mask=mmask, pd=pd, mu=mu, k=k)
         if not low:
             ctx["du_diag"], ctx["dw_diag"] = du_diag, dw_diag
 
@@ -502,7 +512,11 @@ def lm_fit_gpu(mp, m2, u, w, iters: int, *, cg_iters: int = 60, lam: float = 1e-
                 pu = zu + beta * pu
                 pw = zw + beta * pw
                 rz = rz_new
+            if fz is not None:
+                vu = vu * fz
             uh_t = _t_unit(uh + vu)
+            if fz is not None:  # frozen rows keep their exact (grid) values
+                uh_t = torch.where(fz > 0, uh_t, uh)
             w_t = w + vw
             f_t = model.loss(uh_t, w_t)
             pf_t = pen(w_t)[0] if mu else 0.0

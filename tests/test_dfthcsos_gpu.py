@@ -166,6 +166,21 @@ class FitterTests(unittest.TestCase):
             self.assertTrue(all(b <= a + 1e-12 for a, b in zip(errs, errs[1:])), cgd)
             np.testing.assert_allclose(np.linalg.norm(uu, axis=2), 1.0, atol=1e-12)
 
+    def test_lm_frozen_rows_stay_exact(self):
+        m, u, w = _problem(8)
+        fm = fit.FitModel(m, R, B, C)
+        frozen = np.zeros((R, B), bool)
+        frozen[0, :3] = True
+        frozen[2, 4] = True
+        uh0, _ = gpu.normalize_state(u, w)
+        for cgd in ("float64", "float32"):
+            uu, ww, e, _ = self._lm(m, u, w, 10, cg_dtype=cgd, frozen=frozen)
+            self.assertLess(e, fm.err_mha(u, w), cgd)
+            # frozen vectors: bit-identical up to the normalize_state sign convention
+            np.testing.assert_allclose(np.abs(uu[frozen]), np.abs(uh0[frozen]), rtol=0, atol=1e-15)
+            self.assertGreater(float(np.abs(np.abs(uu[~frozen]) - np.abs(uh0[~frozen])).max()), 1e-3)
+            self.assertGreater(float(np.abs(ww - w).max()), 1e-3)  # weights of all rows move
+
     def test_lm_checkpoint_resume_equals_uninterrupted(self):
         m, u, w = _problem(6)
         full = self._lm(m, u, w, 6)
