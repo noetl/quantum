@@ -420,7 +420,8 @@ class GaussNewtonTests(unittest.TestCase):
             np.savez(out / "state.npz", U=self.uh, w=self.w, Woff=np.zeros((2, 2)), err2=1.0,
                      history=np.zeros((0, 3)))
             self.assertEqual(run(out, 3), 0)
-            with self.assertRaisesRegex(ValueError, "lambda_penalty"):
+            # refused before the target is loaded (SystemExit, as the GPU CLI)
+            with self.assertRaisesRegex(SystemExit, "lambda_penalty"):
                 run(out, 3, "--lambda-penalty", "1e-3")
             self.assertEqual(run(out, 3, "--lambda-penalty", "1e-3", "--lm-restart"), 0)
             s = cm._load_npz(out / "state.npz")
