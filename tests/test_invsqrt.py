@@ -243,9 +243,26 @@ class FrozenTableTests(unittest.TestCase):
             self.assertTrue(np.array_equal(a, b), f"table b_{j} differs from the frozen file")
 
     def test_degree_zero_with_joint_rounding_does_not_crash(self) -> None:
+        # Dispatch-level check (no exhaustive fit): degree 0 must bypass _joint_round
+        # even with joint > 0 (it used to raise IndexError on cand[1]).
+        from unittest import mock
+
         ic = self.ic
         p0 = ic.InvSqrtParams(k=9, degree=0, f=(28,), drop=(), joint=1)
-        tables = ic.refit_tables(p0)  # used to raise IndexError on cand[1]
+        zeros = [np.zeros(1 << p0.k, dtype=np.int64)]
+
+        def fake_trim(params, tables, with_ratio=False):
+            if with_ratio:
+                n = len(tables[0])
+                return tables, np.zeros(n), np.zeros(n, dtype=bool)
+            return tables
+
+        with mock.patch.object(ic, "_fit_tables", return_value=zeros), \
+                mock.patch.object(ic, "_trim_b0", side_effect=fake_trim) as trim, \
+                mock.patch.object(ic, "_joint_round") as joint:
+            tables = ic.refit_tables(p0)
+        joint.assert_not_called()
+        trim.assert_called_once()
         self.assertEqual(len(tables), 1)
         self.assertEqual(len(tables[0]), 1 << p0.k)
 
