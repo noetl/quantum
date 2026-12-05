@@ -17,12 +17,12 @@ Runs inside a research tree that holds the compact-factorization code
 ``lmq``    the LM progressive row quantizer of the compact module at ``--brot`` with its
            ``lm_fit`` routed to :func:`vqcc.dfthcsos_gpu.lm_fit_gpu` (frozen rows), then
            ``--lmq-wfinal`` float64 weight-only GPU steps on the grid -> ``grid_b<brot>.npz``.
-``table``  ``scripts/dfthcsos_compact_table.py`` on the grid factorization (CPU:
+``polish`` hard-grid word descent of the LMQ grid (``vqcc/dfthcsos_polish.py`` must be in
+           the research tree) with the weight refits on the GPU -> ``grid_b<brot>_pol.npz``.
+``table``  ``scripts/dfthcsos_compact_table.py`` on each grid factorization (CPU:
            ``build_table`` + official ``evaluate`` + exact-loader cost prediction)
-           -> ``table_b<brot>.npz`` / ``.json``.
-``polish`` hard-grid word descent of that table (``vqcc/dfthcsos_polish.py`` must be in the
-           research tree) with the weight refits on the GPU, then the table script again
-           -> ``table_b<brot>_pol.npz`` / ``.json``.
+           -> ``table_<tag>.npz`` / ``.json``.  The official verifier needs ``kickmix``
+           (x86 only): on an aarch64 GPU host run it on another machine.
 
 Progress and per-stage numbers (err2, ``lam_h2``, wall time) go to ``<out>/sweep.log`` and
 ``<out>/results.json``.  ``--out`` must be outside any repository: every file there is
@@ -48,9 +48,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from vqcc import dfthcsos_gpu as gpu  # noqa: E402
+try:  # torch is only needed by the GPU stages (the table stage runs where the verifier does)
+    from vqcc import dfthcsos_gpu as gpu  # noqa: E402
+except ImportError:  # pragma: no cover
+    gpu = None
 
-STAGES = ("init", "fit", "lmq", "table", "polish")
+STAGES = ("init", "fit", "lmq", "polish", "table")
 
 
 def _load(path):
@@ -141,6 +144,13 @@ class Run:
         tmp = self.res_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.res, indent=1, default=float))
         os.replace(tmp, self.res_path)
+
+    def official_tree(self):
+        """Tree edges of the official baseline factorization (no verifier import needed)."""
+
+        base = Path(self.args.data_dir) / "sample_submission" / "dfthcsos" / "submission.npz"
+        with np.load(base, allow_pickle=False) as z:
+            return np.asarray(z["tree_edges"], dtype=np.int64)
 
     def target(self):
         if self._m is None:
@@ -301,7 +311,6 @@ class Run:
 
     def stage_lmq(self):
         from vqcc import dfthcsos_compact as cm
-        from vqcc import dfthcsos_words as wm
 
         a = self.args
         gpath = self.out / f"grid_b{a.brot}.npz"
@@ -332,7 +341,7 @@ class Run:
 
         cpu_lm = cm.lm_fit
         cm.lm_fit = lm_fit_routed
-        tree = wm._build_inputs(a.data_dir)[4]  # official tree (as the table script)
+        tree = self.official_tree()  # as the table script (words_mod._build_inputs()[4])
         mu = a.lmq_mu if a.lmq_mu >= 0 else self._phases()[-1][0]
         t0 = time.time()
         e_in = model.err_mha(u, w)
@@ -365,19 +374,25 @@ class Run:
                  f"({time.time() - t0:.0f}s) -> {gpath}")
 
     def stage_table(self):
+        """Tables (official ``evaluate`` + cost prediction) of every grid ``grid_<tag>.npz``
+        present for the tags ``b<brot>`` (LMQ) and ``b<brot>_pol`` (hard-grid polish).  Needs the
+        official verifier (``kickmix``): run this stage where it imports."""
+
         a = self.args
-        gpath = self.out / f"grid_b{a.brot}.npz"
-        tpath = self.out / f"table_b{a.brot}.npz"
-        rpath = self.out / f"table_b{a.brot}.json"
-        if rpath.exists():
-            self.log(f"table: reuse {rpath}")
-        else:
-            # pass the grid factorization (U, w, Woff only: no 'W' key -> not read as a table)
-            fac = _load(gpath)
-            fpath = self.out / f"grid_b{a.brot}_fac.npz"
-            np.savez(fpath, U=fac["U"], w=fac["w"], Woff=fac["Woff"])
-            self._run_table(fpath, tpath, rpath)
-        self._record_table(f"table_b{a.brot}", tpath, rpath)
+        for tag in (f"b{a.brot}", f"b{a.brot}_pol"):
+            gpath = self.out / f"grid_{tag}.npz"
+            tpath, rpath = self.out / f"table_{tag}.npz", self.out / f"table_{tag}.json"
+            if rpath.exists():
+                self.log(f"table {tag}: reuse {rpath}")
+            elif gpath.exists():
+                # the grid factorization only (U, w, Woff: no 'W' key -> not read as a table)
+                fac = _load(gpath)
+                fpath = self.out / f"grid_{tag}_fac.npz"
+                np.savez(fpath, U=fac["U"], w=fac["w"], Woff=fac["Woff"])
+                self._run_table(fpath, tpath, rpath)
+            else:
+                continue
+            self._record_table(f"table_{tag}", tpath, rpath)
 
     def _run_table(self, fpath, tpath, rpath):
         a = self.args
@@ -405,62 +420,55 @@ class Run:
 
     def stage_polish(self):
         """Hard-grid word descent (``vqcc.dfthcsos_polish``, when present in the research tree)
-        on the saved table, weight refits on the GPU, then the table script again."""
+        of the LMQ grid ``grid_b<brot>.npz`` with the weight refits on the GPU
+        -> ``grid_b<brot>_pol.npz`` (the table stage turns it into a table)."""
 
         from vqcc import dfthcsos_compact as cm
         from vqcc import dfthcsos_polish as pol
 
         a = self.args
-        src = self.out / f"table_b{a.brot}.npz"
         tag = f"b{a.brot}_pol"
-        fpath = self.out / f"grid_{tag}_fac.npz"
-        tpath, rpath = self.out / f"table_{tag}.npz", self.out / f"table_{tag}.json"
-        if rpath.exists():
-            self.log(f"polish: reuse {rpath}")
-            self._record_table(f"table_{tag}", tpath, rpath)
+        gout = self.out / f"grid_{tag}.npz"
+        if gout.exists():
+            self.log(f"polish: reuse {gout}")
             return
-        tab = _load(src)
-        wz = np.asarray(tab["W"], dtype=np.float64)
-        r, b, c = wz.shape
-        n = tab["words"].shape[1] + 1
-        tree = np.asarray(tab["tree_edges"], dtype=np.int64)
-        two = np.asarray(tab["words"][n:], dtype=np.int64).reshape(r, b, n - 1)
-        woff = np.asarray(tab["H2_I"], dtype=np.float64) - wz.sum(axis=1)
-        if not fpath.exists():
-            model = self.model()
-            run = self
+        g = _load(self.out / f"grid_b{a.brot}.npz")
+        two = np.asarray(g["words"], dtype=np.int64)
+        tree = self.official_tree()
+        model = self.model()
+        run = self
 
-            class _Shim:
-                M2 = model.m2
+        class _Shim:
+            M2 = model.m2
 
-                @staticmethod
-                def _packed_target():
-                    return model.mp.cpu().numpy()
+            @staticmethod
+            def _packed_target():
+                return model.mp.cpu().numpy()
 
-            def lm_fit_routed(m, uu, ww, iters, *, cg_iters=40, frozen=None,
-                              lambda_penalty=0.0, **_):
-                return run.lm(uu, ww, iters, mu=lambda_penalty, cg_dtype="float64",
-                              cg=cg_iters, frozen=frozen)
+        def lm_fit_routed(m, uu, ww, iters, *, cg_iters=40, frozen=None, lambda_penalty=0.0,
+                          **_):
+            return run.lm(uu, ww, iters, mu=lambda_penalty, cg_dtype="float64", cg=cg_iters,
+                          frozen=frozen)
 
-            cpu_lm = cm.lm_fit
-            cm.lm_fit = lm_fit_routed
-            t0 = time.time()
-            try:
-                res = pol.hard_grid_descent(
-                    None, two, wz, tree, a.brot, rounds=a.gp_rounds, radius=a.gp_radius,
-                    row_frac=1.0, refit_steps=a.gp_refit, cg_iters=a.gp_cg,
-                    lambda_penalty=a.gp_mu, min_gain=a.gp_min_gain, model=_Shim(),
-                    ckpt=str(self.out / f"polish_{tag}_ckpt.npz"), log=self.log)
-            finally:
-                cm.lm_fit = cpu_lm
-            np.savez(fpath, U=res["U"], w=res["w"], Woff=woff)
-            self.res[f"polish_{tag}"] = {"err2": res["err2"], "history": res["history"],
-                                        "word_changes": int(np.sum(res["words"] != two)),
-                                        "seconds": time.time() - t0}
-            self.save_res()
-            self.log(f"polish: grid err2 {res['err2']:.4f} ({time.time() - t0:.0f}s) -> {fpath}")
-        self._run_table(fpath, tpath, rpath)
-        self._record_table(f"table_{tag}", tpath, rpath)
+        cpu_lm = cm.lm_fit
+        cm.lm_fit = lm_fit_routed
+        t0 = time.time()
+        try:
+            res = pol.hard_grid_descent(
+                None, two, g["w"], tree, a.brot, rounds=a.gp_rounds, radius=a.gp_radius,
+                row_frac=1.0, refit_steps=a.gp_refit, cg_iters=a.gp_cg, lambda_penalty=a.gp_mu,
+                min_gain=a.gp_min_gain, model=_Shim(),
+                ckpt=str(self.out / f"polish_{tag}_ckpt.npz"), log=self.log)
+        finally:
+            cm.lm_fit = cpu_lm
+        np.savez(gout, U=res["U"], w=res["w"], Woff=g["Woff"], words=res["words"])
+        self.res[f"polish_{tag}"] = {"err2_in": model.err_mha(g["U"], g["w"]),
+                                    "err2": res["err2"], "history": res["history"],
+                                    "word_changes": int(np.sum(res["words"] != two)),
+                                    "seconds": time.time() - t0}
+        self.save_res()
+        self.log(f"polish: grid err2 {res['err2']:.4f} lam_h2 {lam_h2(res['w']):.1f} "
+                 f"({time.time() - t0:.0f}s) -> {gout}")
 
 
 def main(argv=None) -> int:
