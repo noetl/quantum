@@ -118,7 +118,7 @@ class Emitter:
                     for i in range(d):
                         b.cswap(c, R[x][i], R[y][i])
                     done()
-            elif k in ("iv", "id"):
+            elif k in ("iv", "id", "ix"):
                 _, t, a, ctrl = op
                 if ctrl:
                     c, done = self._ctrl_open(ctrl)

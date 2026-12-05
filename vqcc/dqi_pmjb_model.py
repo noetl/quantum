@@ -104,6 +104,10 @@ class Prog:
     def iv(self, t, a, ctrl=()):
         self.ops.append(("iv", t, a, tuple(ctrl)))
 
+    def ix(self, t, a, ctrl=()):
+        """t ^= 1/a (masked), self-inverse: an erasure or restoration, no zero check."""
+        self.ops.append(("ix", t, a, tuple(ctrl)))
+
     def idl(self, t, a, ctrl=()):
         self.ops.append(("id", t, a, tuple(ctrl)))
 
@@ -118,6 +122,10 @@ class Prog:
 
     def ad(self, bit, lits):
         self.ops.append(("ad", bit, tuple(lits)))
+
+    def xw(self, word, lits):
+        """word ^= 1 (bit 0) if AND(lits): CNOT/Toffoli into one qubit."""
+        self.ops.append(("xw", word, tuple(lits)))
 
     def xb(self, bit, lits):
         """bit ^= AND(lits), self-inverse (accumulation, no delete check)."""
@@ -219,7 +227,7 @@ class Exec:
                     m = self.mask(ctrl)
                     x, y = R[a], R[b]
                     R[a], R[b] = np.where(m, y, x), np.where(m, x, y)
-            elif k in ("iv", "id"):
+            elif k in ("iv", "id", "ix"):
                 _, t, a, ctrl = op
                 v = gf.inv(R[a])
                 if ctrl:
@@ -236,6 +244,9 @@ class Exec:
             elif k == "xb":
                 _, b, lits = op
                 R[b] ^= self.mask(lits)
+            elif k == "xw":
+                _, w, lits = op
+                R[w] ^= self.mask(lits).astype(np.int64)
             elif k in ("ab", "ad"):
                 _, b, lits = op
                 R[b] ^= self.mask(lits)
@@ -304,7 +315,7 @@ def cost(prog: Prog, ops=None, base_q=840):
             cur.products += 1
             cur.toffoli += MUL_T
             tr = 1
-        elif k in ("iv", "id"):
+        elif k in ("iv", "id", "ix"):
             cur.inverses += 1
             cur.toffoli += MINV_T if op[3] else INV_T
             tr = 33 + 1 + len(op[3])
@@ -319,7 +330,7 @@ def cost(prog: Prog, ops=None, base_q=840):
             cur.cswaps += 1
             cur.toffoli += W + len(op[3]) - 1
             tr = len(op[3]) - 1
-        elif k in ("ab", "xb"):
+        elif k in ("ab", "xb", "xw"):
             n = max(len(op[2]) - 1, 0)
             cur.ands += n
             cur.toffoli += n
@@ -662,37 +673,13 @@ def build_j_stage(gf: GF, n: int = 70, m: int = 4, unrotate: bool = True):
         P.free(z1m)
         P.free(z0m)
         j_window_del(P, bits)
-        # cv
+        # cv (in place on X): Cn (monic C_1..C_m), An (p^_last), iG = 1/Gamma = g
         P.stage("chunk-cv")
-        Cr = [f"C{ci}_{k}" for k in range(1, m + 1)]
-        Vr = [f"V{ci}_{k}" for k in range(m + 2)]
-        for r in Cr + Vr:
-            P.alloc(r, q=False)
-
-        def cv_f(ex, X=X, Cr=Cr, Vr=Vr, ci=ci):
-            Xa = np.stack([ex.R[r] for r in X], axis=1)
-            C, V, fl = cv_compute(ex.gf, Xa, m)
-            ex.dirty |= fl["bad"]
-            for k, r in enumerate(Cr):
-                ex.R[r] ^= C[:, k + 1]
-            for k, r in enumerate(Vr):
-                ex.R[r] ^= V[:, k]
-            ex.stash.setdefault(("cvflags", ci), []).append(fl)
-
-        def cv_r(ex, X=X, Cr=Cr, Vr=Vr):
-            Xa = np.stack([ex.R[r] for r in X], axis=1)
-            C, V, fl = cv_compute(ex.gf, Xa, m)
-            for k, r in enumerate(Cr):
-                ex.R[r] ^= C[:, k + 1]
-            for k, r in enumerate(Vr):
-                ex.R[r] ^= V[:, k]
-
-        P.oracle(f"cv{ci}", cv_f, cv_r, cv_cost(m), "fwd")
-        # g = 1/Y_0 = 1/V_0 (lambda = 1), before D0/D1 exist
-        P.stage("chunk-inv")
-        g = f"g{ci}"
-        P.alloc(g)
-        P.iv(g, Vr[0])
+        cb = cv_chain(P, X, m, oa, ob)
+        s0 = len(P.ops)
+        Cn, An, iG = cv_program(P, X, m, cb)
+        cv_ops = P.ops[s0:]
+        nrm, nterm = cb["normal"], cb["nterm"]
         # dn pass
         P.stage("chunk-dn")
         D0, D1 = f"D0_{ci}", f"D1_{ci}"
@@ -705,7 +692,8 @@ def build_j_stage(gf: GF, n: int = 70, m: int = 4, unrotate: bool = True):
                 P.cx(dst, T[t])
             for k in range(1, m + 1):
                 if t - k >= 0:
-                    P.xm(dst, Cr[k - 1], T[t - k], ctrl)
+                    cc = ctrl + (("!" + nrm,) if k == m else ())
+                    P.xm(dst, Cn[k - 1], T[t - k], cc)
         Ser = [D0, D1] + T[2 * m:]
         L = len(Ser)
         P.stage("chunk-rot")
@@ -713,33 +701,43 @@ def build_j_stage(gf: GF, n: int = 70, m: int = 4, unrotate: bool = True):
         rot_left(P, Ser, 2, (ob,))
         P.stage("chunk-inv")
         tc = {L - 1: (nf1,), L - 2: (nf2,)}
-        series_inv(P, Ser, (), tc, g_ext=g)
+        series_inv(P, Ser, (), tc, g_ext=iG)
         P.stage("chunk-div")
-        for i in range(m + 2):
-            P.cx(Ser[i], Vr[i])
-        for i in range(1, L):
+        for i in range(1, m + 2):          # V_i = Gamma a_i, Gamma = Ser[0] = Y_0
+            P.xm(Ser[i], Ser[0], An[i - 1], ("!" + nrm,) if i == m + 1 else ())
+        P.free(D1)                         # (V + R)_1 = 0 (s >= 2)
+        P.ix(Ser[0], iG, (nterm,))         # V_0 = Gamma cancels Ser[0]
+        P.free(D0)
+        for i in range(2, L):              # division by C; Ser[0] = Ser[1] = 0 are skipped
             for k in range(1, m + 1):
-                if i - k >= 0:
-                    P.xm(Ser[i], Cr[k - 1], Ser[i - k], tc.get(i, ()))
+                if i - k >= 2:
+                    cc = tc.get(i, ()) + (("!" + nrm,) if k == m else ())
+                    P.xm(Ser[i], Cn[k - 1], Ser[i - k], cc)
+        P.alloc(D0)
+        P.alloc(D1)
         P.stage("chunk-rot")
         rot_right(P, Ser, 2, (ob,))
         rot_right(P, Ser, 1, (oa,))
         P.free(D0)
         P.free(D1)
-        P.stage("chunk-inv")
-        P.idl(g, Vr[0])
-        P.free(g)
         P.stage("chunk-cv")
-        P.oracle(f"cvr{ci}", cv_r, cv_r, cv_cost(m), "fwd")
-        for r in Cr + Vr:
-            P.free(r)
-        # left block
+        P.ops.extend(reverse_ops(cv_ops))
+        cv_chain_del(P, X, m, cb)
+        # left block: X (J'd) <-> T[0..2m) (raw); X's last two words: T_e[0..1] (normal) or the
+        # grown block's (into the zeroed T[2m], T[2m+1]); window J on the raw words; X ^= T
         P.stage("chunk-left")
         for i in (2 * m, 2 * m + 1):
             P.cx(X[i], T[i], ("!" + G,))
             P.sw(X[i], T[i], (G,))
         for i in range(2 * m):
             P.sw(X[i], T[i])
+        P.stage("chunk-J(X)")
+        bits2 = j_window(P, X[:2 * m], m)
+        j_window_del(P, bits2)
+        for i in range(2 * m):
+            P.cx(X[i], T[i])
+        for r in X:
+            P.free(r)
         P.del_and(nf2, nf2l)
         P.del_and(nf1, nf1l)
         rb = j_decisions(P, T[:K], m)
@@ -757,13 +755,6 @@ def build_j_stage(gf: GF, n: int = 70, m: int = 4, unrotate: bool = True):
         P.free(z1m)
         P.free(z0m)
         j_window_del(P, rb)
-        P.stage("chunk-J(X)")
-        bits2 = j_window(P, X[:2 * m], m)
-        j_window_del(P, bits2)
-        for i in range(2 * m):
-            P.cx(X[i], T[i])
-        for r in X:
-            P.free(r)
         P.stage("growth-rot")
         rot_left(P, T[2 * m:], 2, (G,))
         P.xb(gp, [G])
@@ -790,3 +781,281 @@ def run_tape(gf, P, S, ops=None, extra=None):
     ex.run(P, ops)
     W = np.stack([ex.R[tape(i)] for i in range(n)], axis=1)
     return W, ex
+
+
+# ------------------------------------------------------------------------------------------
+# in-place cv transform (replaces the oracle): head-first monic continuants on X
+
+
+def permute(P: Prog, src, dst, ctrl):
+    """Controlled register permutation: the value in src[i] moves to dst[i] (src and dst are
+    the same set of names).  Emitted as controlled swaps."""
+
+    where = {r: r for r in src}          # value originally at r is now in register where[r]
+    at = {r: r for r in src}             # register -> original owner of the value in it
+    for s_, d_ in zip(src, dst):
+        cur = where[s_]
+        if cur == d_:
+            continue
+        other = at[d_]
+        P.sw(cur, d_, ctrl)
+        where[s_], where[other] = d_, cur
+        at[d_], at[cur] = s_, other
+
+
+def cv_chain(P: Prog, X, m, oa, ob):
+    """Lean slot-control bits from X's J'd words (X must be unmodified): live off_k, al_k
+    (k < m), z0m, z1m, tb, nterm, normal, rm.  z0/z1/null of levels < m are transient."""
+
+    off, al = [], []
+    for k in range(m):
+        ins = off[k - 1] if k else None
+        z0, z1 = P.fresh("z0"), P.fresh("z1")
+        P.alloc(z0, 1)
+        P.alloc(z1, 1)
+        P.zt(z0, X[2 * k])
+        P.zt(z1, X[2 * k + 1])
+        ol = [z0, "!" + z1] + (["!" + ins] if ins else [])
+        o, _ = P.new_and("off", ol)
+        nl = [z0, z1] + (["!" + ins] if ins else [])
+        nb_, _ = P.new_and("nl", nl)
+        a_, _ = P.new_and("al", ["!" + nb_] + ([al[-1]] if al else []))
+        P.del_and(nb_, nl)
+        P.zd(z1, X[2 * k + 1])
+        P.zd(z0, X[2 * k])
+        P.free(z1)
+        P.free(z0)
+        off.append(o)
+        al.append(a_)
+    z0m, z1m = P.fresh("z0m"), P.fresh("z1m")
+    P.alloc(z0m, 1)
+    P.alloc(z1m, 1)
+    P.zt(z0m, X[2 * m])
+    P.zt(z1m, X[2 * m + 1])
+    bits = {"off": off, "al": al, "z0m": z0m, "z1m": z1m, "oa": oa, "ob": ob}
+    bits["tb"], _ = P.new_and("tb", [off[m - 2], z0m, z1m])
+    bits["nterm"], _ = P.new_and("nterm", [al[m - 1], "!" + bits["tb"]])
+    bits["normal"], _ = P.new_and("normal", [bits["nterm"], "!" + oa, "!" + ob])
+    bits["rm"], _ = P.new_and("rm", ["!" + oa, "!" + ob])
+    return bits
+
+
+def cv_chain_del(P: Prog, X, m, bits):
+    """Delete ``cv_chain`` bits; X must hold the J'd words again."""
+
+    oa, ob, off, al = bits["oa"], bits["ob"], bits["off"], bits["al"]
+    P.del_and(bits["rm"], ["!" + oa, "!" + ob])
+    P.del_and(bits["normal"], [bits["nterm"], "!" + oa, "!" + ob])
+    P.del_and(bits["nterm"], [al[m - 1], "!" + bits["tb"]])
+    P.del_and(bits["tb"], [off[m - 2], bits["z0m"], bits["z1m"]])
+    P.zd(bits["z1m"], X[2 * m + 1])
+    P.zd(bits["z0m"], X[2 * m])
+    P.free(bits["z1m"])
+    P.free(bits["z0m"])
+    for k in reversed(range(m)):
+        ins = off[k - 1] if k else None
+        z0, z1 = P.fresh("z0"), P.fresh("z1")
+        P.alloc(z0, 1)
+        P.alloc(z1, 1)
+        P.zt(z0, X[2 * k])
+        P.zt(z1, X[2 * k + 1])
+        nl = [z0, z1] + (["!" + ins] if ins else [])
+        nb_, _ = P.new_and("nl", nl)
+        P.del_and(al[k], ["!" + nb_] + ([al[k - 1]] if k else []))
+        P.del_and(nb_, nl)
+        P.del_and(off[k], [z0, "!" + z1] + (["!" + ins] if ins else []))
+        P.zd(z1, X[2 * k + 1])
+        P.zd(z0, X[2 * k])
+        P.free(z1)
+        P.free(z0)
+
+
+def j_decisions_more(P: Prog, regs, k0, k1, inside):
+    """Decision bits of levels k0..k1-1 given the previous level's off bit ``inside``."""
+
+    bits = []
+    for k in range(k0, k1):
+        win = regs[2 * k:]
+        z0, z1 = P.fresh("z0"), P.fresh("z1")
+        P.alloc(z0, 1)
+        P.alloc(z1, 1)
+        P.zt(z0, win[0])
+        P.zt(z1, win[1])
+        lits = [z0, "!" + z1] + (["!" + inside] if inside else [])
+        off, offl = P.new_and("off", lits)
+        bits.append((z0, z1, off, offl, [], win[0], win[1]))
+        inside = off
+    return bits
+
+
+def cv_bits_del(P: Prog, dl, chain):
+    for b, l in reversed(dl):
+        P.del_and(b, l)
+    j_window_del(P, chain)
+
+
+def _scale_inplace(P, regs, c, ic, ctrl):
+    """regs[l] := c * regs[l] where ctrl (c != 0 there); elsewhere c = ic = 0 and nothing moves."""
+    for r in regs:
+        t = P.fresh("t")
+        P.alloc(t)
+        P.mk(t, c, r)
+        P.xm(r, t, ic)
+        P.sw(r, t, ctrl)
+        P.free(t)
+
+
+def _scale_by_ig(P, r, ig, g_, ctrl):
+    """r := r / gamma in place (ig = 1/gamma where ctrl, else 0)."""
+    t = P.fresh("t")
+    P.alloc(t)
+    P.mk(t, r, ig)
+    P.xm(r, t, g_)
+    P.sw(r, t, ctrl)
+    P.free(t)
+
+
+def _c_and_scale(P, g_, iG, B, lit, nscale):
+    """c = gamma/Gamma, B[0..nscale) *= c in place.  Returns c (live)."""
+    c, ic = P.fresh("c"), P.fresh("ic")
+    P.alloc(c)
+    P.xm(c, g_, iG, (lit,))
+    P.alloc(ic)
+    P.iv(ic, c)
+    _scale_inplace(P, B[:nscale], c, ic, (lit,))
+    P.idl(ic, c)
+    P.free(ic)
+    return c
+
+
+def _new_ig(P, g_, iG, c, lit):
+    """ig = 1/gamma (masked: 0 where not lit, which every later op of the step relies on);
+    the old iG is erased (iG = c * ig) where lit.  Merge with ``_merge_ig`` at the end."""
+    ig = P.fresh("ig")
+    P.alloc(ig)
+    P.iv(ig, g_, (lit,))
+    if iG is not None and c is not None:
+        P.xm(iG, c, ig)
+    return ig
+
+
+def _merge_ig(P, ig, iG, lit):
+    if iG is not None:
+        P.sw(ig, iG, ("!" + lit,))
+        P.free(iG)
+    return ig
+
+
+def _reg_step(P, k, X, A, B, iG, R, PG):
+    g_, b_ = X[2 * k], X[2 * k + 1]
+    c = _c_and_scale(P, g_, iG, B, R, k) if k >= 1 else None
+    ig = _new_ig(P, g_, iG, c, R)
+    if c is not None:                  # c sits in B[0] (b'_0 = 1) or B[1] (after a gap)
+        P.cx(c, B[0], (R, "!" + PG) if PG else (R,))
+        if PG:
+            P.cx(c, B[1], (R, PG))
+        P.free(c)
+    _scale_by_ig(P, b_, ig, g_, (R,))  # beta -> v in place
+    for i in range(2, k + 2):          # new_i = a_i + v a_(i-1) + c b'_(i-2)  (into B[i-2])
+        if i <= k:
+            P.cx(B[i - 2], A[i - 1], (R,))
+        P.xm(B[i - 2], b_, A[i - 2], (R,))
+    if k >= 1:                         # new_1 = a_1 + v (into beta's register)
+        P.cx(b_, A[0], (R,))
+    P.ix(g_, ig)                       # gamma -> 0 -> const 1 (b'_0 of the next B)
+    P.xw(g_, (R,))
+    return _merge_ig(P, ig, iG, R)
+
+
+def _gap_step(P, k, X, A, B, iG, G):
+    mu, g_, b1, b2 = X[2 * k], X[2 * k + 1], X[2 * k + 2], X[2 * k + 3]
+    c = _c_and_scale(P, g_, iG, B, G, k) if k >= 1 else None
+    ig = _new_ig(P, g_, iG, c, G)
+    if c is not None:                  # b'_0 = 1 (two gap blocks in a row: counted failure)
+        P.cx(c, B[0], (G,))
+        P.free(c)
+    _scale_by_ig(P, b1, ig, g_, (G,))  # beta1 -> v1
+    _scale_by_ig(P, b2, ig, g_, (G,))  # beta2 -> v2
+    # new_i = a_i + v1 a_(i-1) + v2 a_(i-2) + c b'_(i-3)  (i >= 3, into B[i-3])
+    for i in range(3, k + 3):
+        tg = B[i - 3]
+        if i <= k:
+            P.cx(tg, A[i - 1], (G,))
+        if i - 1 <= k:
+            P.xm(tg, b1, A[i - 2], (G,))
+        P.xm(tg, b2, A[i - 3], (G,))
+    # new_2 = a_2 + v1 a_1 + v2 (into b2), new_1 = a_1 + v1 (into b1)
+    if k >= 1:
+        P.xm(b2, b1, A[0], (G,))
+    if k >= 2:
+        P.cx(b2, A[1], (G,))
+    if k >= 1:
+        P.cx(b1, A[0], (G,))
+    P.ix(g_, ig)
+    P.xw(g_, (G,))
+    # layout: new_1 -> b2, new_2 -> mu, b1 -> 0 (b1 = new_1, b2 = new_2, mu = 0 now)
+    P.sw(b2, mu, (G,))                 # b2 = 0, mu = new_2
+    P.sw(b1, b2, (G,))                 # b1 = 0, b2 = new_1
+    for l in range(k):
+        P.sw(A[l], B[l], (G,))
+    return _merge_ig(P, ig, iG, G)
+
+
+def cv_program(P: Prog, X, m, bits):
+    """In-place: X (J'd window, 2m+2 words) -> (Cn [m names], An [m+1 names], iG name).
+
+    ``bits``: chain off_k (k <= m) and al_k (k < m) live; R_k, G_k computed per slot from the
+    off/al chain plus transient zero tests (inside levels give 0 whatever their words hold).
+    Cn = monic C_1..C_m (C_m meaningful only for grown/terminated chunks), An = p^_last
+    coefficients (V_i = Gamma An[i-1], Gamma = 1/iG; An[m] meaningful only when grown)."""
+
+    A, B, iG = [], [], None
+    off, al = bits["off"], bits["al"]
+    for k in range(m + 1):
+        if k < m:
+            ins = off[k - 1] if k else None
+            z0 = P.fresh("z0")
+            P.alloc(z0, 1)
+            P.zt(z0, X[2 * k])
+            rl = (["!" + ins] if ins else []) + ["!" + z0] + ([al[k - 1]] if k else [])
+            R, Rl = P.new_and("R", rl)
+            iG = _reg_step(P, k, X, A, B, iG, R, off[k - 2] if k >= 2 else None)
+            P.del_and(R, Rl)
+            P.zd(z0, X[2 * k])          # R rows: const 1; others: untouched
+            P.free(z0)
+            Gs, Gl = P.new_and("Gs", [off[k]] + ([al[k - 1]] if k else []))
+            iG = _gap_step(P, k, X, A, B, iG, Gs)
+            P.del_and(Gs, Gl)
+            route = ("!" + al[k],)
+        else:
+            iG = _reg_step(P, k, X, A, B, iG, bits["ob"], off[m - 2])
+            route = (bits["rm"],)
+        A1 = [X[2 * k + 1]] + B
+        B1 = [X[2 * k]] + A
+        permute(P, A + [X[2 * k + 1]] + B + [X[2 * k]], A1 + B1, route)
+        A, B = A1, B1
+    rot_left(P, B, 1, (bits["oa"],))
+    for i in range(m):
+        P.sw(A[i], B[i + 1], ("!" + bits["nterm"],))
+    return B[1:m + 1], A[:m + 1], iG
+
+def _rename(ops, ren):
+    """Rename bit literals in ops (controls and AND literal lists)."""
+
+    def lit(l):
+        if l[0] == "!":
+            return "!" + ren.get(l[1:], l[1:])
+        return ren.get(l, l)
+
+    out = []
+    for op in ops:
+        k = op[0]
+        if k in ("xm",):
+            out.append(op[:4] + (tuple(lit(c) for c in op[4]),))
+        elif k in ("cx", "sw", "iv", "id", "ix"):
+            out.append(op[:3] + (tuple(lit(c) for c in op[3]),))
+        elif k in ("ab", "ad", "xb", "xw"):
+            out.append((k, op[1], tuple(lit(c) for c in op[2])))
+        else:
+            out.append(op)
+    return out
