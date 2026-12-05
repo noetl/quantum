@@ -254,3 +254,37 @@ class PmjModel(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BlockMoebius(unittest.TestCase):
+    """Design check of the O(n^2) block variant: one series division replaces m levels."""
+
+    def test_block_tail_equals_m_levels(self):
+        from vqcc.dqi_pmj_model import block_matrix, block_tail, j_level, level_decision
+        f = Field(Params())
+        gf = GF(f)
+        rng = np.random.default_rng(13)
+        done = 0
+        while done < 6:
+            e = random_error(f, rng, 35)
+            S = np.array([syndromes(f, e)])
+            Wf, _ = j_forward(gf, S, 1)
+            if not regular_layout(Wf[0], 1):
+                continue
+            # tape after k levels
+            for (k, m) in ((0, 4), (3, 6), (10, 8), (5, 1), (20, 7)):
+                W = S.copy()
+                nxt = np.zeros(1, dtype=np.int64)
+                states = {}
+                for lev in range(35):
+                    states[lev] = W.copy()
+                    d, nxt = level_decision(W, lev, nxt, 1)
+                    j_level(gf, W, lev, d, 1)
+                Wk = states[k][0]
+                Wkm = states[k + m][0] if k + m < 35 else W[0]
+                P = block_matrix(gf, Wf[0], k, m)
+                tail, chk = block_tail(gf, Wk[2 * k:], P)
+                self.assertEqual(chk, {"det_nonconst": 0, "dn_low": 0, "top": 0})
+                self.assertEqual(len(tail), 70 - 2 * k - 2 * m)
+                self.assertEqual(tail, Wkm[2 * k + 2 * m:].tolist(), (k, m))
+            done += 1

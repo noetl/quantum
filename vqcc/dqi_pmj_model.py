@@ -581,3 +581,91 @@ def qd_zero_events(gf: GF, S: np.ndarray, weights: np.ndarray) -> dict:
         q = gf.mul(gf.mul(q[:, 1:Lq + 1], e[:, 1:Lq + 1]), gf.inv(div))
         e_prev = e
     return dict(s_zero=s_zero, e_zero=e_zero, any=s_zero | e_zero)
+
+
+# ----------------------------------------------------------------------------------------------
+# block-Moebius identity (design check for the unbuilt O(n^2) variant; out of place)
+
+
+def block_matrix(gf: GF, Wf, k: int, m: int):
+    """Composite [[P1, P2], [P3, P4]] of the regular levels k..k+m-1 of a final tape row.
+
+    Per level A_i = gamma_i^2 / (Qt_i + A_{i+1}), i.e. the Moebius matrix [[0, g^2], [1, Qt]]
+    with Qt = gamma x + beta (polynomials low -> high in x).
+    """
+
+    f = gf.f
+    P = [[[1], [0]], [[0], [1]]]
+    for i in range(k, k + m):
+        gam, beta = int(Wf[2 * i]), int(Wf[2 * i + 1])
+        L = [[[0], [f.mul(gam, gam)]], [[1], [beta, gam]]]
+        P = [[_trim(_padd(_pmul(f, P[r][0], L[0][c]), _pmul(f, P[r][1], L[1][c])))
+              for c in range(2)] for r in range(2)]
+    return P
+
+
+def block_tail(gf: GF, A, P):
+    """A_{i+m} from the raw active series A (A[j-1] = coefficient of x^-j) and the block
+    matrix: A_{i+m} = (Delta / Dn - P4) / P3 with Dn = P3 A - P1, Delta = det (constant).
+
+    Returns (tail coefficients x^-1.., checks) with checks = dict of identity residues that
+    must all be 0: the vanishing x^-j part of Dn for j < m, the cancelled top of
+    Delta/Dn - P4, and the non-constant part of Delta.
+    """
+
+    f = gf.f
+    (P1, P2), (P3, P4) = P
+    N = len(A)
+    m = len(P3)            # deg P3 = m - 1
+    det = _trim(_padd(_pmul(f, P1, P4), _pmul(f, P2, P3)))
+    chk = {"det_nonconst": int(any(det[1:]))}
+    Delta = det[0]
+
+    def Acoef(j):
+        return int(A[j - 1]) if 1 <= j <= N else None
+
+    def dn(j):  # coefficient of x^-j of P3 A (j >= 1)
+        acc = 0
+        for i, c in enumerate(P3):
+            a = Acoef(j + i)
+            if a is None:
+                return None
+            acc ^= f.mul(c, a)
+        return acc
+
+    chk["dn_low"] = int(any(dn(j) for j in range(1, m)))
+    d = []
+    j = m
+    while dn(j) is not None:
+        d.append(dn(j))
+        j += 1
+    T = len(d)               # N - 2m + 2
+    inv0 = f.inv(d[0])
+    e = [0] * T              # (sum d_t y^t)^-1
+    e[0] = inv0
+    for t in range(1, T):
+        acc = 0
+        for s in range(1, t + 1):
+            acc ^= f.mul(d[s], e[t - s])
+        e[t] = f.mul(acc, inv0)
+    E = [f.mul(Delta, x) for x in e]       # coefficient of x^(m - t)
+    F = list(E)
+    for t in range(T):
+        ex = m - t
+        if 0 <= ex < len(P4):
+            F[t] ^= P4[ex]
+    chk["top"] = int(F[0] != 0 or (T > 1 and F[1] != 0))
+    # F = sum_{t>=2} F[t] x^(m-t);  A' = F / P3, A' = sum_{s>=1} a_s x^-s
+    lead = P3[m - 1]
+    il = f.inv(lead)
+    rem = {m - t: F[t] for t in range(2, T)}
+    out = []
+    for s in range(1, T - 1):
+        ex = m - 1 - s            # leading exponent of the remainder to cancel
+        a = f.mul(rem.get(ex, 0), il)
+        out.append(a)
+        if a:
+            for i, c in enumerate(P3):
+                key = ex - (m - 1) + i
+                rem[key] = rem.get(key, 0) ^ f.mul(a, c)
+    return out, chk
