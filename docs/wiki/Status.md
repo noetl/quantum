@@ -38,7 +38,7 @@ is the number comparable to the Track A and B rows above, not a Kaggle measureme
 
 ## Submission status
 
-- **Account `kadyapam` (team kadyapam): 11 submissions, 2026-10-26 to 2026-12-05 UTC, best public score 21.37712 (Kaggle, 2026-10-27, fused public notebook).** 8 in October 2026 from public notebooks, made by Dimitri with a separate approach, outside this repository (their messages credit other teams' public circuits). 3 in December 2026 from this repository's original generators, listed in [Kaggle submissions](#kaggle-submissions) below.
+- **Account `kadyapam` (team kadyapam): 11 submissions, 2026-10-23 to 2026-12-05 UTC, best public score 21.37712 (Kaggle, 2026-10-27, fused public notebook).** 8 in October 2026 from public notebooks, made by Dimitri with a separate approach, outside this repository (their messages credit other teams' public circuits). 3 in December 2026 from this repository's original generators, listed in [Kaggle submissions](#kaggle-submissions) below.
 - **The Track A and Track B packages from this repository have not been submitted.** Original-generator submissions are in [Kaggle submissions](#kaggle-submissions) below. The Track A package (≈ 1.0013) is held, because it would not change the account's position. The Track B package is staged for the owner's decision.
 - A public notebook is needed only for the Milestone and Longest Leader prizes, not to submit.
 

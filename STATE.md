@@ -219,12 +219,12 @@ tolerance 0.9027 (0.9026934), reaction depth 799, **11.0899x** better than the r
 `tasks/invsqrt/README.md`. The generators now publish atomically (`publish_pair`), and the
 canonical fingerprint parser handles conditional bit writers. The ratios above are local
 official-verifier runs. The round 3 circuit (`096b9725...`) was submitted as `invsqrt.kmb` in
-Kaggle submission 3 (ref 59381997, see "Submission status" below). It is original
-work (Track A).
+Kaggle submission 3 (ref 59381997, see "Submission status" below). It is original-generator
+work, not the Track A package.
 
 ## Submission status
 
-- **Account `kadyapam` (team kadyapam) has 11 submissions (2026-10-26 to
+- **Account `kadyapam` (team kadyapam) has 11 submissions (2026-10-23 to
   2026-12-05 UTC), best public leaderboard score 21.37712 (Kaggle, 2026-10-27,
   fused public notebook).**
   - 8 in October 2026, from public notebooks. They were made by Dimitri

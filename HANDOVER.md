@@ -48,7 +48,7 @@ Each round:
   - before the **first-ever** submission, show the owner the package contents
     and the measured scores in one message.
 
-  Submission status: the account's 8 October submissions (best 21.37712, Kaggle) were made by Dimitri outside this repo; nothing from this repo's pipelines has been submitted. See STATE.md.
+  Submission status: the account has 11 submissions (best 21.37712, Kaggle). The 8 October submissions were made by Dimitri outside this repo; the 3 December submissions are this repo's original-generator circuits, listed under "Kaggle submissions" in <https://github.com/noetl/quantum/wiki/Status>. The Track A and Track B packages have not been submitted. See STATE.md.
 - A candidate is kept only if the official verifier returns `PASS` and the JSON
   `score` is strictly lower. Never claim a score that a Kaggle run did not
   measure.
