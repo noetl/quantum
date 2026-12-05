@@ -16,7 +16,33 @@ heuristic(R, B, C, brot)` and `Q_total = 90 + J * brot + max(544, angles_temp)` 
 shape (`R, B, C = 65, 60, 60`). Constraints: every ANGLE_k has at most 128 qubits, `error_1,
 error_2 <= 20 mHa`, `Lambda > 49.0`, `E_gap > 3.914898`.
 
-## Headline result: 1.4131x the reference
+## Headline result: 1.4588x the reference
+
+```
+python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \
+    --batch-size auto --ancillas auto        # --gauge global --gauge-starts 20 are the defaults
+```
+
+Round 4: same command, words and factorization as PR #46, two changes. (1) The loader
+(`vqcc/dfthcsos_qrom.py`): one shared ladder for leaf pairs at any budget, extend / shrink holder
+transitions into idle ancillas, and a planner that prices every kept set with both
+XOR-difference starts; at 6 ancillas the per-file model drops from 4,039 to **3,963 Toffolis**
+(the 11-ancilla floor), plan kept [3, 5, 7, 9, 10, 11], diff 1..11. (2) A global per-group
+orthogonal `C x C` column gauge of `W`/`H2_I` (`vqcc/dfthcsos_gauge.py`, `--gauge {global,off}`,
+`--gauge-starts 20`; technique credit below): 20 starts per group, accepted, Lambda_h2
+285.63 -> 276.65. The gauge leaves the angle words, error_1, error_2 and E_gap unchanged and only
+lowers Lambda.
+
+Official verifier on MS-A2 (`official_full: true`, salts `""`, `noetl-s1`, `noetl-s2` all PASS):
+shape (R,B,C) 65 x 60 x 30, J 11, 6 ancillas, K 7, brot 10, 128 angle qubits (12 + 110 + 6);
+error_1 5.00 mHa, error_2 19.53 mHa, E_gap 4.0551 (unchanged), Lambda 289.6334 (was 298.6164),
+lambda_eff 48.2965 (was 49.0449); T_total 64,276 = 2 * 7 * 3,963 + 8,794 at every salt (was
+65,340.009), Q_total 741; **score 2,300,290,111.36 = 1.4588x** the reference 3,355,599,588.3155
+(was 2,374,605,821.22 = 1.4131x, PR #46). `submission_sha256`
+5fa348c7b71aa84c2df1c7dd612ac8abdf9ec995e85374aab086cb8cd6bbcc48. Test suite (MS-A2, at
+`2db020e`): 370 OK (1 skipped).
+
+### Previous headline: 1.4131x (PR #46)
 
 ```
 python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \
@@ -172,8 +198,10 @@ loader walks the binary tree of the 12 selection bits (most significant first):
   Toffoli computes `parent AND NOT bit`, `CNOT(parent, x)` turns it into `parent AND bit`, and
   `HMR` plus a `CZ` conditioned on the outcome uncomputes it. This is `L - 2 = 3,974` Toffolis for
   the 3,976 addresses.
-* the data bits are a CNOT fan-out from a node's control into the word registers; the selection
-  register is only used as controls (X-conjugated around single gates) and is never measured.
+* the data bits are written into the word registers by `X` / `CNOT` / `CCX` (a CNOT fan-out from
+  a node's control, or one `CCX` on one target bit CNOT-conjugated onto the other set bits);
+  the selection register is only used as controls (X-conjugated around single gates) and is
+  never measured.
 * **Ancilla budget.** Dropping a level (not holding its AND) saves one ancilla; its nodes are then
   built by an AND ladder from the nearest kept ancestor (intermediates cleared at once by `HMR` +
   `CZ`), and cleared by `HMR` plus a *conditioned* multi-controlled `Z` (`c - 2` Toffoli-like gates
@@ -201,8 +229,8 @@ loader walks the binary tree of the 12 selection bits (most significant first):
   The deferred phase polynomial also picks each selection bit's polarity greedily.
 * **Planner search** (round 3). `plan_loader` runs a fit-constrained local search over the kept
   set (add / drop / swap from several seeds), then starts from the better of the default `diff`
-  set (the non-kept levels) and "every level" and toggles one level at a time. The headline's
-  plan: kept [5, 7, 8, 9, 10, 11], diff 1..11, 4,039 Toffolis per circuit at 6 ancillas.
+  set (the non-kept levels) and "every level" and toggles one level at a time. The PR #46
+  headline's plan: kept [5, 7, 8, 9, 10, 11], diff 1..11, 4,039 Toffolis per circuit at 6 ancillas.
 * **Pruning.** Addresses `>= L` are don't-cares (a node whose right half is out of range ignores
   its split bit); an all-zero subtree emits nothing; a subtree with equal rows fans out from its
   own control; two equal halves ignore the split bit. Random 12-bit angle deltas hit none of
@@ -219,8 +247,8 @@ literal more by `AND(holder, l)` into an idle ancilla, one Toffoli, and to a nod
 literal fewer by a fresh AND plus a free `CZ` clear of the old holder; the planner prices every
 kept set with both XOR-difference starts and seeds holders at every second / third level):
 ancillas 6 .. 11: 3,963 (6: **4,039 -> 3,963**, plan kept [3, 5, 7, 9, 10, 11]); 5: 4,193.5 ->
-3,965.5; 4 (new): 4,017; fewer than 4 is infeasible. Model numbers only: the official generate /
-verifier run of the headline is the reviewer's.
+3,965.5; 4 (new): 4,017; fewer than 4 is infeasible. The official run of the 1.4588x headline
+confirms 3,963 Toffolis per file at 6 ancillas.
 
 `vqcc/dfthcsos_baseline_words.py` provides the words (`get_words(data_dir, brot, method)`),
 `vqcc/dfthcsos_submission.py` writes the directory and computes the verifier's
@@ -253,8 +281,9 @@ Its tables are derived at run time from the data in `--data-dir` and never store
 
 Measurements are only measurement-based uncomputation: `HMR` of ancillas that hold an AND, whose
 outcomes feed `CZ`/`CCZ`/`Z`/`NEG` conditioned phase fix-ups (and classical XORs of those bits).
-The selection register, which holds the address, is never measured; the word registers are only
-targets of CNOTs. No `Z_POW`. Every ancilla is returned to `|0>` by `HMR` (which resets). The
+The selection register, which holds the address, is never measured; the word registers are touched
+only by the `X` / `CNOT` / `CCX` gates that XOR the data into them (computational-basis
+permutations) and are never measured. No `Z_POW`. Every ancilla is returned to `|0>` by `HMR` (which resets). The
 verifier checks every address at 64 shots for phase, selection, workspace and padding.
 
 ## Reproduce
@@ -273,7 +302,9 @@ Word tables and auto parameters:
 # --profile is fast | balanced | thorough (default balanced, anything else is refused)
 python tasks/dfthcsos/generate.py --words codex --profile balanced --brot 10 \
     --batch-size auto --ancillas auto
-# 1.4131x (headline; 1.2932x with the PR #43 loader): C-truncated factorization; --save-table keeps the final table
+# 1.4588x (headline, round 4; 1.4131x in PR #46, 1.2932x with the PR #43 loader): C-truncated
+# factorization; --save-table keeps the final table; --gauge global (default, --gauge-starts 20)
+# rotates W/H2_I per group to lower Lambda (words and errors unchanged), --gauge off skips it
 python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \
     --batch-size auto --ancillas auto
 # a prebuilt table npz kept outside the repo (keys words, tree_edges, W, H2_I, brot; brot must match;
@@ -311,8 +342,9 @@ kickmix, fixture data or unpinned verifier files make the output a `*.dev` direc
 
 * **brot 9** (J 11 or 12) needs error_2 < 20 mHa from the current 27.3 mHa: a stronger quantizer
   or refit (the `thorough` profile, a better search) is the lever.
-* Done in round 4 (model): the 6-ancilla loader at the 11-ancilla floor (4,039 -> 3,963) and a
-  4-ancilla loader (4,017).
+* Done in round 4: the 6-ancilla loader at the 11-ancilla floor (4,039 -> 3,963), a
+  4-ancilla loader (4,017) and the global column gauge (Lambda 298.62 -> 289.63): the 1.4588x
+  headline.
 * Done in round 3: **J 11 with 6 ancillas at brot 10** (`12 + 11*10 + 6 = 128`, K 7), the
   1.4131x headline.
 * Lower `lambda_eff` with a better factorization / weight refit (the other factor).

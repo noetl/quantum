@@ -6,8 +6,9 @@ planner minimises ``T_total * Q_total`` with
 * ``T_total = 2 * K * T_circuit(anc) + heuristic(brot)``, ``K = ceil(75 / J)``;
 * ``Q_total = 90 + J * brot + 544`` (the verifier charges ``max(544, angles_temp)``; the angle
   ancillas only matter through the 128-qubit cap ``sel + J*brot + anc <= 128``);
-* ``T_circuit(anc)``: Toffolis per ANGLE_k of our budgeted loader, measured on the real
-  3,976-address baseline tables (``vqcc/dfthcsos_qrom.py``); fewer than 4 ancillas is infeasible;
+* ``T_circuit(anc)``: Toffolis per ANGLE_k of our budgeted loader (``vqcc/dfthcsos_qrom.py``),
+  measured on random 10-bit tables of 3,976 addresses (12 selection bits); fewer than 4 ancillas
+  is infeasible;
 * ``heuristic(brot) = 13,757 + 300 * (brot - 12)`` (846 + 9,461 + Givens), the two measured points
   being brot 12 and 13.
 
