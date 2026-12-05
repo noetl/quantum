@@ -106,8 +106,11 @@ class SlotFreeModel(unittest.TestCase):
 
     def test_dreg_width(self):
         """Exact width is 8 bits for n = 70; the default 7 bits is exact for >= 4 errors and wraps
-        (D = 70 - 2 nu > 63 at the end) only for nu <= 3; a wrapped round fails only if it also
-        sees Bt_0 != 0 (about 4e-4 of 2-error inputs; verifier weight of nu <= 3: 7e-21)."""
+        (D = r - 2 nu reaches 64) only for nu <= 3.  A wrapped D looks like D <= -2, so the
+        wrapped rounds are false push rounds (alpha = 0): one fails if it evicts a nonzero stack
+        entry (a genuine earlier push) or meets Bt_0 != 0.  scripts/dqi_dreg_wrap.py 30000:
+        5 of 30,000 random 2-error inputs fail, all by eviction (verifier weight of nu <= 3:
+        7e-21)."""
 
         self.assertEqual(dgeom(70, EXACT), (8, 128, 255))
         self.assertEqual(dgeom(70, SlotFreeOptions()), (7, 64, 127))
@@ -117,10 +120,10 @@ class SlotFreeModel(unittest.TestCase):
         for w in (4, 5):
             for e in [random_error(f, rng, w) for _ in range(3)]:
                 self.roundtrip(f, e, SlotFreeOptions(depth=1, dslack=None, sslack=None))
-        # A 2-error input whose wrapped D meets a nonzero Bt_0 (11 of 30,000 random 2-error inputs
-        # do; scripts/dqi_dreg_wrap.py): the 7-bit model flags it Dirty, the exact width decodes.
+        # A 2-error input whose wrapped round 68 (a false push) evicts the alpha it pushed at
+        # round 2: the 7-bit model flags it Dirty, the exact width decodes.
         e = {1574: 3071, 179: 3193}
-        with self.assertRaises(Dirty):
+        with self.assertRaisesRegex(Dirty, r"^round 68: A erasure"):
             self.roundtrip(f, e, SlotFreeOptions(depth=1, dslack=None, sslack=None))
         self.roundtrip(f, e, SlotFreeOptions(depth=1, dslack=None, sslack=None, dbits=None))
 

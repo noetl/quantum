@@ -11,9 +11,12 @@ flag (69) as garbage until the reverse pass.  Here the BM state is only ``(Lam, 
 * ``D = r - 2L`` (signed, stored offset in ``dbits`` bits: ``Dreg = D + 2^(dbits-1)``, see :func:`dgeom`) replaces ``L``.
   Range: ``D >= -36`` and ``D <= 70 - 2*nu``.  The default 7 bits (``dbits=7``; exact: 8) wrap
   only for ``nu <= 3`` errors (verifier probability 7e-21), and only in the last rounds, where the
-  discrepancies are already 0: a false push then pushes 0 (harmless), and the round fails (Dirty)
-  only if it also sees ``Bt_0 != 0`` (11 of 30,000 random 2-error inputs; 0 for nu = 0, 1, 3 in
-  20,000 each, ``scripts/dqi_dreg_wrap.py``).
+  discrepancies are already 0: the wrapped D looks like ``D <= -2``, so those rounds are false
+  push rounds that push 0.  One fails (Dirty, value error) if it evicts a NONZERO stack entry (a
+  genuine earlier push: e.g. ``{1574: 3071, 179: 3193}`` pushes at round 2 and its false push at
+  round 68 evicts that alpha) or if it meets ``Bt_0 != 0`` (replace-flag erasure).
+  ``scripts/dqi_dreg_wrap.py 30000``: 5 of 30,000 random 2-error inputs fail, all by eviction;
+  0 for nu = 0, 1, 3, 4, 5.
 * Tie -> REPLACE: a round with ``Delta != 0`` replaces (length change, ``B := Lam``) when
   ``D >= -1`` instead of the textbook ``D >= 0``.  At ``D = -1`` (``2L = r + 1``) the new length
   ``r + 1 - L`` equals ``L``, so both choices are valid BM runs; replacing keeps ``D`` in
@@ -62,7 +65,9 @@ Why the erasures are exact (promise: syndromes of <= t errors, exact windows):
 
 Approximations (``SlotFreeOptions``), every one measured by ``scripts/dqi_slotfree_rates.py``:
 
-* ``depth``: stack entries (12 qubits each).  An overflow corrupts a shot (value error).
+* ``depth``: stack entries (12 qubits each).  An overflow (a push that evicts a nonzero entry)
+  corrupts a shot (value error, see the A erasure above).  ``depth = t - 1`` (34) is exact for
+  every promised input and no smaller depth is (:func:`exact_depth`); the default 1 is not.
 * ``dslack``: d-sum window ``i <= ceil(r/2) + dslack`` instead of ``min(r, t)``; exact while
   ``L_r <= ceil(r/2) + dslack`` (``L_r > (r+1)/2`` needs ``D_r <= -2``).
 * ``sslack``: swap window ``i <= ceil(r/2) + 1 + sslack`` instead of ``min(r+1, t)``; exact on
@@ -70,7 +75,14 @@ Approximations (``SlotFreeOptions``), every one measured by ``scripts/dqi_slotfr
 * The update window ``uwin(r) = ceil(r/2)`` is exact (replace: ``deg Lam_old <= L_r <= ceil(r/2)``
   since ``2L_r <= r + 1``; retain with ``Delta != 0``: ``2L_r >= r + 2`` so ``deg Bt <= r + 1 - L_r
   <= floor(r/2)``).
-``None`` for a slack means the exact (full) window.
+``None`` for a slack means the exact (full) window; :func:`exact_options` is the exact decoder.
+
+What a failure looks like: an erasure identity that fails leaves an ancilla dirty, so the shot
+is a VALUE error.  It usually also carries a phase fault (the MBU correction of the failed
+erasure is omitted, so the HMR adds a measurement-dependent phase), but the verifier counts a
+phase error only on value-clean shots, so that fault is never counted separately.  A clean wrong
+locator (narrow windows only) is not a value error; its phase is that of the wrongly decoded
+error (wrong with probability ~1/2).
 """
 
 from __future__ import annotations
