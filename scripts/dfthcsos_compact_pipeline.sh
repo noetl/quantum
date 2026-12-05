@@ -10,7 +10,7 @@
 #
 # Expected values and wall times (MS-A2, Ryzen 32 cores shared, 6 BLAS threads):
 #   1 seed   baseline (65,60,60) err2 16.133 -> C 30 truncated 20.112 -> L-BFGS 1500 it
-#            (memory 50) err2 16.165 mHa                                         ~17 min
+#            (memory 30) err2 16.165 mHa (a re-run here gave 16.166: not bit-exact) ~17-25 min
 #   2 merge  merge_init clusters the 65 groups into 16 (B 129), pursuit 1351.185,
 #            rank-44 core 2929.427, w-only 300 it 758.402 mHa                      ~10 min
 #   3 LM     350 Levenberg-Marquardt steps (60 CG each): step 10 33.18, 100 17.149,
@@ -48,7 +48,7 @@ cd "$ROOT"
 if [ ! -f "$SEED" ]; then
   stamp "1/5 seed"
   "${PY[@]}" scripts/dfthcsos_compress.py --data-dir "$DATA" --C 30 --targets "" \
-      --save-iters 1500 --maxcor 50 --out "$WORK/comp" | tee "$WORK/seed.log"
+      --save-iters 1500 --maxcor 30 --out "$WORK/comp" | tee "$WORK/seed.log"
 fi
 
 # 2. merge the 65 groups into 16 (B 129), core solve + w-only refit; state.npz = init.npz

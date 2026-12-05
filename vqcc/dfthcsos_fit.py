@@ -304,7 +304,7 @@ def compress(data_dir, c: int, targets, per_drop_iters: int = 150, save_iters: i
     ``start`` is an optional ``(U, w, Woff)`` instead of the baseline.  Writes
     ``{out_prefix}_R{R}_C{C}.npz`` (keys ``U, w, Woff, err2``) for the C-truncated start and for
     each target; returns the final ``(U, w, Woff, err2)``.  ``maxcor`` is the L-BFGS memory of
-    every refit (the compact pipeline's 65-group seed used 50; round 2 used 30).
+    every refit (default 30, as for the round-2 and compact seeds).
     """
 
     _, _, m = load_target(data_dir)
