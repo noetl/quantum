@@ -154,7 +154,7 @@ class FitModel:
         return 1e3 * float(np.sqrt(max(self.loss(u, w), 0.0)))
 
 
-def refit(m, u, w, iters: int, tag: str = "", verbose: bool = True):
+def refit(m, u, w, iters: int, tag: str = "", verbose: bool = True, maxcor: int = 30):
     """L-BFGS on ``(U, w)`` for ``iters`` iterations; returns ``(U, w, err2_mHa)``."""
 
     from scipy.optimize import minimize
@@ -163,7 +163,8 @@ def refit(m, u, w, iters: int, tag: str = "", verbose: bool = True):
     model = FitModel(m, r, b, c)
     t0 = time.time()
     res = minimize(model.fg, model.pack(u, w), jac=True, method="L-BFGS-B",
-                   options={"maxiter": int(iters), "maxcor": 30, "ftol": 1e-16, "gtol": 1e-14})
+                   options={"maxiter": int(iters), "maxcor": int(maxcor), "ftol": 1e-16,
+                            "gtol": 1e-14})
     u2, w2 = model.unpack(res.x)
     err = 1e3 * float(np.sqrt(max(res.fun, 0.0)))
     if verbose:
@@ -296,12 +297,14 @@ def save_factorization(path, u, w, woff, err2) -> None:
 
 
 def compress(data_dir, c: int, targets, per_drop_iters: int = 150, save_iters: int = 1500,
-             out_prefix: str = "comp", start=None, drop_fraction: float = 0.06):
+             out_prefix: str = "comp", start=None, drop_fraction: float = 0.06,
+             maxcor: int = 30):
     """Baseline -> ``C`` columns -> successive group counts ``targets`` (descending).
 
     ``start`` is an optional ``(U, w, Woff)`` instead of the baseline.  Writes
     ``{out_prefix}_R{R}_C{C}.npz`` (keys ``U, w, Woff, err2``) for the C-truncated start and for
-    each target; returns the final ``(U, w, Woff, err2)``.
+    each target; returns the final ``(U, w, Woff, err2)``.  ``maxcor`` is the L-BFGS memory of
+    every refit (the compact pipeline's 65-group seed used 50; round 2 used 30).
     """
 
     _, _, m = load_target(data_dir)
@@ -311,7 +314,7 @@ def compress(data_dir, c: int, targets, per_drop_iters: int = 150, save_iters: i
     if c < c0:
         w, woff = truncate_c(w, woff, c)
         print(f"C->{c} truncated err2 {FitModel(m, r, b, c).err_mha(u, w):.3f} mHa", flush=True)
-    u, w, e = refit(m, u, w, save_iters, " C")
+    u, w, e = refit(m, u, w, save_iters, " C", maxcor=maxcor)
     save_factorization(f"{out_prefix}_R{r}_C{c}.npz", u, w, woff, e)
     for target in sorted({int(t) for t in targets}, reverse=True):
         while w.shape[0] > target:
@@ -323,7 +326,7 @@ def compress(data_dir, c: int, targets, per_drop_iters: int = 150, save_iters: i
             print(f" drop {list(map(int, drop))} (R {r}->{len(keep)}), err2 no-refit "
                   f"{1e3 * np.sqrt(max(np.sort(sc)[k - 1], 0)):.2f}", flush=True)
             u, w, woff = u[keep], w[keep], woff[keep]
-            u, w, e = refit(m, u, w, per_drop_iters)
-        u, w, e = refit(m, u, w, save_iters, f" save R{target}")
+            u, w, e = refit(m, u, w, per_drop_iters, maxcor=maxcor)
+        u, w, e = refit(m, u, w, save_iters, f" save R{target}", maxcor=maxcor)
         save_factorization(f"{out_prefix}_R{target}_C{c}.npz", u, w, woff, e)
     return u, w, woff, e

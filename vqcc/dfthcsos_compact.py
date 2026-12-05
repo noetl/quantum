@@ -969,6 +969,9 @@ def main(argv=None) -> int:
     ap.add_argument("--noise", type=float, default=0.02)
     ap.add_argument("--max-size", type=int, default=0)
     ap.add_argument("--maxcor", type=int, default=30)
+    ap.add_argument("--keep-woff", action="store_true",
+                    help="final save keeps the state's Woff instead of re-deriving it from --src "
+                         "(what the intermediate checkpoints hold; used by the compact pipeline)")
     args = ap.parse_args(argv)
 
     r2, b2, c2 = (int(v) for v in args.shape.split(","))
@@ -1054,7 +1057,7 @@ def main(argv=None) -> int:
         save_state(out / f"prune_{rnd + 1:02d}.npz", u, w, woff, e, history,
                    extra={"mask": mask})
     e = model.err_mha(u, w)
-    if src is not None and "Woff" in src:
+    if src is not None and "Woff" in src and not args.keep_woff:
         woff = offsets_from(src["U"], src["w"], src["Woff"], u, w)
     save_state(ckpt, u, w, woff, e, history, extra=None if mask is None else {"mask": mask})
     log(f"done err2 {e:.4f} mHa -> {ckpt}")
