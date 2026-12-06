@@ -29,17 +29,17 @@ log: Lambda_h2 275.36 -> 275.21), lambda_eff 48.3720; T_total 31,666 (angles 22,
 heuristic 9,226), Q_total 495 (persistent 191, temporary 304, as on the CPU path); **score
 758,215,188.25 = 4.4257x** the reference (ratio 4.425656; before: 4.4181x with the first
 verified R=14 table b6; 3.9490x with the R=16 table Lm5, PR #58;
-3.8312x with q2, PR #56; CPU path 3.4215x). Merged in PR #60 (main `1153900`) and submitted as Kaggle submission 7 (ref 59403585, public 8.06809); Kaggle submission 6
+3.8312x with q2, PR #56; CPU path 3.4215x). Merged in PR #60 (main `1153900`) and submitted as Kaggle submission 7 (ref 59403585, public 8.06809), and again (unchanged, `submission_sha256` `b0d32a20...6fead1`) in submission 8 (ref 59414237, main `c7660c9`, public 8.29796, with dqi round 6: local geomean 8.2853x); Kaggle submission 6
 (ref 59399693, main c027669, public 7.76736) used the Lm5 table, 3.9490x; submission 5 (ref
 59396549, main fa23328, public 7.68938) used the q2 table, 3.8312x. Floors: Lambda > 49, E_gap > 3.914898, error_2 < 20 mHa. **error_2 has 0.89 mHa of
 margin** (19.107 against 20), against 0.54 mHa for b6, 3.9 mHa for Lm5 (R=16) and 0.69 on the
 CPU path: the table passes, with little room left at this shape.
-Geometric mean with the current main invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #53):
+Historical (round-5 dqi, main `1153900`): geometric mean with invsqrt 11.0899x (PR #48) and dqi round 5 10.6517x (PR #53):
 **8.0558x** (local calculation = cbrt(11.0899 x 10.6517 x 4.4257); PR #60, main `1153900`, submitted as Kaggle submission 7, ref 59403585, public 8.06809; before: 8.0512x with b6
 4.4181x, not submitted; 7.7555x with Lm5
 3.9490x, PR #58, main `c027669`, submitted as Kaggle submission 6 (public 7.76736); 7.6776x with q2 3.8312x, the main headline from PR #56
 until PR #58, submitted as Kaggle submission 5; 7.3936x with the
-CPU path 3.4215x).
+CPU path 3.4215x). Current main `c7660c9` (PR #62) carries the same 14_Lm5 table with invsqrt 11.0899x and dqi round 6 11.5883x: **8.2853x** local (cbrt(11.0899 x 11.5883 x 4.4257); Kaggle submission 8, ref 59414237, public 8.29796).
 
 Why R=14 wins: fewer groups cut T_total from 35,600 (Lm5) to 31,666 at a similar lambda_eff
 (48.37 against 48.22). The price is quantization noise: unpenalised, R=14 adds about 19.9 mHa of
@@ -145,8 +145,8 @@ Lambda_h2 385.28 -> 368.05 (accepted), Lambda 381.0095, lambda_eff 55.6536; T_to
 980,727,467.53 = 3.4215x** the reference (was 1,816,668,149.27 = 1.8471x at brot 10).
 `submission_sha256` cf686021a932a032a7eef1fe017ad898c4581dc35b0c2210c9defb26f8b16612,
 `submitted_weights_sha256` 37a3c989aae6a547d215a1e714fe5bef30c696008db16474f078e70866e0c654.
-Geometric mean with the current main invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #53): **7.3936x** (local
-calculation = cbrt(11.0899 x 10.6517 x 3.4215); before PR #56: 6.0202x with 1.8471x).
+Historical (round-5 dqi era): geometric mean with invsqrt 11.0899x (PR #48) and dqi round 5 10.6517x (PR #53): **7.3936x** (local
+calculation = cbrt(11.0899 x 10.6517 x 3.4215); before PR #56: 6.0202x with 1.8471x). Current main `c7660c9` uses dfthcsos 14_Lm5 4.4257x and dqi round 6 11.5883x (geomean 8.2853x, submission 8, public 8.29796); see "Headline result".
 
 What changed against brot 10: (1) the LM fit continues with an LCU-norm penalty (lower Lambda
 and lower quantization sensitivity); (2) the rows are snapped to the 8-bit grid progressively
