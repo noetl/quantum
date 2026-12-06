@@ -28,7 +28,7 @@ exactly round 5's 7 dirty and 11 clean-wrong rows and equal values on every clea
 "Round 6: equivalence with round 5"; measured, not proven for every row), so the measured failure
 estimate is round 5's (expected ~0.32 verifier errors per run); the one phase error is that approximation.
 Round 5 is rebuilt byte-identically by `DqiParams(**ROUND5)` (`generate.py --pmjb-rev 5`).
-Round 6 was merged in PR #62 (main `c7660c9`), submitted as Kaggle submission 8 (ref 59414237, public 8.29796); the round-5 `dqi.kmb` (`bb243cfa...`) was the one in submissions 4 to 7.
+Round 6 was merged in PR #62 (main `c7660c9`), submitted as Kaggle submissions 8 and 9 (refs 59414237, public 8.29796, and 59417397, public 8.46819); the round-5 `dqi.kmb` (`bb243cfa...`) was the one in submissions 4 to 7.
 
 Round 5 `dqi.kmb` sha256 `bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`
 (57,809,842 operations; `official_full: true`, MS-A2, 2026-12-04, default `DqiParams()` =

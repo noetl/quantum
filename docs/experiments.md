@@ -6,8 +6,8 @@ the team hub: Date, Run, Description, Local, LB, Notes. The hub's
 `local_score`, `lb_score`, and `notes` for the same cells.
 
 The experiments table in this file is empty: no runs have been logged here yet.
-This does not describe the Kaggle account. The repository has 8 Kaggle
-submissions (best repository submission: submission 8, ref 59414237, main `c7660c9`, local 8.2853x, public 8.29796; previous best public score 8.06809, submission 7, ref 59403585, main `1153900`); the account best is 21.37712. See
+This does not describe the Kaggle account. The repository has 9 Kaggle
+submissions (best repository submission: submission 9, ref 59417397, main `78ac785`, local 8.4553x, public 8.46819; previous best public score 8.29796, submission 8, ref 59414237, main `c7660c9`); the account best is 21.37712. See
 [Status, Kaggle submissions](wiki/Status.md#kaggle-submissions). Do not invent
 a Local or LB value. Leave the cell as `—` until a verifier run or the Kaggle leaderboard
 returns a number.
