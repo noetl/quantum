@@ -12,7 +12,7 @@ shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures 
 
 ## Result (official verifier, MS-A2, `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`)
 
-| | reference | round 2 | round 3a | round 3b (main 806d75f) | round 4 (main, PR #49) | round 5 (main, PR #53) | **round 6 (this branch)** |
+| | reference | round 2 | round 3a | round 3b (main 806d75f) | round 4 (main, PR #49) | round 5 (main, PR #53) | **round 6 (main `c7660c9`, PR #62)** |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Q | 1,893 | 2,730 | 2,720 | 2,676 | 1,770 | 1,084 | **1,048** |
 | T (mean Toffoli per shot) | 5,725,109.13 | 916,412 | 728,147 | 637,226 | 676,398 | 1,631,621 | **1,604,549** (static: no data-dependent gate) |
@@ -28,6 +28,7 @@ exactly round 5's 7 dirty and 11 clean-wrong rows and equal values on every clea
 "Round 6: equivalence with round 5"; measured, not proven for every row), so the measured failure
 estimate is round 5's (expected ~0.32 verifier errors per run); the one phase error is that approximation.
 Round 5 is rebuilt byte-identically by `DqiParams(**ROUND5)` (`generate.py --pmjb-rev 5`).
+Round 6 was merged in PR #62 (main `c7660c9`), submitted as Kaggle submission 8 (ref 59414237, public PUBLIC_SCORE_PENDING); the round-5 `dqi.kmb` (`bb243cfa...`) was the one in submissions 4 to 7.
 
 Round 5 `dqi.kmb` sha256 `bb243cfa555cc85c7a02a25818656f6301a2b4d8b45da10b89e8023aa5c29c69`
 (57,809,842 operations; `official_full: true`, MS-A2, 2026-12-04, default `DqiParams()` =
