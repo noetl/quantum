@@ -70,8 +70,8 @@ q3 is a branch run: the driver has no flag to start from another run's checkpoin
 143.9) with the fp64 polish (``--polish-steps 60``) and ``--stages lmq`` at mu 2e-6 (grid
 err2 16.455, lam_h2 143.6) -> table_b8.npz -> official PASS 3.9009x.
 
-The current headline, R=14 table 14_Lm5 (official PASS 4.4257x, error_2 19.107 mHa: 0.89 mHa of
-margin; see ``tasks/dfthcsos/README.md``), is a branch run of the same kind at shape
+The previous headline, R=14 table 14_Lm5 (official PASS 4.4257x, error_2 19.107 mHa: 0.89 mHa of
+margin; PR #60), is a branch run of the same kind at shape
 (14,129,44): its ``init.npz`` is the phase-2 (mu 5e-7) state of run 14_129_44 at step 4000
 (err2 7.725, lam_h2 ~161).  Run sequentially, phase 2 is capped at 4000 steps
 (``5e-7:4000``) and its end state ``fit_2.npz`` (written at the phase end, before the fp64
@@ -98,6 +98,36 @@ branched from ``fit_1.npz`` (end of phase 1) instead.  The 14_Lm5 commands, in o
     # on an x86 host: the table, then generate.py --brot 8 --gauge global as above
     python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED --out $RUNS/14_Lm5 \\
         --stages table --brot 8
+
+The current headline, R=13 table 13_Lm5_pol (official PASS 4.7037x, error_2 18.931 mHa: 1.07
+mHa of margin; see ``tasks/dfthcsos/README.md``), is the 14_Lm5 recipe at shape (13,129,44),
+run sequentially as written (phase 2 capped at 4000 steps, ``fit_2.npz`` copied as the
+branch's ``init.npz``), plus the ``polish`` stage: the branch phase ends at err2 9.696 (lam_h2
+135.3), the LMQ grid at err2 20.339 (lam_h2 135.1) is infeasible alone, and the hard-grid
+polish with the driver defaults (``--gp-rounds 8``, radius 1, refit 20, CG 40, mu 0, min gain
+1e-3) brings it to err2 18.931 (lam_h2 138.2) -> ``table_b8_pol.npz`` (the headline; the table
+stage also writes ``table_b8.npz`` from the infeasible LMQ grid).  The 13_Lm5_pol commands, in
+order::
+
+    export DATA=/path/to/competition/data  # or VQCC_DATA_DIR, or --data-dir on each command
+    python scripts/dfthcsos_gpu_sweep.py --shape 13,129,44 --src $SEED \\
+        --out $RUNS/13_129_44 --stages init,fit --phases 0:5000,1e-7:3000,5e-7:4000 \\
+        --plateau 400:0.002 --min-phase-steps 600 --cg-dtype float32 --polish-steps 100
+    mkdir -p $RUNS/13_Lm5 && cp $RUNS/13_129_44/fit_2.npz $RUNS/13_Lm5/init.npz
+    python scripts/dfthcsos_gpu_sweep.py --shape 13,129,44 --src $SEED --out $RUNS/13_Lm5 \\
+        --stages fit --phases 6e-6:1500 --plateau 400:0.002 --min-phase-steps 600 \\
+        --polish-steps 60
+    python scripts/dfthcsos_gpu_sweep.py --shape 13,129,44 --src $SEED --out $RUNS/13_Lm5 \\
+        --stages lmq --brot 8 --lmq-stages 40 --lmq-steps 20 --aware 2 --lmq-cg 44 \\
+        --lmq-cg-dtype float32 --lmq-mu 6e-6
+    python scripts/dfthcsos_gpu_sweep.py --shape 13,129,44 --src $SEED --out $RUNS/13_Lm5 \\
+        --stages polish --brot 8
+    # on an x86 host: the tables, then the official circuit from the polished one
+    python scripts/dfthcsos_gpu_sweep.py --shape 13,129,44 --src $SEED --out $RUNS/13_Lm5 \\
+        --stages table --brot 8
+    python tasks/dfthcsos/generate.py --factorization $RUNS/13_Lm5/table_b8_pol.npz \\
+        --brot 8 --batch-size auto --ancillas auto --gauge global --kickmix official \\
+        --salts ",noetl-s1,noetl-s2"
 
 A plain sweep point::
 
