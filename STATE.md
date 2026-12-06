@@ -1,6 +1,6 @@
 # VQCC state: the single source of truth
 
-**As of 2026-12-05 (UTC).** This file is the canonical snapshot. The wiki
+**As of 2026-12-06 (UTC), submission 8.** This file is the canonical snapshot. The wiki
 [Status](https://github.com/noetl/quantum/wiki/Status) page, issues
 [#19](https://github.com/noetl/quantum/issues/19),
 [#9](https://github.com/noetl/quantum/issues/9) and
@@ -227,9 +227,9 @@ generate is deterministic from the table). The first verified R=14 table, b6 4.4
 from the phase-1 end, error_2 19.463, margin 0.54 mHa), is superseded. R=14 wins on T (35,600
 -> 31,666) at a similar lambda_eff; the strong penalty cuts the b8 quantization noise from
 about 19.9 mHa (unpenalised R=14) to about 17.1 mHa in quadrature, just under the 20 mHa
-limit. Geometric mean with invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #53): **8.0558x**
+limit. Historical round-5 combination (main `1153900`): geometric mean with invsqrt 11.0899x (PR #48) and dqi round 5 10.6517x (PR #53): **8.0558x**
 (local calculation = cbrt(11.0899 x 10.6517 x 4.4257); submitted as Kaggle submission 7, ref 59403585, public 8.06809; before: 8.0512x with b6, not submitted;
-7.7555x with Lm5, PR #58, submitted as Kaggle submission 6 (ref 59399693, public 7.76736); 7.6776x with q2, submitted as Kaggle submission 5, public 7.68938).
+7.7555x with Lm5, PR #58, submitted as Kaggle submission 6 (ref 59399693, public 7.76736); 7.6776x with q2, submitted as Kaggle submission 5, public 7.68938). Current main `c7660c9` (PR #62): invsqrt 11.0899x, dqi round 6 11.5883x, dfthcsos 14_Lm5 4.4257x = **8.2853x** local (Kaggle submission 8, ref 59414237, public 8.29796).
 Details: `tasks/dfthcsos/README.md`, "Headline result".
 
 **Before the R=14 table: dfthcsos compact brot 8 Lm5 (PR #58, merged; submitted as Kaggle submission 6 (ref 59399693, public 7.76736)).** GPU-fit table **Lm5**, **3.9490x** (local). Same (16,129,44) shape and
@@ -281,9 +281,9 @@ E_gap 4.0865, gauge accepted (Lambda 381.01), lambda_eff 55.654, T 35,600, Q 495
 980,727,467.53, **3.4215x** (local; was 1.8471x). `submission_sha256`
 cf686021a932a032a7eef1fe017ad898c4581dc35b0c2210c9defb26f8b16612 (polished table sha256
 836cda94...; steps D-F bit-exact from the recorded step-C state, A-C a recipe). Geometric mean
-with the current main invsqrt 11.0899x (PR #48) and dqi 10.6517x (PR #53): 7.3936x (local
-calculation = cbrt(11.0899 x 10.6517 x 3.4215)). Current main `c7660c9` (PR #62): 8.2853x local (invsqrt 11.0899x, dqi round 6 11.5883x, dfthcsos 14_Lm5 4.4257x, Kaggle submission 8, ref 59414237, public 8.29796); main `1153900` (PR #60): 8.0558x local (invsqrt
-11.0899x, dqi 10.6517x, dfthcsos 14_Lm5 4.4257x, Kaggle submission 7, public 8.06809; b6 4.4181x gave 8.0512x); main `c027669` (PR #58): 7.7555x with Lm5 3.9490x, Kaggle submission 6, public 7.76736;
+with invsqrt 11.0899x (PR #48) and dqi round 5 10.6517x (PR #53), historical round-5 combination: 7.3936x (local
+calculation = cbrt(11.0899 x 10.6517 x 3.4215)). Current main `c7660c9` (PR #62): 8.2853x local (invsqrt 11.0899x, dqi round 6 11.5883x, dfthcsos 14_Lm5 4.4257x, Kaggle submission 8, ref 59414237, public 8.29796); main `1153900` (PR #60, historical round-5 dqi): 8.0558x local (invsqrt
+11.0899x, dqi round 5 10.6517x, dfthcsos 14_Lm5 4.4257x, Kaggle submission 7, public 8.06809; b6 4.4181x gave 8.0512x); main `c027669` (PR #58): 7.7555x with Lm5 3.9490x, Kaggle submission 6, public 7.76736;
 from PR #56 until PR #58 (main `fa23328`): 7.6776x with q2 3.8312x; before PR #56: 6.0202x
 with 1.8471x.
 

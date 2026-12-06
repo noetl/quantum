@@ -1,6 +1,6 @@
 # Status
 
-**Last refreshed:** 2026-12-05 (UTC).
+**Last refreshed:** 2026-12-06 (UTC), as of submission 8.
 **Canonical source:** [`STATE.md`](https://github.com/noetl/quantum/blob/main/STATE.md) in the repo. This page is a copy of its headline numbers. If they disagree, `STATE.md` wins.
 **Refresh cadence:** every Kaggle run, every merged pipeline PR, every submission and every retraction.
 

@@ -10,7 +10,7 @@ Home for the NoETL entry in
 > [Current Problems](Current-Problems) · [Decisions Log](Decisions-Log).
 > Canonical source: [`STATE.md`](https://github.com/noetl/quantum/blob/main/STATE.md).
 >
-> Submission status updated 2026-12-05 (UTC): see the Kaggle submissions table in [Status](Status#kaggle-submissions) and STATE.md.
+> Submission status updated 2026-12-06 (UTC), as of submission 8: see the Kaggle submissions table in [Status](Status#kaggle-submissions) and STATE.md.
 
 This wiki matches this tree: verifier JSON score parsing, the default local CLI run (`tests/test_playbook_cli.py`, eleven steps), and the per-task optimization loop (`playbooks/vqcc_optimize.yaml`).
 The spec contract is `specs/001-noetl-pipeline/spec.md` at main
