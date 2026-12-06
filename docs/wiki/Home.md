@@ -6,7 +6,7 @@ Home for the NoETL entry in
 > **Status, 2026-11-20:** our optimizer scores ≈ 1.0013 (invsqrt 1.0039×,
 > Kaggle-measured; dqi and dfthcsos at reference). The portfolio pipeline
 > wraps other authors' public circuits for ≈ 28× (ranking only, not
-> prize-eligible). Submission status: account `kadyapam` has 17 submissions: 8 in October from public notebooks, made by Dimitri outside this repo (best 21.37712, Kaggle), and 9 in December of this repo's original-generator packages (refs 59333805, 59366385, 59381997, 59386615, 59396549, 59399693, 59403585, 59414237, 59417397; best December submission: submission 9, ref 59417397, public score PUBLIC_SCORE_PENDING; previous best 8.29796, submission 8). The Track A and Track B packages have not been submitted. Dashboard: **[Status](Status)** ·
+> prize-eligible). Submission status: account `kadyapam` has 17 submissions: 8 in October from public notebooks, made by Dimitri outside this repo (best 21.37712, Kaggle), and 9 in December of this repo's original-generator packages (refs 59333805, 59366385, 59381997, 59386615, 59396549, 59399693, 59403585, 59414237, 59417397; best December submission: submission 9, ref 59417397, public score 8.46819; previous best 8.29796, submission 8). The Track A and Track B packages have not been submitted. Dashboard: **[Status](Status)** ·
 > [Current Problems](Current-Problems) · [Decisions Log](Decisions-Log).
 > Canonical source: [`STATE.md`](https://github.com/noetl/quantum/blob/main/STATE.md).
 >
