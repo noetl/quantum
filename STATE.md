@@ -142,7 +142,7 @@ round 4; 7.6776x with dfthcsos brot 8 GPU table q2 3.8312x, PR #56, the main hea
 PR #56 until PR #58, submitted as Kaggle submission 5; 7.7555x with the GPU table Lm5
 3.9490x, PR #58, merged (main `c027669`), submitted as Kaggle submission 6 (ref 59399693, public 7.76736); 8.0558x with the R=14 GPU table 14_Lm5 4.4257x, PR #60,
 merged (main `1153900`), submitted as Kaggle submission 7 (ref 59403585, public 8.06809) (8.0512x with the first R=14 table b6 4.4181x); 8.2853x with 14_Lm5 and dqi round 6
-11.5883x, PR #62, merged (main `c7660c9`); 8.4553x with the R=13 table 13_Lm5_pol 4.7037x and
+11.5883x, PR #62, merged (main `c7660c9`), submitted as Kaggle submission 8 (ref 59414237, public 8.29796); 8.4553x with the R=13 table 13_Lm5_pol 4.7037x and
 dqi round 6, branch `feat/dfthcsos-r13-b8`, not yet submitted to Kaggle; 7.3936x with the
 CPU-reproducible path 3.4215x).
 

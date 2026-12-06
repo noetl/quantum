@@ -152,7 +152,7 @@ Reproducibility, honestly:
   is: R=12 is not viable at b8 (penalised quantization noise 22.3 mHa); R=14 is viable only with
   the strong mu 6e-6 penalty: b6 4.4181x (the first verified R=14 table, branched from the
   phase-1 end, 0.54 mHa of error_2 margin), then 14_Lm5 4.4257x (PR #60, main `1153900`,
-  Kaggle submission 7: steps 1-4 above at shape (14,129,44), branched from the phase-2 state at
+  Kaggle submissions 7 and 8: steps 1-4 above at shape (14,129,44), branched from the phase-2 state at
   step 4000, LMQ grid err2 19.107 mHa, no polish, 0.89 mHa of margin, T 31,666, lambda_eff
   48.3720, score 758,215,188.25, `submission_sha256` b0d32a20..., table 1a9763d7...). R=13
   (13_Lm5_pol, above) needs the hard-grid polish on top: its LMQ grid alone is 0.34 mHa over.
