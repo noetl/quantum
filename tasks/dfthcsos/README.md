@@ -24,7 +24,7 @@ in PR #52, driven by the sweep driver merged in PR #55) with a strong final pena
 quantized to the 8-bit grid with the progressive LM row quantization and then polished on the
 hard grid (exact word moves with weight refits). Official verifier on MS-A2 (`official_full:
 true`, salts `""`, `noetl-s1`, `noetl-s2` all PASS): brot 8, J 13, ancilla budget 13, K 6 (6
-circuits), L = 1,753 rows; error_1 11.396 mHa, error_2 18.931 mHa, E_gap 4.0829, Lambda 291.29
+circuits), L = 1,753 addresses (table words); error_1 11.396 mHa, error_2 18.931 mHa, E_gap 4.0829, Lambda 291.29
 in the table -> 290.54 after `--gauge global` (gauge log: Lambda_h2 278.34 -> 277.60),
 lambda_eff 48.5373; T_total 29,693 (angles 20,892 + heuristic 8,801 = outer 394 + inner 6,157 +
 Givens 2,250), Q_total 495 (persistent 191, temporary 304, as on the CPU path); **score
@@ -48,7 +48,7 @@ PR #58, main `c027669`, submitted as Kaggle submission 6 (public 7.76736); 7.677
 3.8312x, the main headline from PR #56 until PR #58, submitted as Kaggle submission 5; 7.3936x
 with the CPU path 3.4215x).
 
-Why R=13 wins: one group fewer cuts T_total from 31,666 (14_Lm5) to 29,693 (rows 1,882 -> 1,753,
+Why R=13 wins: one group fewer cuts T_total from 31,666 (14_Lm5) to 29,693 (addresses 1,882 -> 1,753,
 heuristic 9,226 -> 8,801) at a similar lambda_eff (48.54 against 48.37). The price is
 quantization noise: unpolished, the b8 LMQ grid is 0.34 mHa over the limit (error_2 20.339 mHa);
 the hard-grid polish recovers 1.4 mHa (to 18.931) for +2.3% Lambda_h2 (lam_h2 135.1 -> 138.2).
@@ -72,17 +72,18 @@ verify); steps 1-4 are the 14_Lm5 recipe of PR #60 at shape (13,129,44), step 5 
 | step | what | result |
 | --- | --- | --- |
 | 1 init | merge init of shape (13,129,44) from the C30 65-group seed `comp_R65_C30.npz` (the CPU path's seed; `--init-wsteps 30`, `--eig-per-dir 3`, the driver defaults) | err2 977.6 mHa |
-| 2 fit (GPU) | run "13_129_44": LM, fp32 CG matvecs, LCU-norm penalty phases `0:5000,1e-7:3000,5e-7:4000` (mu:max_steps; plateau `400:0.002`, min 600 steps per phase), `--polish-steps 100`; the phase-2 end state `fit_2.npz` is the branch point | phase 0 (mu 0): err2 ~10.38 mHa (step-4700 log line); after phase 2 and the fp64 polish (`fit.npz`): err2 9.035 mHa, lam_h2 167.7 |
-| 3 fit (GPU) | branch run "13_Lm5": `init.npz` = step 2's `fit_2.npz` (written at the phase end, before the fp64 polish; the driver reads only its `U`/`w`/`Woff`); one phase `6e-6:1500` (plateau `400:0.002`, min 600 steps), then 60 fp64-CG polish steps | err2 9.696 mHa, lam_h2 135.3 |
+| 2 fit (GPU) | run "13_129_44": LM, fp32 CG matvecs, LCU-norm penalty phases `0:5000,1e-7:3000,5e-7:4000` (mu:max_steps; plateau `400:0.002`, min 600 steps per phase; all three phases ran to max_steps), `--polish-steps 100`; the phase-2 end state `fit_2.npz` is the branch point | phase ends (err2 mHa / lam_h2): 10.284 / 484.0, 9.627 / 282.6, 9.050 / 168.4 (`fit_2.npz`, the branch point); after the 100-step fp64 polish (`fit.npz`, not used): 9.035 / 167.7 |
+| 3 fit (GPU) | branch run "13_Lm5": `init.npz` = step 2's `fit_2.npz` (written at the phase end, before the fp64 polish; the driver reads only its `U`/`w`/`Woff`); one phase `6e-6:1500` (plateau `400:0.002`, min 600 steps), then 60 fp64-CG polish steps | phase end (all 1500 steps): err2 9.696 mHa, lam_h2 135.3; after the 60-step polish: err2 9.683 mHa, lam_h2 135.1 |
 | 4 quantize (GPU) | LM quantization (`lmq` stage) at brot 8: 40 stages x 20 LM steps, error-aware snapping `aware 2`, mu 6e-6, fp32 CG 44 iterations | grid err2 20.339 mHa, lam_h2 135.1: infeasible alone |
-| 5 polish | hard-grid word descent of the LMQ grid with GPU weight refits (`polish` stage, `--brot 8`, driver defaults: `--gp-rounds 8`, radius 1, refit 20, CG 40, mu 0, min gain 1e-3 mHa); ran on the Spark CPU, ~48 min | per round 19.781, 19.525, 19.356, 19.233, ... -> `grid_b8_pol.npz`: err2 18.931 mHa, lam_h2 138.2 |
-| 6 table | compact table (`table` stage: `scripts/dfthcsos_compact_table.py`, official `evaluate`), on x86 (MS-A2), from `grid_b8_pol.npz` | `table_b8_pol.npz` (94b2443c...): error_1 11.396, error_2 18.931 mHa, Lambda 291.29, predicted 4.6976x |
+| 5 polish | hard-grid word descent of the LMQ grid with GPU weight refits (`polish` stage, `--brot 8`, driver defaults: `--gp-rounds 8`, radius 1, refit 20, CG 40, mu 0, min gain 1e-3 mHa); moves words on the LMQ grid's 1,677 rows; ran on the Spark CPU, ~48 min | per round 19.781, 19.525, 19.356, 19.233, ... -> `grid_b8_pol.npz`: err2 18.931 mHa, lam_h2 138.2 |
+| 6 table | copy the run's grids (`grid_b8_pol.npz`, `grid_b8.npz`) from the GPU host to the x86 host (or share the filesystem; the sha256 must match on both hosts), then the compact table (`table` stage: `scripts/dfthcsos_compact_table.py`, official `evaluate`) on x86 (MS-A2), from `grid_b8_pol.npz` | `table_b8_pol.npz` (94b2443c...): error_1 11.396, error_2 18.931 mHa, Lambda 291.29, predicted 4.6976x |
 | 7 generate | `python tasks/dfthcsos/generate.py --factorization table_b8_pol.npz --brot 8 --batch-size auto --ancillas auto --gauge global --kickmix official --salts ",noetl-s1,noetl-s2" --data-dir <data>` | J 13 / ancilla budget 13 / K 6, T 29,693, Q 495, score 713,403,073.516115 = 4.7037x (3 salts) |
 
 With the GPU sweep driver in main (`scripts/dfthcsos_gpu_sweep.py`, PR #55; `$SEED` is the C30
 65-group seed, `$RUNS` a directory outside the repository; set `DATA` (or `VQCC_DATA_DIR`) to the
 competition data directory, or add `--data-dir <data>` to every command, since the fit, `lmq`,
-`polish` and `table` stages load their target from it; the `lmq` and `polish` stages use
+`polish` and `table` stages load their target from it; `generate.py` reads `VQCC_DATA_DIR` (not
+`DATA`), so step 7 passes `--data-dir "$DATA"`; the `lmq` and `polish` stages use
 `vqcc.dfthcsos_compact.lm_quantize` and `vqcc/dfthcsos_polish.py`, both in main). The commands
 run one after another:
 
@@ -105,14 +106,20 @@ python scripts/dfthcsos_gpu_sweep.py --shape 13,129,44 --src $SEED --out $RUNS/1
 # step 5: hard-grid polish of grid_b8.npz (driver defaults) -> grid_b8_pol.npz
 python scripts/dfthcsos_gpu_sweep.py --shape 13,129,44 --src $SEED --out $RUNS/13_Lm5 \
     --stages polish --brot 8
-# step 6, on an x86 host (official kickmix): a table per grid present; the headline is
+# step 6, on an x86 host (official kickmix).  First bring the run's grids over from the GPU
+# host ("spark" here; or use a shared filesystem); the sha256 of grid_b8_pol.npz must match
+# on both hosts
+mkdir -p $RUNS/13_Lm5 && rsync -a spark:$RUNS/13_Lm5/grid_b8_pol.npz \
+    spark:$RUNS/13_Lm5/grid_b8.npz $RUNS/13_Lm5/
+sha256sum $RUNS/13_Lm5/grid_b8_pol.npz   # compare with the same command on the GPU host
+# then a table per grid present; the headline is
 # $RUNS/13_Lm5/table_b8_pol.npz (table_b8.npz, from the unpolished grid, is infeasible)
 python scripts/dfthcsos_gpu_sweep.py --shape 13,129,44 --src $SEED --out $RUNS/13_Lm5 \
     --stages table --brot 8
-# step 7, on the x86 host
+# step 7, on the x86 host (generate.py reads VQCC_DATA_DIR, not DATA: pass --data-dir)
 python tasks/dfthcsos/generate.py --factorization $RUNS/13_Lm5/table_b8_pol.npz --brot 8 \
     --batch-size auto --ancillas auto --gauge global --kickmix official \
-    --salts ",noetl-s1,noetl-s2"
+    --salts ",noetl-s1,noetl-s2" --data-dir "$DATA"
 ```
 
 Reproducibility, honestly:

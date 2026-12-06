@@ -3,10 +3,10 @@
 
 Uses the compact-factorization code (``vqcc/dfthcsos_compact.py``: ``merge_init``,
 ``solve_core``, ``offsets_from``; ``scripts/dfthcsos_compact_table.py``) and
-``vqcc/dfthcsos_gpu.py``.  The ``lmq`` and ``polish`` stages also need research APIs that are
-not on main (``dfthcsos_compact.lm_quantize`` and the hard-grid module
-``vqcc/dfthcsos_polish.py`` of the b8 research branch): run them in a research tree that has
-them; elsewhere they stop with a clear error (see :func:`research_api`).  Stages (each
+``vqcc/dfthcsos_gpu.py``.  The ``lmq`` and ``polish`` stages also use
+``dfthcsos_compact.lm_quantize`` and the hard-grid module ``vqcc/dfthcsos_polish.py``, both in
+main; :func:`research_api` is a compatibility check for older trees without them, where those
+stages stop with a clear error before any long fit.  Stages (each
 resumable from the files in ``--out``):
 
 ``init``   merge-before-drop init of ``--shape`` from ``--src`` (CPU), rank-C core solve
@@ -34,10 +34,11 @@ Progress and per-stage numbers (err2, ``lam_h2``, wall time) go to ``<out>/sweep
 derived from competition data.
 
 ``polish`` (between ``lmq`` and ``table``): hard-grid word descent of the LMQ grid
-(``vqcc/dfthcsos_polish.py`` must be in the research tree) with the weight refits on the GPU
--> ``grid_b<brot>_pol.npz``.  ``table`` runs on each grid present (``grid_b<brot>.npz``,
-``grid_b<brot>_pol.npz``) -> ``table_<tag>.npz`` / ``.json``; the official verifier needs
-``kickmix`` (x86 only), so on an aarch64 GPU host run that stage on another machine.
+(``vqcc/dfthcsos_polish.py``, in main) with the weight refits on the GPU; it moves words on
+the LMQ grid's rows -> ``grid_b<brot>_pol.npz``.  ``table`` runs on each grid present
+(``grid_b<brot>.npz``, ``grid_b<brot>_pol.npz``) -> ``table_<tag>.npz`` / ``.json``; the
+official verifier needs ``kickmix`` (x86 only), so on an aarch64 GPU host run that stage on
+another machine (copy the grids there first).
 
 Example: the b8 recipe found by this sweep (official PASS: q1 3.6843x, q2 3.8312x, q3
 3.9009x).  One long fit of shape (16,129,44) from the C30 65-group seed (run ``16_129_44_L``);
@@ -101,12 +102,16 @@ branched from ``fit_1.npz`` (end of phase 1) instead.  The 14_Lm5 commands, in o
 
 The current headline, R=13 table 13_Lm5_pol (official PASS 4.7037x, error_2 18.931 mHa: 1.07
 mHa of margin; see ``tasks/dfthcsos/README.md``), is the 14_Lm5 recipe at shape (13,129,44),
-run sequentially as written (phase 2 capped at 4000 steps, ``fit_2.npz`` copied as the
-branch's ``init.npz``), plus the ``polish`` stage: the branch phase ends at err2 9.696 (lam_h2
-135.3), the LMQ grid at err2 20.339 (lam_h2 135.1) is infeasible alone, and the hard-grid
-polish with the driver defaults (``--gp-rounds 8``, radius 1, refit 20, CG 40, mu 0, min gain
-1e-3) brings it to err2 18.931 (lam_h2 138.2) -> ``table_b8_pol.npz`` (the headline; the table
-stage also writes ``table_b8.npz`` from the infeasible LMQ grid).  The 13_Lm5_pol commands, in
+run sequentially as written (all three phases ran to max_steps, ending at err2 / lam_h2
+10.284 / 484.0, 9.627 / 282.6 and 9.050 / 168.4; ``fit_2.npz``, the phase-2 end state, is
+copied as the branch's ``init.npz``; the 100-step fp64 polish, 9.035 / 167.7 in ``fit.npz``,
+is not used), plus the ``polish`` stage: the branch phase ends (all 1500 steps) at err2 9.696
+(lam_h2 135.3), 9.683 (lam_h2 135.1) after its 60-step fp64 polish, the LMQ grid at err2
+20.339 (lam_h2 135.1) is infeasible alone, and the hard-grid polish with the driver defaults
+(``--gp-rounds 8``, radius 1, refit 20, CG 40, mu 0, min gain 1e-3; it moves words on the
+grid's 1,677 rows) brings it to err2 18.931 (lam_h2 138.2) -> ``table_b8_pol.npz`` (the
+headline, L = 1,753 addresses in its table words; the table stage also writes
+``table_b8.npz`` from the infeasible LMQ grid).  The 13_Lm5_pol commands, in
 order::
 
     export DATA=/path/to/competition/data  # or VQCC_DATA_DIR, or --data-dir on each command
@@ -122,12 +127,18 @@ order::
         --lmq-cg-dtype float32 --lmq-mu 6e-6
     python scripts/dfthcsos_gpu_sweep.py --shape 13,129,44 --src $SEED --out $RUNS/13_Lm5 \\
         --stages polish --brot 8
-    # on an x86 host: the tables, then the official circuit from the polished one
+    # on the x86 host: bring the grids over from the GPU host (or share the filesystem);
+    # the sha256 of grid_b8_pol.npz must match on both hosts
+    mkdir -p $RUNS/13_Lm5 && rsync -a spark:$RUNS/13_Lm5/grid_b8_pol.npz \\
+        spark:$RUNS/13_Lm5/grid_b8.npz $RUNS/13_Lm5/
+    sha256sum $RUNS/13_Lm5/grid_b8_pol.npz  # compare with the GPU host
+    # the tables, then the official circuit from the polished one (generate.py reads
+    # VQCC_DATA_DIR, not DATA, hence --data-dir)
     python scripts/dfthcsos_gpu_sweep.py --shape 13,129,44 --src $SEED --out $RUNS/13_Lm5 \\
         --stages table --brot 8
     python tasks/dfthcsos/generate.py --factorization $RUNS/13_Lm5/table_b8_pol.npz \\
         --brot 8 --batch-size auto --ancillas auto --gauge global --kickmix official \\
-        --salts ",noetl-s1,noetl-s2"
+        --salts ",noetl-s1,noetl-s2" --data-dir "$DATA"
 
 A plain sweep point::
 
@@ -169,8 +180,9 @@ def lam_h2(w) -> float:
 
 
 def research_api(module: str, name: str | None = None, *, stage: str):
-    """``vqcc.<module>`` (or its attribute ``name``) for a stage that needs a research API that
-    may be missing from this tree; SystemExit with a clear message when it is."""
+    """``vqcc.<module>`` (or its attribute ``name``) for a stage that needs it: a
+    compatibility check for older trees that lack the API (both users are in main); SystemExit
+    with a clear message when it is missing."""
 
     import importlib
 
@@ -558,7 +570,7 @@ class Run:
         self.log(f"{key}: {json.dumps(self.res[key], default=float)}")
 
     def stage_polish(self):
-        """Hard-grid word descent (``vqcc.dfthcsos_polish``, when present in the research tree)
+        """Hard-grid word descent (``vqcc.dfthcsos_polish``, in main)
         of the LMQ grid ``grid_b<brot>.npz`` with the weight refits on the GPU
         -> ``grid_b<brot>_pol.npz`` (the table stage turns it into a table)."""
 
@@ -658,7 +670,7 @@ def main(argv=None) -> int:
     for s in stages:
         if s not in STAGES:
             raise SystemExit(f"unknown stage {s}")
-    # stages that need research APIs missing from this tree fail now, not after a long fit
+    # on an older tree without these APIs, the stages that need them fail now, not after a long fit
     if "lmq" in stages and not (run.out / f"grid_b{args.brot}.npz").exists():
         research_api("dfthcsos_compact", "lm_quantize", stage="lmq")
     if "polish" in stages and not (run.out / f"grid_b{args.brot}_pol.npz").exists():

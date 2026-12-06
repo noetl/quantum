@@ -213,23 +213,24 @@ submitted to Kaggle).** Headline: GPU-fit table **13_Lm5_pol**, **4.7037x** (loc
 (13,129,44) (13 groups), same brot 8 and loader; the 14_Lm5 recipe (PR #60) at R=13, run
 sequentially, plus the hard-grid polish: GPU LM fits on the DGX Spark with the sweep driver
 (`scripts/dfthcsos_gpu_sweep.py`, PR #55): run "13_129_44" from the C30 65-group seed (init
-err2 977.6 mHa), fp32 CG, phases `0:5000,1e-7:3000,5e-7:4000` (phase 0 ~10.38 mHa at the step
-4700 log line; `fit.npz` after the 100 fp64 polish steps: err2 9.035, lam_h2 167.7); the
-phase-2 end state `fit_2.npz` is copied as the `init.npz` of branch run "13_Lm5": one phase
-`6e-6:1500` + 60 fp64 polish steps (err2 9.696, lam_h2 135.3); LM row quantization at brot 8
+err2 977.6 mHa), fp32 CG, phases `0:5000,1e-7:3000,5e-7:4000`, each run to max_steps (phase
+ends: err2 10.284 / lam_h2 484.0, 9.627 / 282.6, 9.050 / 168.4; the 100 fp64 polish steps then
+give 9.035 / 167.7 in `fit.npz`, not used); the phase-2 end state `fit_2.npz` (9.050 / 168.4)
+is copied as the `init.npz` of branch run "13_Lm5": one phase `6e-6:1500` (all 1500 steps,
+phase end err2 9.696, lam_h2 135.3) + 60 fp64 polish steps (err2 9.683, lam_h2 135.1); LM row quantization at brot 8
 on the GPU (40 x 20, aware 2, mu 6e-6, fp32 CG 44: grid err2 20.339 mHa, lam_h2 135.1,
 infeasible alone); then the `polish` stage (hard-grid word descent with GPU weight refits,
 driver defaults: 8 rounds, radius 1, refit 20, CG 40, mu 0, min gain 1e-3; ~48 min on the
-Spark CPU; 19.781, 19.525, 19.356, 19.233, ... -> grid err2 18.931 mHa, lam_h2 138.2); table
-(x86, `table_b8_pol.npz` sha256 94b2443c..., predicted 4.6976x) + generate (`--gauge global
+Spark CPU; moves words on the LMQ grid's 1,677 rows; 19.781, 19.525, 19.356, 19.233, ... ->
+grid err2 18.931 mHa, lam_h2 138.2); table (x86, `table_b8_pol.npz` sha256 94b2443c..., predicted 4.6976x) + generate (`--gauge global
 --kickmix official`) + official verifier on MS-A2, salts `""`, `noetl-s1`, `noetl-s2` all
-PASS, `official_full: true`: J 13 / ancilla budget 13 / K 6, L 1,753 rows, error_1 11.396,
-error_2 18.931 mHa (1.07 mHa of margin, against 0.89 for 14_Lm5), E_gap 4.0829, Lambda 291.29
+PASS, `official_full: true`: J 13 / ancilla budget 13 / K 6, L = 1,753 addresses (table
+words), error_1 11.396, error_2 18.931 mHa (1.07 mHa of margin, against 0.89 for 14_Lm5), E_gap 4.0829, Lambda 291.29
 -> 290.54 (gauge), lambda_eff 48.5373, T 29,693 (angles 20,892 + heuristic 8,801), Q 495,
 score 713,403,073.516115. `submission_sha256`
 924f7705be895b3cb48721cacddc1a61518caa2f8cfb8155ea7b8cc9d1a3f8c8 (generated and verified with
 code = main `c7660c9`, the same dfthcsos code as `1153900`; fp32 GPU fits are not bit-exact,
-generate is deterministic from the table). R=13 wins on T (31,666 -> 29,693: rows 1,882 ->
+generate is deterministic from the table). R=13 wins on T (31,666 -> 29,693: addresses 1,882 ->
 1,753, heuristic 9,226 -> 8,801) at a similar lambda_eff (48.54 vs 48.37); unpolished its b8
 grid is 0.34 mHa over the limit, the hard-grid polish recovers 1.4 mHa for +2.3% Lambda_h2.
 R=12 stays infeasible (penalised noise 22.3 mHa); (14,129,36) was also tested (grid err2 20.889
