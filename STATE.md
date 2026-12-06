@@ -141,8 +141,10 @@ shot is a value error.  Circuit sha256
 round 4; 7.6776x with dfthcsos brot 8 GPU table q2 3.8312x, PR #56, the main headline from
 PR #56 until PR #58, submitted as Kaggle submission 5; 7.7555x with the GPU table Lm5
 3.9490x, PR #58, merged (main `c027669`), submitted as Kaggle submission 6 (ref 59399693, public 7.76736); 8.0558x with the R=14 GPU table 14_Lm5 4.4257x, PR #60,
-merged (main `1153900`), submitted as Kaggle submission 7 (ref 59403585, public 8.06809) (8.0512x with the first R=14 table b6 4.4181x); 7.3936x with the CPU-reproducible path
-3.4215x).
+merged (main `1153900`), submitted as Kaggle submission 7 (ref 59403585, public 8.06809) (8.0512x with the first R=14 table b6 4.4181x); 8.2853x with 14_Lm5 and dqi round 6
+11.5883x, PR #62, merged (main `c7660c9`), submitted as Kaggle submission 8 (ref 59414237, public 8.29796); 8.4553x with the R=13 table 13_Lm5_pol 4.7037x and
+dqi round 6, branch `feat/dfthcsos-r13-b8`, not yet submitted to Kaggle; 7.3936x with the
+CPU-reproducible path 3.4215x).
 
 ## Original dfthcsos generator (merged to main in PR #40)
 
@@ -206,8 +208,40 @@ baseline shape's (59.6 vs 48.3), but T drops from 64,276 to 37,942. Geometric me
 11.0899x (PR #48, merged) and dqi 9.5070x (PR #49, merged): **5.7963x** (local calculation = cbrt(11.0899 x
 9.5070 x 1.8471); before PR #50: 5.3578x).
 
-**dfthcsos compact brot 8 at R=14 (PR #60, merged, main `1153900`, docs only; submitted as
-Kaggle submission 7, ref 59403585, public 8.06809; also in submission 8, ref 59414237).** Headline: GPU-fit table **14_Lm5**, **4.4257x** (local). Shape
+**dfthcsos compact brot 8 at R=13 (branch `feat/dfthcsos-r13-b8`, docs only; not yet
+submitted to Kaggle).** Headline: GPU-fit table **13_Lm5_pol**, **4.7037x** (local). Shape
+(13,129,44) (13 groups), same brot 8 and loader; the 14_Lm5 recipe (PR #60) at R=13, run
+sequentially, plus the hard-grid polish: GPU LM fits on the DGX Spark with the sweep driver
+(`scripts/dfthcsos_gpu_sweep.py`, PR #55): run "13_129_44" from the C30 65-group seed (init
+err2 977.6 mHa), fp32 CG, phases `0:5000,1e-7:3000,5e-7:4000`, each run to max_steps (phase
+ends: err2 10.284 / lam_h2 484.0, 9.627 / 282.6, 9.050 / 168.4; the 100 fp64 polish steps then
+give 9.035 / 167.7 in `fit.npz`, not used); the phase-2 end state `fit_2.npz` (9.050 / 168.4)
+is copied as the `init.npz` of branch run "13_Lm5": one phase `6e-6:1500` (all 1500 steps,
+phase end err2 9.696, lam_h2 135.3) + 60 fp64 polish steps (err2 9.683, lam_h2 135.1); LM row quantization at brot 8
+on the GPU (40 x 20, aware 2, mu 6e-6, fp32 CG 44: grid err2 20.339 mHa, lam_h2 135.1,
+infeasible alone); then the `polish` stage (hard-grid word descent with GPU weight refits,
+driver defaults: 8 rounds, radius 1, refit 20, CG 40, mu 0, min gain 1e-3; ~48 min on the
+Spark CPU; moves words on the LMQ grid's 1,677 rows; 19.781, 19.525, 19.356, 19.233, ... ->
+grid err2 18.931 mHa, lam_h2 138.2); table (x86, `table_b8_pol.npz` sha256 94b2443c..., predicted 4.6976x) + generate (`--gauge global
+--kickmix official`) + official verifier on MS-A2, salts `""`, `noetl-s1`, `noetl-s2` all
+PASS, `official_full: true`: J 13 / ancilla budget 13 / K 6, L = 1,753 addresses (table
+words), error_1 11.396, error_2 18.931 mHa (1.07 mHa of margin, against 0.89 for 14_Lm5), E_gap 4.0829, Lambda 291.29
+-> 290.54 (gauge), lambda_eff 48.5373, T 29,693 (angles 20,892 + heuristic 8,801), Q 495,
+score 713,403,073.516115. `submission_sha256`
+924f7705be895b3cb48721cacddc1a61518caa2f8cfb8155ea7b8cc9d1a3f8c8 (generated and verified with
+code = main `c7660c9`, the same dfthcsos code as `1153900`; fp32 GPU fits are not bit-exact,
+generate is deterministic from the table). R=13 wins on T (31,666 -> 29,693: addresses 1,882 ->
+1,753, heuristic 9,226 -> 8,801) at a similar lambda_eff (48.54 vs 48.37); unpolished its b8
+grid is 0.34 mHa over the limit, the hard-grid polish recovers 1.4 mHa for +2.3% Lambda_h2.
+R=12 stays infeasible (penalised noise 22.3 mHa); (14,129,36) was also tested (grid err2 20.889
+mHa, infeasible), not a candidate. Geometric mean with invsqrt 11.0899x (PR #48) and dqi
+11.5883x (round 6, PR #62): **8.4553x** (local calculation = cbrt(11.0899 x 11.5883 x 4.7037);
+before: 8.2853x on main `c7660c9` with 14_Lm5 (Kaggle submission 8, ref 59414237, public 8.29796); 8.0558x with 14_Lm5 and dqi round 5, submitted
+as Kaggle submission 7, ref 59403585, public 8.06809).
+Details: `tasks/dfthcsos/README.md`, "Headline result".
+
+**Before the R=13 table: dfthcsos compact brot 8 at R=14 (PR #60, merged, main `1153900`, docs only; submitted as
+Kaggle submission 7, ref 59403585, public 8.06809; also in submission 8, ref 59414237).** GPU-fit table **14_Lm5**, **4.4257x** (local). Shape
 (14,129,44) (14 groups instead of 16), same brot 8 and loader; GPU LM fits on the DGX Spark with
 the sweep driver (`scripts/dfthcsos_gpu_sweep.py`, PR #55): run "14_129_44" from the C30
 65-group seed, fp32 CG, phases `0:5000,1e-7:3000,5e-7:6000` (phase 0: err2 8.825 mHa, lam_h2
@@ -230,7 +264,7 @@ about 19.9 mHa (unpenalised R=14) to about 17.1 mHa in quadrature, just under th
 limit. Historical round-5 combination (main `1153900`): geometric mean with invsqrt 11.0899x (PR #48) and dqi round 5 10.6517x (PR #53): **8.0558x**
 (local calculation = cbrt(11.0899 x 10.6517 x 4.4257); submitted as Kaggle submission 7, ref 59403585, public 8.06809; before: 8.0512x with b6, not submitted;
 7.7555x with Lm5, PR #58, submitted as Kaggle submission 6 (ref 59399693, public 7.76736); 7.6776x with q2, submitted as Kaggle submission 5, public 7.68938). Current main `c7660c9` (PR #62): invsqrt 11.0899x, dqi round 6 11.5883x, dfthcsos 14_Lm5 4.4257x = **8.2853x** local (Kaggle submission 8, ref 59414237, public 8.29796).
-Details: `tasks/dfthcsos/README.md`, "Headline result".
+Superseded by 13_Lm5_pol above (the README keeps its recipe in the lineage).
 
 **Before the R=14 table: dfthcsos compact brot 8 Lm5 (PR #58, merged; submitted as Kaggle submission 6 (ref 59399693, public 7.76736)).** GPU-fit table **Lm5**, **3.9490x** (local). Same (16,129,44) shape and
 loader; one GPU LM fit on the DGX Spark (PR #52 engine, GPU sweep driver
@@ -254,7 +288,8 @@ The Lm5 table (3.9490x, 7.7555x) was submitted as Kaggle submission 6 (ref 59399
 the same R=16 fit family (all official PASS at 3 salts): q1 3.6843x (mu 1e-7), q2 3.8312x
 (5e-7), m2 3.9009x (2e-6), m5 3.9424x (6e-6 on the m2 fit), Lm5 3.9490x; it levels off near
 3.95x at R=16. R=12 is not viable at b8 (penalised quantization noise 22.3 mHa); R=14 is
-viable only with the strong mu 6e-6 penalty (b6, then 14_Lm5 above).
+viable only with the strong mu 6e-6 penalty (b6, then 14_Lm5 above); R=13 only with the
+penalty plus the hard-grid polish (13_Lm5_pol above).
 
 **Before PR #58: dfthcsos compact brot 8 q2 (PR #56, merged; submitted in Kaggle submission 5, ref
 59396549, public 7.68938).** GPU-fit table **q2**, **3.8312x** (local). Same (16,129,44) shape and loader; one GPU LM fit on the DGX Spark
@@ -282,7 +317,8 @@ E_gap 4.0865, gauge accepted (Lambda 381.01), lambda_eff 55.654, T 35,600, Q 495
 cf686021a932a032a7eef1fe017ad898c4581dc35b0c2210c9defb26f8b16612 (polished table sha256
 836cda94...; steps D-F bit-exact from the recorded step-C state, A-C a recipe). Geometric mean
 with invsqrt 11.0899x (PR #48) and dqi round 5 10.6517x (PR #53), historical round-5 combination: 7.3936x (local
-calculation = cbrt(11.0899 x 10.6517 x 3.4215)). Current main `c7660c9` (PR #62): 8.2853x local (invsqrt 11.0899x, dqi round 6 11.5883x, dfthcsos 14_Lm5 4.4257x, Kaggle submission 8, ref 59414237, public 8.29796); main `1153900` (PR #60, historical round-5 dqi): 8.0558x local (invsqrt
+calculation = cbrt(11.0899 x 10.6517 x 3.4215)). Current main `c7660c9` (PR #62): 8.2853x local (invsqrt 11.0899x, dqi round 6 11.5883x, dfthcsos 14_Lm5 4.4257x, Kaggle submission 8, ref 59414237, public 8.29796); this branch: 8.4553x
+(dfthcsos 13_Lm5_pol 4.7037x, not yet submitted to Kaggle); main `1153900` (PR #60, historical round-5 dqi): 8.0558x local (invsqrt
 11.0899x, dqi round 5 10.6517x, dfthcsos 14_Lm5 4.4257x, Kaggle submission 7, public 8.06809; b6 4.4181x gave 8.0512x); main `c027669` (PR #58): 7.7555x with Lm5 3.9490x, Kaggle submission 6, public 7.76736;
 from PR #56 until PR #58 (main `fa23328`): 7.6776x with q2 3.8312x; before PR #56: 6.0202x
 with 1.8471x.
