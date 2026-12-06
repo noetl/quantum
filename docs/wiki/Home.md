@@ -6,11 +6,11 @@ Home for the NoETL entry in
 > **Status, 2026-11-20:** our optimizer scores ≈ 1.0013 (invsqrt 1.0039×,
 > Kaggle-measured; dqi and dfthcsos at reference). The portfolio pipeline
 > wraps other authors' public circuits for ≈ 28× (ranking only, not
-> prize-eligible). Submission status: account `kadyapam` has 16 submissions: 8 in October from public notebooks, made by Dimitri outside this repo (best 21.37712, Kaggle), and 8 in December of this repo's original-generator packages (refs 59333805, 59366385, 59381997, 59386615, 59396549, 59399693, 59403585, 59414237; best December submission: submission 8, ref 59414237, public score 8.29796; previous best 8.06809, submission 7). The Track A and Track B packages have not been submitted. Dashboard: **[Status](Status)** ·
+> prize-eligible). Submission status: account `kadyapam` has 17 submissions: 8 in October from public notebooks, made by Dimitri outside this repo (best 21.37712, Kaggle), and 9 in December of this repo's original-generator packages (refs 59333805, 59366385, 59381997, 59386615, 59396549, 59399693, 59403585, 59414237, 59417397; best December submission: submission 9, ref 59417397, public score PUBLIC_SCORE_PENDING; previous best 8.29796, submission 8). The Track A and Track B packages have not been submitted. Dashboard: **[Status](Status)** ·
 > [Current Problems](Current-Problems) · [Decisions Log](Decisions-Log).
 > Canonical source: [`STATE.md`](https://github.com/noetl/quantum/blob/main/STATE.md).
 >
-> Submission status updated 2026-12-06 (UTC), as of submission 8: see the Kaggle submissions table in [Status](Status#kaggle-submissions) and STATE.md.
+> Submission status updated 2026-12-06 (UTC), as of submission 9: see the Kaggle submissions table in [Status](Status#kaggle-submissions) and STATE.md.
 
 This wiki matches this tree: verifier JSON score parsing, the default local CLI run (`tests/test_playbook_cli.py`, eleven steps), and the per-task optimization loop (`playbooks/vqcc_optimize.yaml`).
 The spec contract is `specs/001-noetl-pipeline/spec.md` at main
@@ -79,7 +79,7 @@ adds Toffolis is not written.
 
 - Only one measured improvement on the Kaggle reference circuits: invsqrt
   (v9). dqi and dfthcsos have no kept candidate. See [Status](Status).
-- The original-generator packages were submitted eight times (refs 59333805, 59366385, 59381997, 59386615, 59396549, 59399693, 59403585, 59414237, see [Status](Status#kaggle-submissions)); the Track A and Track B packages were not. The notebook is private.
+- The original-generator packages were submitted nine times (refs 59333805, 59366385, 59381997, 59386615, 59396549, 59399693, 59403585, 59414237, 59417397, see [Status](Status#kaggle-submissions)); the Track A and Track B packages were not. The notebook is private.
 - FR-006, FR-007, and FR-008 were clarified on 2026-12-02 from the official verifiers (FR-008 with a residual: the aggregate is Kaggle's hosted metric, not in the dataset).
 - The committed experiments table has no LB numbers.
 
