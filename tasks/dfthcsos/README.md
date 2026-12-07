@@ -31,7 +31,7 @@ Givens 2,250), Q_total 495 (persistent 191, temporary 304, as on the CPU path); 
 713,403,073.516115 = 4.7037x** the reference (ratio 4.703652; before: 4.4257x with the R=14 table
 14_Lm5, PR #60, main `1153900`, Kaggle submission 7 (ref 59403585, public 8.06809) and again in submission 8 (ref 59414237);
 4.4181x with the first R=14 table b6; 3.9490x with the R=16 table Lm5, PR #58; 3.8312x with q2, PR #56; CPU
-path 3.4215x). Merged in PR #64 (main `78ac785`), submitted as Kaggle submission 9 (ref 59417397, public 8.46819, `submission_sha256` `924f7705...a3f8c8`); Kaggle submission 7 (ref 59403585, main `1153900`,
+path 3.4215x). Merged in PR #64 (main `78ac785`), submitted as Kaggle submission 9 (ref 59417397, public 8.46819, `submission_sha256` `924f7705...a3f8c8`) and again in submission 10 (ref 59506528, main `a5edbc7`, public 8.46512, same `submission_sha256`); Kaggle submission 7 (ref 59403585, main `1153900`,
 public 8.06809) used the 14_Lm5 table, 4.4257x, and so did submission 8 (ref 59414237, main `c7660c9`,
 public 8.29796, unchanged `submission_sha256` `b0d32a20...6fead1`, with dqi round 6: local geomean
 8.2853x); submission 6 (ref 59399693, main c027669, public
@@ -40,8 +40,8 @@ q2 table, 3.8312x. Floors: Lambda > 49, E_gap > 3.914898, error_2 < 20 mHa. **er
 mHa of margin** (18.931 against 20), against 0.89 mHa for 14_Lm5, 0.54 for b6, 3.9 for Lm5 (R=16)
 and 0.69 on the CPU path.
 Geometric mean with invsqrt 11.0899x (PR #48) and dqi 11.5883x (round 6, PR
-#62, merged, main `c7660c9`): **8.4553x** on current main `78ac785` (local calculation = cbrt(11.0899 x 11.5883 x 4.7037);
-merged in PR #64 (main `78ac785`), submitted as Kaggle submission 9 (ref 59417397, public 8.46819); before: 8.2853x on main `c7660c9` with 14_Lm5 4.4257x and dqi round
+#62, merged, main `c7660c9`): **8.4553x** on main `78ac785` (local calculation = cbrt(11.0899 x 11.5883 x 4.7037);
+merged in PR #64 (main `78ac785`), submitted as Kaggle submission 9 (ref 59417397, public 8.46819); current main `a5edbc7` with dqi Chien skip 11.6289x (PR #66): 8.4652x local, Kaggle submission 10 (ref 59506528, public 8.46512); before: 8.2853x on main `c7660c9` with 14_Lm5 4.4257x and dqi round
 6, Kaggle submission 8 (ref 59414237, public 8.29796); 8.0558x with 14_Lm5 and dqi round 5 10.6517x, PR #60, main `1153900`, submitted as Kaggle
 submission 7, public 8.06809; 8.0512x with b6 4.4181x, not submitted; 7.7555x with Lm5 3.9490x,
 PR #58, main `c027669`, submitted as Kaggle submission 6 (public 7.76736); 7.6776x with q2
@@ -173,7 +173,7 @@ Lambda_h2 385.28 -> 368.05 (accepted), Lambda 381.0095, lambda_eff 55.6536; T_to
 `submission_sha256` cf686021a932a032a7eef1fe017ad898c4581dc35b0c2210c9defb26f8b16612,
 `submitted_weights_sha256` 37a3c989aae6a547d215a1e714fe5bef30c696008db16474f078e70866e0c654.
 Historical (round-5 dqi era): geometric mean with invsqrt 11.0899x (PR #48) and dqi round 5 10.6517x (PR #53): **7.3936x** (local
-calculation = cbrt(11.0899 x 10.6517 x 3.4215); before PR #56: 6.0202x with 1.8471x). Main `c7660c9` / Kaggle submission 8 (PR #62) used dfthcsos 14_Lm5 4.4257x and dqi round 6 11.5883x (geomean 8.2853x, public 8.29796); current main `78ac785` uses invsqrt 11.0899x, dqi round 6 11.5883x and the R=13 table 13_Lm5_pol 4.7037x = 8.4553x (merged in PR #64 (main `78ac785`), submitted as Kaggle submission 9 (ref 59417397, public 8.46819)); see "Headline result".
+calculation = cbrt(11.0899 x 10.6517 x 3.4215); before PR #56: 6.0202x with 1.8471x). Main `c7660c9` / Kaggle submission 8 (PR #62) used dfthcsos 14_Lm5 4.4257x and dqi round 6 11.5883x (geomean 8.2853x, public 8.29796); main `78ac785` uses invsqrt 11.0899x, dqi round 6 11.5883x and the R=13 table 13_Lm5_pol 4.7037x = 8.4553x (merged in PR #64 (main `78ac785`), submitted as Kaggle submission 9 (ref 59417397, public 8.46819)); current main `a5edbc7` has dqi 11.6289x, 8.4652x local (Kaggle submission 10 (ref 59506528, public 8.46512)); see "Headline result".
 
 What changed against brot 10: (1) the LM fit continues with an LCU-norm penalty (lower Lambda
 and lower quantization sensitivity); (2) the rows are snapped to the 8-bit grid progressively

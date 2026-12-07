@@ -1,6 +1,6 @@
 # Handover: noetl/quantum VQCC optimization loop
 
-Refreshed 2026-11-18 (UTC), main `3e6626f`. Submission status updated 2026-12-06 (UTC), as of submission 9: see the Kaggle submissions table in docs/wiki/Status.md and STATE.md. **Current scores, what has been
+Refreshed 2026-11-18 (UTC), main `3e6626f`. Submission status updated 2026-12-07 (UTC), as of submission 10 (public score 8.46512; the public high-water mark remains submission 9, 8.46819): see the Kaggle submissions table in docs/wiki/Status.md and STATE.md. **Current scores, what has been
 ruled out and the real remaining headroom are in [STATE.md](STATE.md), the
 single source of truth.** This file is the operating manual: rules, the Kaggle
 notebook, and how to run a round. Read `STATE.md` first, then this file, then
@@ -48,7 +48,7 @@ Each round:
   - before the **first-ever** submission, show the owner the package contents
     and the measured scores in one message.
 
-  Submission status: the account has 17 submissions (best 21.37712, Kaggle). The 8 October submissions were made by Dimitri outside this repo; the 9 December submissions are this repo's original-generator circuits, listed under "Kaggle submissions" in <https://github.com/noetl/quantum/wiki/Status>. The Track A and Track B packages have not been submitted. See STATE.md.
+  Submission status: the account has 18 submissions (best 21.37712, Kaggle). The 8 October submissions were made by Dimitri outside this repo; the 10 December submissions are this repo's original-generator circuits, listed under "Kaggle submissions" in <https://github.com/noetl/quantum/wiki/Status>. The Track A and Track B packages have not been submitted. See STATE.md.
 - A candidate is kept only if the official verifier returns `PASS` and the JSON
   `score` is strictly lower. Never claim a score that a Kaggle run did not
   measure.
