@@ -12,6 +12,7 @@ used instead. That local check is not reported as a remote validation.
 from __future__ import annotations
 
 import json
+import socket
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -77,12 +78,20 @@ def validate_yaml(text: str, timeout: float = 60) -> dict:
         }
     except urllib.error.URLError as exc:
         return {"_remote": False, "_http_status": None, "error": str(exc.reason), "valid": None}
+    except (TimeoutError, socket.timeout) as exc:
+        # A timeout while reading the response is not wrapped in URLError.
+        return {"_remote": False, "_http_status": None, "error": f"timeout: {exc}", "valid": None}
 
 
 def is_accepted(remote: dict) -> bool:
-    """True only when the live API says the playbook is valid and would run."""
+    """True only when the live API answered 200 that it is valid and would run."""
 
-    return remote.get("valid") is True and remote.get("execute_verdict") == "accept"
+    return (
+        remote.get("_remote") is True
+        and remote.get("_http_status") == 200
+        and remote.get("valid") is True
+        and remote.get("execute_verdict") == "accept"
+    )
 
 
 def schema_drift_warning(live_digest: str | None) -> str | None:
