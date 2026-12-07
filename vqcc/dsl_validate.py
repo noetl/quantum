@@ -12,6 +12,7 @@ used instead. That local check is not reported as a remote validation.
 from __future__ import annotations
 
 import json
+import socket
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -20,16 +21,21 @@ API_VERSION_URL = "https://noetl.ai/api/dsl/version"
 API_VALIDATE_URL = "https://noetl.ai/api/dsl/validate"
 USER_AGENT = "noetl-quantum-dsl-client/1.0"
 
-# Inspected 2026-11-08 from GET /api/dsl/version and /dsl/source.json.
-# Live POST /api/dsl/validate schema_digest on 2026-11-13.
-# GET /api/dsl/version reported server 3.161.2. The validate body omitted
-# server_version. The previous pin (sha256:29b2831f…b1c4be) was the
-# 2026-11-11 digest on server 3.156.2. The pin before that
-# (sha256:de6519f1…ab9ad6) was the 3.156.1 / 3.153.0 digest.
-# GET /schema/v2/playbook.schema.json is unchanged; this digest is the
-# /api/dsl/schema document the validate response reports.
+# The last schema digest someone reviewed. Drift from it is a warning, not a
+# failure: the server publishes new digests for changes that do not affect our
+# playbooks. Rejection (valid / execute_verdict) is what fails the checks.
+#
+# Refreshed 2026-12-07: POST /api/dsl/validate accepted all of playbooks/*.yaml
+# (server 4.9.0), and this digest is the sha256 of GET /api/dsl/schema. The
+# previous pin was sha256:25071111…8b372c (2026-11-13, server 3.161.2). Older
+# pins are listed in docs/dsl/README.md.
+#
+# To refresh: run `python3 scripts/validate_playbooks.py`; if every playbook is
+# accepted, compare GET /api/dsl/schema with docs/dsl/playbook.schema.json for
+# changes that touch what we use, then copy live_version.schema_digest here and
+# into docs/dsl/README.md with the date.
 EXPECTED_SCHEMA_DIGEST = (
-    "sha256:25071111774314cbf0c83ee9925b53701c2228232574bda3b13b1e27d58b372c"
+    "sha256:b0d8fe8abbb65aea7ee414b19df1c8d518390a48c8f8493d5a64c17afa3e6d08"
 )
 SERVER_COMMIT = "5cf0712da626a28af9f73f833d48d7c6e5c13140"
 SERVER_VERSION = "3.153.0"
@@ -72,6 +78,32 @@ def validate_yaml(text: str, timeout: float = 60) -> dict:
         }
     except urllib.error.URLError as exc:
         return {"_remote": False, "_http_status": None, "error": str(exc.reason), "valid": None}
+    except (TimeoutError, socket.timeout) as exc:
+        # A timeout while reading the response is not wrapped in URLError.
+        return {"_remote": False, "_http_status": None, "error": f"timeout: {exc}", "valid": None}
+
+
+def is_accepted(remote: dict) -> bool:
+    """True only when the live API answered 200 that it is valid and would run."""
+
+    return (
+        remote.get("_remote") is True
+        and remote.get("_http_status") == 200
+        and remote.get("valid") is True
+        and remote.get("execute_verdict") == "accept"
+    )
+
+
+def schema_drift_warning(live_digest: str | None) -> str | None:
+    """Message when the live schema digest is not the reviewed one, else None."""
+
+    if live_digest == EXPECTED_SCHEMA_DIGEST:
+        return None
+    return (
+        f"NoETL DSL schema drift: live schema_digest {live_digest}, pinned "
+        f"{EXPECTED_SCHEMA_DIGEST}. Not a failure by itself; review and refresh "
+        "the pin (see vqcc/dsl_validate.py)."
+    )
 
 
 def local_semantic_check(text: str) -> dict:
@@ -149,5 +181,5 @@ def validate_playbook_file(path: Path) -> dict:
         "path": str(path),
         "remote": remote,
         "local_semantic": local,
-        "accepted": remote.get("valid") is True,
+        "accepted": is_accepted(remote),
     }
