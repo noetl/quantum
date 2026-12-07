@@ -2,7 +2,8 @@
 """Validate repository playbooks against https://noetl.ai/api/dsl/validate.
 
 Sends only the YAML in playbooks/. Prints the API provenance and exits 1
-when the live API rejects a document. A transport failure is reported as
+when the live API rejects a document (valid or execute_verdict). A changed
+schema digest only prints a warning. A transport failure is reported as
 remote=false and is not described as a successful validation; the local
 semantic check still runs.
 """
@@ -23,6 +24,7 @@ from vqcc.dsl_validate import (  # noqa: E402
     SERVER_COMMIT,
     SERVER_VERSION,
     fetch_version,
+    schema_drift_warning,
     validate_playbook_file,
 )
 
@@ -54,17 +56,22 @@ def main() -> int:
             {
                 "path": path.name,
                 "remote_valid": report["remote"].get("valid"),
+                "execute_verdict": report["remote"].get("execute_verdict"),
                 "remote_http": report["remote"].get("_http_status"),
                 "findings": report["remote"].get("findings"),
                 "error": report["remote"].get("error"),
                 "local_valid": report["local_semantic"]["valid"],
             }
         )
-        if report["remote"].get("valid") is not True:
+        if not report["accepted"]:
             failed = True
         if not report["local_semantic"]["valid"]:
             failed = True
     print(json.dumps({"playbooks": reports}, indent=2))
+    drift = schema_drift_warning(version.get("schema_digest"))
+    if drift and not remote_failed:
+        # "::warning" makes GitHub Actions show this on the run summary.
+        print(f"::warning title=NoETL DSL schema drift::{drift}")
     out = ROOT / "docs" / "dsl" / "last-validation.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(
