@@ -125,6 +125,9 @@ quantum-controlled (`cswap`, controlled `iadd`, `flip_if_less_than(control=)`). 
 only reset freshly allocated ancillas that are exactly |0> by construction (all uncomputation
 is exact).  The circuit has no `Z_POW`.
 
+With `chien_skip > 0` (opt-in, below) there are additionally Z gates on syndrome qubits and
+Chien phase masks conditioned on parities of the `E_j` input bits; no new measurement.
+
 Round 4 (slot-free BM) adds no new kind of measurement.  The replace flag `f` and the push flag
 `s` are computed by a zero test / comparator into fresh qubits and uncomputed by the same
 comparator (they are then exactly |0>; an `HMR` before `free` only satisfies the provenance scan,
@@ -320,6 +323,48 @@ report `params`.
   qubits or more ANDs; 1 Q is worth ~0.07%.
 * Step 0 has `Lam_0 = 1` known, so its d-product could be CNOTs (-42 T, 0.006%): not worth a
   special case.
+
+## Chien skip (opt-in): `chien_skip=70`, `DqiParams(**CHIEN_SKIP)`
+
+Not merged, not submitted, **not the default** (branch `feat/dqi-chien-skip`).  Round 6 with the
+Chien body omitted at positions `J = {0..69}`; the position advances (constant multiplications)
+stay.  `vqcc/dqi_chien_skip.py`.
+
+**Identity.**  `S = H e`, and the 70 x 70 block of `H` on `J` is a scaled Vandermonde matrix, so a
+unique `a` has `(H^T a)_j = M_j` for `j` in `J`.  With `M' = M + H^T a`:
+`<e, M> = <S, a> + <e, M'>` and `M'_J = 0`, for every error `e`, with or without errors on `J`.
+The circuit first applies `(-1)^<S,a>` (Z gates on the syndrome qubits), then scans with `M'_j`.
+`a` and `M'_j` are parities of the `E_0..E_69` bits, computed from 105 8-bit parity tables with
+CNOTs on classical bits; the `E` registers are not modified.  No Toffoli, no qubit.
+
+**What is and is not equal to round 6.**
+* Qubit values: equal on every input (the body is compute / phase / uncompute).
+* Phase: equal on every input the decoder decodes correctly.
+* In general (model-clean rows) the two phases differ by exactly `<S + H ee, a>`, `ee` being the
+  error the scan finds.  So **on inputs the decoder already gets wrong, and on tapes that are not
+  syndromes of <= 35 errors, the phase is not round 6's**.  A wrong decode of `e` fails with
+  probability 1/2 over uniform `M` (0 if `e + ee` lies inside `J`); in round 6 it is 1/2.  The
+  failure rate therefore does not go up, but the two circuits are not shot-for-shot identical,
+  which is why the default is unchanged.
+
+**Measured** (official verifier, MS-A2, `official_full: true`, 2026-12-07,
+`tasks/dqi/generate.py --chien-skip 70`; 102,400 shots per salt):
+
+| salt | status | value / phase errors | Q | T | R | score | ratio |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `""` | PASS | 1 / 0 | 1,048 | 1,598,949 | 1.19673 | 2,101,618,579,823.79 | **11.6289x** |
+| `noetl-s1` | PASS | 0 / 0 | 1,048 | 1,598,949 | 1.19126 | 2,092,010,720,864.72 | 11.6823x |
+| `noetl-s2` | PASS | 0 / 0 | 1,048 | 1,598,949 | 1.19126 | 2,092,010,720,864.72 | 11.6823x |
+
+`dqi.kmb` sha256 `36ea019f1174e0db0be016a11a33d52a6edf8c19d3702bddfa338bd9a5456719`
+(62,091,389 operations, 75,941 classical bits; round 6: 57,068,264 operations).  Redrawing the
+verifier's shots and running the op-program model gives 1 / 0 / 0 model-dirty rows: the one value
+error is the known approximate decoding.  Against round 6 (11.5883x): T -5,600 (70 x 80), +0.35%.
+Geometric mean with invsqrt 11.0899x and dfthcsos 4.7037x: **8.4652x** (local calculation =
+cbrt(11.0899 x 11.6289 x 4.7037); with round 6: 8.4553x).
+
+`DqiParams()` and `DqiParams(**ROUND6)` still write the round-6 `.kmb` byte for byte
+(`371bc572...`).  Tests: `tests/test_dqi_chien_skip.py`.
 
 ## Round 6: peak-qubit shave of pmjb (`pmjb_rev=6`, `pmjb_qcap=1048`, the default)
 
