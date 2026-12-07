@@ -12,17 +12,21 @@ shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures 
 
 ## Result (official verifier, MS-A2, `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`)
 
-| | reference | round 2 | round 3a | round 3b (main 806d75f) | round 4 (main, PR #49) | round 5 (main, PR #53) | **round 6 (main `c7660c9`, PR #62)** |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Q | 1,893 | 2,730 | 2,720 | 2,676 | 1,770 | 1,084 | **1,048** |
-| T (mean Toffoli per shot) | 5,725,109.13 | 916,412 | 728,147 | 637,226 | 676,398 | 1,631,621 | **1,604,549** (static: no data-dependent gate) |
-| value / phase failures per 102,400 shots, salts `""` / `noetl-s1` / `noetl-s2` | | 0 / 0 | 0 / 0 | 0 / 0 | 2 / 5 / 2 value, 0 phase | 0 value; 0 / 1 / 0 phase | **0 value; 1 / 0 / 0 phase** (classified) |
-| score, worst salt | 24,439,466,758,900 | 8,136,222,006,454.6 | 6,417,466,368,792.71 | 5,435,912,212,891.75 | 2,570,675,845,609.32 | 2,294,428,734,636.88 | **2,108,979,079,781.58** (`""`; `noetl-s1` and `noetl-s2`: 2,099,337,571,212.57) |
-| ratio | 1.0 | 3.0038x | 3.8083x | 4.4959x | 9.5070x | 10.6517x | **11.5883x** |
+| | reference | round 2 | round 3a | round 3b (main 806d75f) | round 4 (main, PR #49) | round 5 (main, PR #53) | round 6 (main `c7660c9`, PR #62; previous) | **Chien skip (default; branch `feat/dqi-chien-skip`, not merged)** |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Q | 1,893 | 2,730 | 2,720 | 2,676 | 1,770 | 1,084 | 1,048 | **1,048** |
+| T (mean Toffoli per shot) | 5,725,109.13 | 916,412 | 728,147 | 637,226 | 676,398 | 1,631,621 | 1,604,549 (static: no data-dependent gate) | **1,598,949** (static) |
+| value / phase failures per 102,400 shots, salts `""` / `noetl-s1` / `noetl-s2` | | 0 / 0 | 0 / 0 | 0 / 0 | 2 / 5 / 2 value, 0 phase | 0 value; 0 / 1 / 0 phase | 0 value; 1 / 0 / 0 phase (classified) | **1 / 0 / 0 value; 0 phase** (model-dirty rows) |
+| score, worst salt | 24,439,466,758,900 | 8,136,222,006,454.6 | 6,417,466,368,792.71 | 5,435,912,212,891.75 | 2,570,675,845,609.32 | 2,294,428,734,636.88 | 2,108,979,079,781.58 (`""`; `noetl-s1` and `noetl-s2`: 2,099,337,571,212.57) | **2,101,618,579,823.79** (`""`; `noetl-s1` and `noetl-s2`: 2,092,010,720,864.72) |
+| ratio | 1.0 | 3.0038x | 3.8083x | 4.4959x | 9.5070x | 10.6517x | 11.5883x | **11.6289x** |
+
+**Current default** `dqi.kmb` sha256 `36ea019f1174e0db0be016a11a33d52a6edf8c19d3702bddfa338bd9a5456719`
+(62,091,389 operations), **11.6289x**: round 6 with `chien_skip=70`, see "Chien skip" below for
+the per-salt record.  Previous: round 6, `DqiParams(**ROUND6)` (`generate.py --chien-skip 0`).
 
 Round 6 `dqi.kmb` sha256 `371bc5725a716078b442552b0c8fecad200d0e9c48cfb90bd734e113b2c5ec2f`
-(57,068,264 operations; `official_full: true`, MS-A2, 2026-12-05, default `DqiParams()` =
-`decoder="pmjb"`, `pmjb_m=5`, `pmjb_rev=6`, `pmjb_qcap=1048`).  Same decoding outcome as round 5
+(57,068,264 operations; `official_full: true`, MS-A2, 2026-12-05, then the default `DqiParams()` =
+`decoder="pmjb"`, `pmjb_m=5`, `pmjb_rev=6`, `pmjb_qcap=1048`; now `DqiParams(**ROUND6)`).  Same decoding outcome as round 5
 on every measured shot: on the round-5 rate shots (4 x 10^6, same seeds and rows) round 6 has
 exactly round 5's 7 dirty and 11 clean-wrong rows and equal values on every clean row (see
 "Round 6: equivalence with round 5"; measured, not proven for every row), so the measured failure
@@ -125,7 +129,7 @@ quantum-controlled (`cswap`, controlled `iadd`, `flip_if_less_than(control=)`). 
 only reset freshly allocated ancillas that are exactly |0> by construction (all uncomputation
 is exact).  The circuit has no `Z_POW`.
 
-With `chien_skip > 0` (opt-in, below) there are additionally Z gates on syndrome qubits and
+With `chien_skip > 0` (the default, 70; below) there are additionally Z gates on syndrome qubits and
 Chien phase masks conditioned on parities of the `E_j` input bits; no new measurement.
 
 Round 4 (slot-free BM) adds no new kind of measurement.  The replace flag `f` and the push flag
@@ -324,11 +328,13 @@ report `params`.
 * Step 0 has `Lam_0 = 1` known, so its d-product could be CNOTs (-42 T, 0.006%): not worth a
   special case.
 
-## Chien skip (opt-in): `chien_skip=70`, `DqiParams(**CHIEN_SKIP)`
+## Chien skip: `chien_skip=70` (the default)
 
-Not merged, not submitted, **not the default** (branch `feat/dqi-chien-skip`).  Round 6 with the
-Chien body omitted at positions `J = {0..69}`; the position advances (constant multiplications)
-stay.  `vqcc/dqi_chien_skip.py`.
+Branch `feat/dqi-chien-skip`: not merged, not submitted.  Round 6 with the Chien body omitted at
+positions `J = {0..69}`; the position advances (constant multiplications) stay.
+`vqcc/dqi_chien_skip.py`.  `DqiParams.chien_skip=None` (auto) is 70 on the pmjb rev-6 circuit and
+0 elsewhere (small instances, BM decoders, `ROUND5`); `DqiParams(**ROUND6)` /
+`generate.py --chien-skip 0` writes the round-6 `.kmb` (`371bc572...`) byte for byte.
 
 **Identity.**  `S = H e`, and the 70 x 70 block of `H` on `J` is a scaled Vandermonde matrix, so a
 unique `a` has `(H^T a)_j = M_j` for `j` in `J`.  With `M' = M + H^T a`:
@@ -337,36 +343,41 @@ The circuit first applies `(-1)^<S,a>` (Z gates on the syndrome qubits), then sc
 `a` and `M'_j` are parities of the `E_0..E_69` bits, computed from 105 8-bit parity tables with
 CNOTs on classical bits; the `E` registers are not modified.  No Toffoli, no qubit.
 
-**What is and is not equal to round 6.**
+**What is and is not equal to round 6, and why it is the default.**
 * Qubit values: equal on every input (the body is compute / phase / uncompute).
 * Phase: equal on every input the decoder decodes correctly.
 * In general (model-clean rows) the two phases differ by exactly `<S + H ee, a>`, `ee` being the
   error the scan finds.  So **on inputs the decoder already gets wrong, and on tapes that are not
-  syndromes of <= 35 errors, the phase is not round 6's**.  A wrong decode of `e` fails with
-  probability 1/2 over uniform `M` (0 if `e + ee` lies inside `J`); in round 6 it is 1/2.  The
-  failure rate therefore does not go up, but the two circuits are not shot-for-shot identical,
-  which is why the default is unchanged.
+  syndromes of <= 35 errors, the phase is not round 6's**: the circuits are not shot-for-shot
+  identical.
+* Expected failure probability cannot increase: a wrong decode of `e` fails with probability 1/2
+  over uniform `M` (0 if `e + ee` lies inside `J`), in round 6 with 1/2; value failures are the
+  same rows.  (Confirmed in the Codex review.)
+* This bound is about expectations.  The failure counts at the three official salts are
+  **measured, not proven**: the verifier seeds its shots from the circuit hash, so round 6 and
+  this circuit are scored on different draws.  Total failures per salt are 1 / 0 / 0 for both
+  (at `""`: a value error here, a phase error in round 6).
 
 **Measured** (official verifier, MS-A2, `official_full: true`, 2026-12-07,
-`tasks/dqi/generate.py --chien-skip 70`; 102,400 shots per salt):
+`tasks/dqi/generate.py` with default flags; 102,400 shots per salt):
 
-| salt | status | value / phase errors | Q | T | R | score | ratio |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `""` | PASS | 1 / 0 | 1,048 | 1,598,949 | 1.19673 | 2,101,618,579,823.79 | **11.6289x** |
-| `noetl-s1` | PASS | 0 / 0 | 1,048 | 1,598,949 | 1.19126 | 2,092,010,720,864.72 | 11.6823x |
-| `noetl-s2` | PASS | 0 / 0 | 1,048 | 1,598,949 | 1.19126 | 2,092,010,720,864.72 | 11.6823x |
+| salt | status | value / phase errors | Q | T | R | score | ratio | circuit sha256 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `""` | PASS | 1 / 0 | 1,048 | 1,598,949 | 1.19673 | 2,101,618,579,823.79 | **11.6289x** | `36ea019f1174e0db0be016a11a33d52a6edf8c19d3702bddfa338bd9a5456719` |
+| `noetl-s1` | PASS | 0 / 0 | 1,048 | 1,598,949 | 1.19126 | 2,092,010,720,864.72 | 11.6823x | same |
+| `noetl-s2` | PASS | 0 / 0 | 1,048 | 1,598,949 | 1.19126 | 2,092,010,720,864.72 | 11.6823x | same |
 
-`dqi.kmb` sha256 `36ea019f1174e0db0be016a11a33d52a6edf8c19d3702bddfa338bd9a5456719`
-(62,091,389 operations, 75,941 classical bits; round 6: 57,068,264 operations).  Redrawing the
-verifier's shots and running the op-program model gives 1 / 0 / 0 model-dirty rows: the one value
-error is the known approximate decoding.  Against round 6 (11.5883x): T -5,600 (70 x 80), +0.35%.
+62,091,389 operations, 75,941 classical bits (round 6: 57,068,264 operations).  The same sha256
+and numbers came out of the earlier explicit `--chien-skip 70` run.  Redrawing the verifier's
+shots and running the op-program model gives 1 / 0 / 0 model-dirty rows: the one value error is
+the known approximate decoding.  Against round 6 (11.5883x): T -5,600 (70 x 80), +0.35%.
 Geometric mean with invsqrt 11.0899x and dfthcsos 4.7037x: **8.4652x** (local calculation =
-cbrt(11.0899 x 11.6289 x 4.7037); with round 6: 8.4553x).
+cbrt(11.0899 x 11.6289 x 4.7037); with round 6, current main: 8.4553x, Kaggle submission 9,
+public 8.46819).
 
-`DqiParams()` and `DqiParams(**ROUND6)` still write the round-6 `.kmb` byte for byte
-(`371bc572...`).  Tests: `tests/test_dqi_chien_skip.py`.
+Tests: `tests/test_dqi_chien_skip.py` (includes both `.kmb` hashes).
 
-## Round 6: peak-qubit shave of pmjb (`pmjb_rev=6`, `pmjb_qcap=1048`, the default)
+## Round 6: peak-qubit shave of pmjb (`pmjb_rev=6`, `pmjb_qcap=1048`)
 
 Round 5's peak (1,084) sat in the chunk cv transform: S 840 + X window 144 + three words (c,
 1/Gamma, 1/gamma) + ~30 decision bits + the 34-qubit masked streamed inverse.  Round 6 changes

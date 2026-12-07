@@ -118,15 +118,24 @@ Default (approximate) circuit sha256
 submission 3 (ref 59381997, public score 5.80839; see "Submission status" below).
 `DqiParams(**ROUND3B)` rebuilds round 3b.  Round 4 is merged (PR #49).
 
-dqi Chien skip (2026-12-07, branch `feat/dqi-chien-skip`; **not merged, not pushed, not submitted, not the
-default**): `DqiParams(**CHIEN_SKIP)` (`chien_skip=70`) folds 70 fixed positions into a syndrome phase and omits
-their Chien bodies.  Official verifier, MS-A2, 3 salts PASS, `official_full: true`: Q 1,048, T 1,598,949, worst
-salt `""` 2,101,618,579,823.79 = **11.6289x** (value / phase errors 1/0, 0/0, 0/0), sha256 `36ea019f...6719`.
-Same qubit values as round 6 on every input and same phase on every correctly decoded one; the phase differs on
-inputs the decoder already gets wrong (failure probability not higher), hence opt-in.  Geomean with invsqrt
-11.0899x and dfthcsos 4.7037x would be **8.4652x** (local; current main 8.4553x).  Details: `tasks/dqi/README.md`.
+dqi Chien skip, **new dqi headline 11.6289x** (2026-12-07, branch `feat/dqi-chien-skip`; **not merged, not pushed,
+not submitted**; default on that branch): `chien_skip=70` folds 70 fixed positions into a syndrome phase and omits
+their Chien bodies.  Official verifier, MS-A2, `official_full: true`, `generate.py` with default flags, circuit
+sha256 `36ea019f1174e0db0be016a11a33d52a6edf8c19d3702bddfa338bd9a5456719`, Q 1,048, T 1,598,949:
 
-Round 6 (merged in PR #62 (main `c7660c9`), submitted as Kaggle submission 8 (ref 59414237, public 8.29796) and again in submission 9 (ref 59417397, public 8.46819)): peak-qubit shave of pmjb (`DqiParams(pmjb_rev=6, pmjb_qcap=1048)`, now the default; same decoding outcome as round 5 on every measured shot: on the 4 x 10^6 round-5 rate shots exactly the same 7 dirty and 11 clean-wrong rows and equal values on every clean row (`dqi_pmjb_decoder_rates.py --compare`); the two value assumptions (c-in-B, leftover word) are probed in the model, derived only partly, and a violating row is a value error (tested on constructed inputs), see tasks/dqi/README.md "Round 6: equivalence with round 5"): fused / lean streamed inverses, c held in the constant-1 word of the cv transform, early merge of 1/Gamma, decision bits live only where used, the leftover cv word released during dn/inv/div, MBU in-place scaling in the continuants, and low-qubit controlled products / inverses above the water level 1,048. Local official run on MS-A2 (`official_full: true`, 3 salts): Q 1,048, T 1,604,549, 0 value errors, phase errors 1 / 0 / 0 (the round-5 approximation), worst-salt score 2,108,979,079,781.58, **11.5883x** (round 5: 10.6517x). Circuit sha256 `371bc5725a716078b442552b0c8fecad200d0e9c48cfb90bd734e113b2c5ec2f`; `DqiParams(**ROUND5)` rebuilds round 5 byte-identically. Geometric mean with invsqrt 11.0899x and dfthcsos 14_Lm5 4.4257x: **8.2853x** (local calculation = cbrt(11.0899 x 11.5883 x 4.4257); merged in PR #62 (main `c7660c9`), submitted as Kaggle submission 8 (ref 59414237, public 8.29796)); with dfthcsos 13_Lm5_pol 4.7037x: **8.4553x** on current main `78ac785` (merged in PR #64, submitted as Kaggle submission 9 (ref 59417397, public 8.46819)).
+| salt | status | value / phase errors | R | score | ratio |
+| --- | --- | --- | --- | --- | --- |
+| `""` | PASS | 1 / 0 | 1.19673 | 2,101,618,579,823.79 | **11.6289x** |
+| `noetl-s1` | PASS | 0 / 0 | 1.19126 | 2,092,010,720,864.72 | 11.6823x |
+| `noetl-s2` | PASS | 0 / 0 | 1.19126 | 2,092,010,720,864.72 | 11.6823x |
+
+Values equal round 6 on every input, phase equal on every correctly decoded one, expected failure probability not
+higher (Codex-confirmed); the official 3-salt failure counts are measured (not proven) equal in total, 1/0/0.
+Previous: round 6 11.5883x, `DqiParams(**ROUND6)` byte-identical.  Geomean with invsqrt 11.0899x and dfthcsos
+4.7037x: **8.4652x** (local = cbrt(11.0899 x 11.6289 x 4.7037); current main 8.4553x, Kaggle submission 9 public
+8.46819).  Details: `tasks/dqi/README.md`.
+
+Round 6 (merged in PR #62 (main `c7660c9`), submitted as Kaggle submission 8 (ref 59414237, public 8.29796) and again in submission 9 (ref 59417397, public 8.46819)): peak-qubit shave of pmjb (`DqiParams(pmjb_rev=6, pmjb_qcap=1048)`, the default on main; `DqiParams(**ROUND6)` on `feat/dqi-chien-skip`; same decoding outcome as round 5 on every measured shot: on the 4 x 10^6 round-5 rate shots exactly the same 7 dirty and 11 clean-wrong rows and equal values on every clean row (`dqi_pmjb_decoder_rates.py --compare`); the two value assumptions (c-in-B, leftover word) are probed in the model, derived only partly, and a violating row is a value error (tested on constructed inputs), see tasks/dqi/README.md "Round 6: equivalence with round 5"): fused / lean streamed inverses, c held in the constant-1 word of the cv transform, early merge of 1/Gamma, decision bits live only where used, the leftover cv word released during dn/inv/div, MBU in-place scaling in the continuants, and low-qubit controlled products / inverses above the water level 1,048. Local official run on MS-A2 (`official_full: true`, 3 salts): Q 1,048, T 1,604,549, 0 value errors, phase errors 1 / 0 / 0 (the round-5 approximation), worst-salt score 2,108,979,079,781.58, **11.5883x** (round 5: 10.6517x). Circuit sha256 `371bc5725a716078b442552b0c8fecad200d0e9c48cfb90bd734e113b2c5ec2f`; `DqiParams(**ROUND5)` rebuilds round 5 byte-identically. Geometric mean with invsqrt 11.0899x and dfthcsos 14_Lm5 4.4257x: **8.2853x** (local calculation = cbrt(11.0899 x 11.5883 x 4.4257); merged in PR #62 (main `c7660c9`), submitted as Kaggle submission 8 (ref 59414237, public 8.29796)); with dfthcsos 13_Lm5_pol 4.7037x: **8.4553x** on current main `78ac785` (merged in PR #64, submitted as Kaggle submission 9 (ref 59417397, public 8.46819)).
 
 Round 5 ([PR #53](https://github.com/noetl/quantum/pull/53), merged; main `4eb05c6`): packed J-fraction decoder with block-Moebius
 chunks (`DqiParams(decoder="pmjb")`, now the full-instance default; `vqcc/dqi_pmjb_model.py`,
