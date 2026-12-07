@@ -22,7 +22,7 @@ shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures 
 
 **Current default** `dqi.kmb` sha256 `36ea019f1174e0db0be016a11a33d52a6edf8c19d3702bddfa338bd9a5456719`
 (62,091,389 operations), **11.6289x**: round 6 with `chien_skip=70`, see "Chien skip" below for
-the per-salt record.  Merged in PR #66 (main `a5edbc7`), submitted as Kaggle submission 10 (ref 59506528, public PENDING).  Previous: round 6, `DqiParams(**ROUND6)` (`generate.py --chien-skip 0`).
+the per-salt record.  Merged in PR #66 (main `a5edbc7`), submitted as Kaggle submission 10 (ref 59506528, public 8.46512).  Previous: round 6, `DqiParams(**ROUND6)` (`generate.py --chien-skip 0`).
 
 Round 6 `dqi.kmb` sha256 `371bc5725a716078b442552b0c8fecad200d0e9c48cfb90bd734e113b2c5ec2f`
 (57,068,264 operations; `official_full: true`, MS-A2, 2026-12-05, then the default `DqiParams()` =
@@ -330,7 +330,7 @@ report `params`.
 
 ## Chien skip: `chien_skip=70` (the default)
 
-Merged in PR #66 (main `a5edbc7`), submitted as Kaggle submission 10 (ref 59506528, public PENDING).  Round 6 with the Chien body omitted at
+Merged in PR #66 (main `a5edbc7`), submitted as Kaggle submission 10 (ref 59506528, public 8.46512).  Round 6 with the Chien body omitted at
 positions `J = {0..69}`; the position advances (constant multiplications) stay.
 `vqcc/dqi_chien_skip.py`.  `DqiParams.chien_skip=None` (auto) is 70 on the pmjb rev-6 circuit and
 0 elsewhere (small instances, BM decoders, `ROUND5`); `DqiParams(**ROUND6)` /

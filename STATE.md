@@ -1,6 +1,6 @@
 # VQCC state: the single source of truth
 
-**As of 2026-12-07 (UTC), submission 10 (public score PENDING).** This file is the canonical snapshot. The wiki
+**As of 2026-12-07 (UTC), submission 10 (public score 8.46512; the public high-water mark remains submission 9, 8.46819).** This file is the canonical snapshot. The wiki
 [Status](https://github.com/noetl/quantum/wiki/Status) page, issues
 [#19](https://github.com/noetl/quantum/issues/19),
 [#9](https://github.com/noetl/quantum/issues/9) and
@@ -119,7 +119,7 @@ submission 3 (ref 59381997, public score 5.80839; see "Submission status" below)
 `DqiParams(**ROUND3B)` rebuilds round 3b.  Round 4 is merged (PR #49).
 
 dqi Chien skip, **new dqi headline 11.6289x** (2026-12-07, merged in PR #66 (main `a5edbc7`), the default on main; submitted
-as Kaggle submission 10 (ref 59506528, public PENDING)): `chien_skip=70` folds 70 fixed positions into a syndrome phase and omits
+as Kaggle submission 10 (ref 59506528, public 8.46512)): `chien_skip=70` folds 70 fixed positions into a syndrome phase and omits
 their Chien bodies.  Official verifier, MS-A2, `official_full: true`, `generate.py` with default flags, circuit
 sha256 `36ea019f1174e0db0be016a11a33d52a6edf8c19d3702bddfa338bd9a5456719`, Q 1,048, T 1,598,949:
 
@@ -135,7 +135,7 @@ Previous: round 6 11.5883x, `DqiParams(**ROUND6)` byte-identical.  Geomean with 
 4.7037x: **8.4652x** (local = cbrt(11.0899 x 11.6289 x 4.7037); main `78ac785` was 8.4553x, Kaggle submission 9 public
 8.46819).  Details: `tasks/dqi/README.md`.
 
-Round 6 (merged in PR #62 (main `c7660c9`), submitted as Kaggle submission 8 (ref 59414237, public 8.29796) and again in submission 9 (ref 59417397, public 8.46819)): peak-qubit shave of pmjb (`DqiParams(pmjb_rev=6, pmjb_qcap=1048)`, the default on main until PR #66, now `DqiParams(**ROUND6)`; same decoding outcome as round 5 on every measured shot: on the 4 x 10^6 round-5 rate shots exactly the same 7 dirty and 11 clean-wrong rows and equal values on every clean row (`dqi_pmjb_decoder_rates.py --compare`); the two value assumptions (c-in-B, leftover word) are probed in the model, derived only partly, and a violating row is a value error (tested on constructed inputs), see tasks/dqi/README.md "Round 6: equivalence with round 5"): fused / lean streamed inverses, c held in the constant-1 word of the cv transform, early merge of 1/Gamma, decision bits live only where used, the leftover cv word released during dn/inv/div, MBU in-place scaling in the continuants, and low-qubit controlled products / inverses above the water level 1,048. Local official run on MS-A2 (`official_full: true`, 3 salts): Q 1,048, T 1,604,549, 0 value errors, phase errors 1 / 0 / 0 (the round-5 approximation), worst-salt score 2,108,979,079,781.58, **11.5883x** (round 5: 10.6517x). Circuit sha256 `371bc5725a716078b442552b0c8fecad200d0e9c48cfb90bd734e113b2c5ec2f`; `DqiParams(**ROUND5)` rebuilds round 5 byte-identically. Geometric mean with invsqrt 11.0899x and dfthcsos 14_Lm5 4.4257x: **8.2853x** (local calculation = cbrt(11.0899 x 11.5883 x 4.4257); merged in PR #62 (main `c7660c9`), submitted as Kaggle submission 8 (ref 59414237, public 8.29796)); with dfthcsos 13_Lm5_pol 4.7037x: **8.4553x** on main `78ac785` (merged in PR #64, submitted as Kaggle submission 9 (ref 59417397, public 8.46819)). Current main `a5edbc7` (Chien skip 11.6289x): **8.4652x** local, Kaggle submission 10 (ref 59506528, public PENDING).
+Round 6 (merged in PR #62 (main `c7660c9`), submitted as Kaggle submission 8 (ref 59414237, public 8.29796) and again in submission 9 (ref 59417397, public 8.46819)): peak-qubit shave of pmjb (`DqiParams(pmjb_rev=6, pmjb_qcap=1048)`, the default on main until PR #66, now `DqiParams(**ROUND6)`; same decoding outcome as round 5 on every measured shot: on the 4 x 10^6 round-5 rate shots exactly the same 7 dirty and 11 clean-wrong rows and equal values on every clean row (`dqi_pmjb_decoder_rates.py --compare`); the two value assumptions (c-in-B, leftover word) are probed in the model, derived only partly, and a violating row is a value error (tested on constructed inputs), see tasks/dqi/README.md "Round 6: equivalence with round 5"): fused / lean streamed inverses, c held in the constant-1 word of the cv transform, early merge of 1/Gamma, decision bits live only where used, the leftover cv word released during dn/inv/div, MBU in-place scaling in the continuants, and low-qubit controlled products / inverses above the water level 1,048. Local official run on MS-A2 (`official_full: true`, 3 salts): Q 1,048, T 1,604,549, 0 value errors, phase errors 1 / 0 / 0 (the round-5 approximation), worst-salt score 2,108,979,079,781.58, **11.5883x** (round 5: 10.6517x). Circuit sha256 `371bc5725a716078b442552b0c8fecad200d0e9c48cfb90bd734e113b2c5ec2f`; `DqiParams(**ROUND5)` rebuilds round 5 byte-identically. Geometric mean with invsqrt 11.0899x and dfthcsos 14_Lm5 4.4257x: **8.2853x** (local calculation = cbrt(11.0899 x 11.5883 x 4.4257); merged in PR #62 (main `c7660c9`), submitted as Kaggle submission 8 (ref 59414237, public 8.29796)); with dfthcsos 13_Lm5_pol 4.7037x: **8.4553x** on main `78ac785` (merged in PR #64, submitted as Kaggle submission 9 (ref 59417397, public 8.46819)). Current main `a5edbc7` (Chien skip 11.6289x): **8.4652x** local, Kaggle submission 10 (ref 59506528, public 8.46512).
 
 Round 5 ([PR #53](https://github.com/noetl/quantum/pull/53), merged; main `4eb05c6`): packed J-fraction decoder with block-Moebius
 chunks (`DqiParams(decoder="pmjb")`, now the full-instance default; `vqcc/dqi_pmjb_model.py`,
@@ -160,7 +160,7 @@ PR #56 until PR #58, submitted as Kaggle submission 5; 7.7555x with the GPU tabl
 3.9490x, PR #58, merged (main `c027669`), submitted as Kaggle submission 6 (ref 59399693, public 7.76736); 8.0558x with the R=14 GPU table 14_Lm5 4.4257x, PR #60,
 merged (main `1153900`), submitted as Kaggle submission 7 (ref 59403585, public 8.06809) (8.0512x with the first R=14 table b6 4.4181x); 8.2853x with 14_Lm5 and dqi round 6
 11.5883x, PR #62, merged (main `c7660c9`), submitted as Kaggle submission 8 (ref 59414237, public 8.29796); 8.4553x with the R=13 table 13_Lm5_pol 4.7037x and
-dqi round 6, merged in PR #64 (main `78ac785`), submitted as Kaggle submission 9 (ref 59417397, public 8.46819); 8.4652x with the Chien-skip dqi 11.6289x, merged in PR #66 (main `a5edbc7`), Kaggle submission 10 (ref 59506528, public PENDING); 7.3936x with the
+dqi round 6, merged in PR #64 (main `78ac785`), submitted as Kaggle submission 9 (ref 59417397, public 8.46819); 8.4652x with the Chien-skip dqi 11.6289x, merged in PR #66 (main `a5edbc7`), Kaggle submission 10 (ref 59506528, public 8.46512); 7.3936x with the
 CPU-reproducible path 3.4215x).
 
 ## Original dfthcsos generator (merged to main in PR #40)
@@ -254,7 +254,7 @@ R=12 stays infeasible (penalised noise 22.3 mHa); (14,129,36) was also tested (g
 mHa, infeasible), not a candidate. Geometric mean with invsqrt 11.0899x (PR #48) and dqi
 11.5883x (round 6, PR #62): **8.4553x** (local calculation = cbrt(11.0899 x 11.5883 x 4.7037);
 main `78ac785`, merged in PR #64, submitted as Kaggle submission 9 (ref 59417397, public 8.46819);
-current main `a5edbc7` with the Chien-skip dqi 11.6289x: 8.4652x local, Kaggle submission 10 (ref 59506528, public PENDING);
+current main `a5edbc7` with the Chien-skip dqi 11.6289x: 8.4652x local, Kaggle submission 10 (ref 59506528, public 8.46512);
 before: 8.2853x on main `c7660c9` with 14_Lm5 (Kaggle submission 8, ref 59414237, public 8.29796); 8.0558x with 14_Lm5 and dqi round 5, submitted
 as Kaggle submission 7, ref 59403585, public 8.06809).
 Details: `tasks/dfthcsos/README.md`, "Headline result".
@@ -282,7 +282,7 @@ from the phase-1 end, error_2 19.463, margin 0.54 mHa), is superseded. R=14 wins
 about 19.9 mHa (unpenalised R=14) to about 17.1 mHa in quadrature, just under the 20 mHa
 limit. Historical round-5 combination (main `1153900`): geometric mean with invsqrt 11.0899x (PR #48) and dqi round 5 10.6517x (PR #53): **8.0558x**
 (local calculation = cbrt(11.0899 x 10.6517 x 4.4257); submitted as Kaggle submission 7, ref 59403585, public 8.06809; before: 8.0512x with b6, not submitted;
-7.7555x with Lm5, PR #58, submitted as Kaggle submission 6 (ref 59399693, public 7.76736); 7.6776x with q2, submitted as Kaggle submission 5, public 7.68938). Main `c7660c9` / Kaggle submission 8 (PR #62): invsqrt 11.0899x, dqi round 6 11.5883x, dfthcsos 14_Lm5 4.4257x = 8.2853x local (ref 59414237, public 8.29796). Main `78ac785` / Kaggle submission 9 (PR #64): invsqrt 11.0899x, dqi round 6 11.5883x, dfthcsos 13_Lm5_pol 4.7037x = 8.4553x local (ref 59417397, public 8.46819). Current main `a5edbc7` (PR #66): dqi 11.6289x = **8.4652x** local (Kaggle submission 10 (ref 59506528, public PENDING)).
+7.7555x with Lm5, PR #58, submitted as Kaggle submission 6 (ref 59399693, public 7.76736); 7.6776x with q2, submitted as Kaggle submission 5, public 7.68938). Main `c7660c9` / Kaggle submission 8 (PR #62): invsqrt 11.0899x, dqi round 6 11.5883x, dfthcsos 14_Lm5 4.4257x = 8.2853x local (ref 59414237, public 8.29796). Main `78ac785` / Kaggle submission 9 (PR #64): invsqrt 11.0899x, dqi round 6 11.5883x, dfthcsos 13_Lm5_pol 4.7037x = 8.4553x local (ref 59417397, public 8.46819). Current main `a5edbc7` (PR #66): dqi 11.6289x = **8.4652x** local (Kaggle submission 10 (ref 59506528, public 8.46512)).
 Superseded by 13_Lm5_pol above (the README keeps its recipe in the lineage).
 
 **Before the R=14 table: dfthcsos compact brot 8 Lm5 (PR #58, merged; submitted as Kaggle submission 6 (ref 59399693, public 7.76736)).** GPU-fit table **Lm5**, **3.9490x** (local). Same (16,129,44) shape and
@@ -336,7 +336,7 @@ E_gap 4.0865, gauge accepted (Lambda 381.01), lambda_eff 55.654, T 35,600, Q 495
 cf686021a932a032a7eef1fe017ad898c4581dc35b0c2210c9defb26f8b16612 (polished table sha256
 836cda94...; steps D-F bit-exact from the recorded step-C state, A-C a recipe). Geometric mean
 with invsqrt 11.0899x (PR #48) and dqi round 5 10.6517x (PR #53), historical round-5 combination: 7.3936x (local
-calculation = cbrt(11.0899 x 10.6517 x 3.4215)). Current main `a5edbc7` (PR #66): 8.4652x local (dqi Chien skip 11.6289x, Kaggle submission 10 (ref 59506528, public PENDING)); main `78ac785` (PR #64): 8.4553x local (invsqrt 11.0899x, dqi round 6 11.5883x, dfthcsos 13_Lm5_pol 4.7037x,
+calculation = cbrt(11.0899 x 10.6517 x 3.4215)). Current main `a5edbc7` (PR #66): 8.4652x local (dqi Chien skip 11.6289x, Kaggle submission 10 (ref 59506528, public 8.46512)); main `78ac785` (PR #64): 8.4553x local (invsqrt 11.0899x, dqi round 6 11.5883x, dfthcsos 13_Lm5_pol 4.7037x,
 merged in PR #64 (main `78ac785`), submitted as Kaggle submission 9 (ref 59417397, public 8.46819)); main `c7660c9` / Kaggle submission 8 (PR #62): 8.2853x local (dfthcsos 14_Lm5 4.4257x, ref 59414237, public 8.29796); main `1153900` (PR #60, historical round-5 dqi): 8.0558x local (invsqrt
 11.0899x, dqi round 5 10.6517x, dfthcsos 14_Lm5 4.4257x, Kaggle submission 7, public 8.06809; b6 4.4181x gave 8.0512x); main `c027669` (PR #58): 7.7555x with Lm5 3.9490x, Kaggle submission 6, public 7.76736;
 from PR #56 until PR #58 (main `fa23328`): 7.6776x with q2 3.8312x; before PR #56: 6.0202x
@@ -404,8 +404,8 @@ work, not the Track A package.
     `c7660c9`, local 8.2853x, public 8.29796), 59417397 (2026-12-06
     01:46 UTC, main `78ac785`, local 8.4553x, public
     8.46819; best scored repository submission so far), 59506528 (2026-12-07
-    ~19:10 UTC, main `a5edbc7`, local 8.4652x, public PENDING).
-    Submission 10's public score is PENDING: the parent session will fill it in.
+    ~19:10 UTC, main `a5edbc7`, local 8.4652x, public 8.46512;
+    below submission 9, which remains the public high-water mark).
     Detail: [Status, Kaggle submissions](docs/wiki/Status.md#kaggle-submissions).
 - **The Track A and Track B packages have not been submitted.**
   - The Track A invsqrt-only package (≈ 1.0013) was staged and held. It

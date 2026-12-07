@@ -1,6 +1,6 @@
 # Handover: noetl/quantum VQCC optimization loop
 
-Refreshed 2026-11-18 (UTC), main `3e6626f`. Submission status updated 2026-12-07 (UTC), as of submission 10 (public score PENDING): see the Kaggle submissions table in docs/wiki/Status.md and STATE.md. **Current scores, what has been
+Refreshed 2026-11-18 (UTC), main `3e6626f`. Submission status updated 2026-12-07 (UTC), as of submission 10 (public score 8.46512; the public high-water mark remains submission 9, 8.46819): see the Kaggle submissions table in docs/wiki/Status.md and STATE.md. **Current scores, what has been
 ruled out and the real remaining headroom are in [STATE.md](STATE.md), the
 single source of truth.** This file is the operating manual: rules, the Kaggle
 notebook, and how to run a round. Read `STATE.md` first, then this file, then
