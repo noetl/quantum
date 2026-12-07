@@ -28,6 +28,7 @@ from vqcc.dqi_decoder_model import Field, Params, chien_fast, random_error, synd
 from vqcc.dqi_pmjb_model import total_cost
 
 ROUND6_SHA = "371bc5725a716078b442552b0c8fecad200d0e9c48cfb90bd734e113b2c5ec2f"
+SKIP_SHA = "36ea019f1174e0db0be016a11a33d52a6edf8c19d3702bddfa338bd9a5456719"
 K = 70
 
 
@@ -111,7 +112,7 @@ class SmallCircuits(unittest.TestCase):
         p = Params(m=m, n=n, degree=degree)
         f = Field(p)
         kw.setdefault("inverse", "kickmix")
-        base = build_dqi_circuit(DqiParams(m=m, n=n, degree=degree, **kw))
+        base = build_dqi_circuit(DqiParams(m=m, n=n, degree=degree, **kw))   # auto = 0 here
         skip = build_dqi_circuit(DqiParams(m=m, n=n, degree=degree, chien_skip=k, **kw))
         rng = np.random.default_rng(10 + k)
         errors = [{j: int(rng.integers(1, m + 1))} for j in range(min(m, 31))]
@@ -168,19 +169,20 @@ class FullInstance(unittest.TestCase):
             self.assertEqual(circuit.num_qubits, Q)
         self.assertNotIn("Z_POW", str(self.skip.operation_statistics()))
 
-    def test_round6_preset_and_default_are_byte_identical(self):
+    def test_round6_preset_and_default_bytes(self):
+        """``DqiParams(**ROUND6)`` writes the round-6 .kmb (main c7660c9) byte for byte; the
+        default writes the officially verified chien_skip=70 one."""
         from vqcc.dqi_circuit import DqiParams, build_dqi_circuit
-        self.assertEqual(DqiParams().chien_skip, 0)
         default = build_dqi_circuit(DqiParams())
         with tempfile.TemporaryDirectory() as tmp:
-            for circuit in (self.base, default):
-                path = os.path.join(tmp, "r6.kmb")
+            for circuit, want in ((self.base, ROUND6_SHA), (default, SKIP_SHA)):
+                path = os.path.join(tmp, "c.kmb")
                 circuit.to_file(path, format="kmb")
                 h = hashlib.sha256()
                 with open(path, "rb") as fh:
                     for chunk in iter(lambda: fh.read(1 << 24), b""):
                         h.update(chunk)
-                self.assertEqual(h.hexdigest(), ROUND6_SHA)
+                self.assertEqual(h.hexdigest(), want)
 
     def test_equivalence_with_round6(self):
         from dqi_pmjb_full_check import simulate
@@ -265,11 +267,14 @@ class FullInstance(unittest.TestCase):
 class Options(unittest.TestCase):
     def test_params(self):
         from vqcc.dqi_circuit import CHIEN_SKIP, ROUND5, ROUND6, DqiParams
-        self.assertEqual(DqiParams().variant()["chien_skip"], 0)
-        self.assertEqual(DqiParams(**CHIEN_SKIP).variant()["chien_skip"], 70)
-        self.assertEqual(DqiParams(**ROUND6), DqiParams())
-        self.assertEqual(DqiParams(**ROUND5).chien_skip, 0)
-        for bad in (-1, 71, True, 1.0, None):
+        from vqcc.dqi_circuit import ROUND4
+        self.assertEqual(DqiParams().chien_skip_impl, 70)
+        self.assertEqual(DqiParams().variant()["chien_skip"], 70)
+        self.assertEqual(DqiParams(**CHIEN_SKIP).chien_skip_impl, 70)
+        self.assertEqual(DqiParams(**ROUND6).variant()["chien_skip"], 0)
+        for kw in (ROUND4, ROUND5, dict(m=15, n=4, degree=4), dict(m=4095, n=4, degree=12)):
+            self.assertEqual(DqiParams(**kw).chien_skip_impl, 0, kw)
+        for bad in (-1, 71, True, 1.0, "auto"):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 DqiParams(chien_skip=bad)
         with self.assertRaises(ValueError):
@@ -283,8 +288,14 @@ class Options(unittest.TestCase):
         gen = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(gen)
         parse = gen.build_parser().parse_args
-        self.assertEqual(gen.params_from_args(parse([])).chien_skip, 0)
-        self.assertEqual(gen.params_from_args(parse(["--chien-skip", "70"])).chien_skip, 70)
+        from vqcc.dqi_circuit import ROUND5, ROUND6, DqiParams
+        params = lambda *argv: gen.params_from_args(parse(list(argv)))
+        self.assertEqual(params(), DqiParams())
+        self.assertEqual(params().chien_skip_impl, 70)
+        self.assertEqual(params("--chien-skip", "0"), DqiParams(**ROUND6))
+        self.assertEqual(params("--chien-skip", "70").chien_skip_impl, 70)
+        self.assertEqual(params("--pmjb-rev", "5"), DqiParams(**ROUND5))
+        self.assertEqual(params("--pmjb-rev", "5").chien_skip_impl, 0)
         with self.assertRaises(ValueError):
             gen.params_from_args(parse(["--chien-skip", "71"]))
 

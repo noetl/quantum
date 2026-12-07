@@ -114,6 +114,16 @@ class Rows:
             out ^= parity[rows[None, :, c] & mc[:, c:c + 1]]
         return (out.reshape(len(M), len(rows) // d, d) << np.arange(d)).sum(axis=2)
 
+    def fold(self, S: np.ndarray, M: np.ndarray):
+        """-> (<S, a> [shots] as bool, M' [shots, m]) for tapes S [shots, n] and masks M: on a
+        decoder output ``ee`` the circuit's phase is ``<S, a> + <ee, M'>``.  k = 0: (False, M)."""
+
+        S, Mp = np.asarray(S, dtype=np.int64), np.array(M, dtype=np.int64)
+        x = np.bitwise_xor.reduce(S[:, :self.k] & self.apply(self.a, Mp), axis=1)
+        Mp[:, self.k:] ^= self.apply(self.corr, Mp)
+        Mp[:, :self.k] = 0
+        return ((x[:, None] >> np.arange(self.degree)) & 1).sum(axis=1) % 2 == 1, Mp
+
 
 class Emitter:
     """The classical-bit side of the circuit: parity tables of ``M_J``, the Z gates of

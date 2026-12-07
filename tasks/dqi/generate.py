@@ -159,7 +159,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="pmjb water level (DqiParams.pmjb_qcap, rev 6; default 1048; 'none')")
     ap.add_argument("--chien-skip", type=int, default=None,
                     help="omit the Chien body at this many positions (DqiParams.chien_skip; "
-                         "default 0, 70 = DqiParams(**CHIEN_SKIP))")
+                         "default 70 on the pmjb rev-6 circuit, else 0; 0 = round 6, "
+                         "DqiParams(**ROUND6))")
     ap.add_argument("--bm-depth", default=None,
                     help="slot-free push-stack depth (DqiParams.bm_depth; 'exact' = t - 1, the "
                          "depth that never overflows: 34 for n = 70)")

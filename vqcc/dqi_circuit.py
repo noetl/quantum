@@ -89,11 +89,12 @@ class DqiParams:
     pmjb_qcap: int | None = 1048
     # omit the Chien body at positions 0..chien_skip-1 (<= n): their mask words are folded into
     # a phase on the syndrome and into the other masks by classical-bit CNOTs and Z gates only
-    # (vqcc/dqi_chien_skip.py).  Saves one body (80 Toffoli) per position.  0 (default) =
-    # round 6; ``DqiParams(**CHIEN_SKIP)`` = 70.  Same qubit values on every input and the same
-    # phase on every correctly decoded one; on inputs the decoder already gets wrong the phase
-    # differs from chien_skip=0
-    chien_skip: int = 0
+    # (vqcc/dqi_chien_skip.py).  Saves one body (80 Toffoli) per position.  None (default) = auto
+    # (``chien_skip_impl``): 70 on the pmjb rev-6 circuit, 0 elsewhere (small instances, the BM
+    # decoders, ``ROUND5``); ``DqiParams(**ROUND6)`` = 0.  Compared with 0: same qubit values on
+    # every input, same phase on every correctly decoded one, and on inputs the decoder already
+    # gets wrong a different phase whose failure probability is not higher
+    chien_skip: int | None = None
 
     def __post_init__(self):
         """Reject option combinations that would be silently ignored: a BM-only option (see
@@ -104,7 +105,8 @@ class DqiParams:
         if self.decoder not in ("auto", "bm", "pmjb"):
             raise ValueError(f"unknown decoder {self.decoder!r}")
         k = self.chien_skip
-        if isinstance(k, bool) or not isinstance(k, int) or not 0 <= k <= min(self.n, self.m):
+        if k is not None and (isinstance(k, bool) or not isinstance(k, int)
+                              or not 0 <= k <= min(self.n, self.m)):
             raise ValueError(f"chien_skip must be an int in 0..min(n, m), got {k!r}")
         if self.decoder_impl == "pmjb":
             if (self.m, self.n, self.degree) != (4095, 70, 12):
@@ -145,6 +147,12 @@ class DqiParams:
             full = (self.m, self.n, self.degree) == (4095, 70, 12)
             return "pmjb" if full and not self.bm_options_set() else "bm"
         return self.decoder
+
+    @property
+    def chien_skip_impl(self) -> int:
+        if self.chien_skip is None:
+            return self.n if self.decoder_impl == "pmjb" and self.pmjb_rev == 6 else 0
+        return self.chien_skip
 
     @property
     def bm_impl(self) -> str:
@@ -241,7 +249,7 @@ class DqiParams:
                "inverse_gf64": self.inverse_gf64_impl if codex else None,
                "inverse_streamed": self.inverse_streamed_impl if codex else None,
                "multiplier": self.mul_impl, "chien": self.chien_impl,
-               "chien_skip": self.chien_skip}
+               "chien_skip": self.chien_skip_impl}
         if self.decoder_impl == "pmjb":
             out["pmjb_m"] = self.pmjb_m
             out["pmjb_rev"] = self.pmjb_rev
@@ -302,7 +310,7 @@ ROUND6 = dict(chien_skip=0)
 rebuilt byte-identically."""
 CHIEN_SKIP = dict(chien_skip=70)
 """``DqiParams(**CHIEN_SKIP)``: round 6 without the Chien body at positions 0..69 (Q 1,048,
-T 1,598,949)."""
+T 1,598,949, sha 36ea019f...), what ``DqiParams()`` builds."""
 SLOTFREE_EXACT = dict(bm="slotfree", bm_depth=None, bm_dslack=None, bm_sslack=None, bm_dbits=None)
 """``DqiParams(**SLOTFREE_EXACT)``: the slot-free BM with no approximation (stack depth t - 1 =
 34, full windows, 8-bit D): exact for every promised input (Q 2,167, T 790,214 for n = 70;
@@ -506,14 +514,14 @@ class _Builder:
             fn()
 
     def build(self) -> km.Circuit:
-        if self.p.chien_skip:
+        if self.p.chien_skip_impl:
             # first, while the S registers still hold the input syndrome
             from vqcc.dqi_chien_skip import Emitter
             from vqcc.dqi_decoder_model import Field, Params
 
             f = Field(Params(m=self.p.m, n=self.p.n, degree=self.p.degree))
             with self.b.mark("chien_skip"):
-                self.skip = Emitter(self.b, f, self.p.chien_skip, self.E, self.S)
+                self.skip = Emitter(self.b, f, self.p.chien_skip_impl, self.E, self.S)
         if self.p.decoder_impl == "pmjb":
             from vqcc.dqi_pmjb_circuit import build_pmjb
 
@@ -902,7 +910,7 @@ class _Builder:
         """One position; Lam_i / Omega_k hold Lam_i x^i / Omega_k x^(k+1) with x = alpha^-j.
         A skipped position (j < chien_skip, its mask M'_j is 0) only advances them."""
 
-        if j >= self.p.chien_skip:
+        if j >= self.p.chien_skip_impl:
             self.chien_body(j, lam, om)
         self.chien_advance(lam, om)
 
