@@ -46,6 +46,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from tests.dqi_pmjb_fixtures import CASES  # noqa: E402
+from vqcc.dqi_chien_skip import Rows  # noqa: E402
 from vqcc.dqi_decoder_model import Field, Params, chien_fast, omega, random_error, syndromes  # noqa: E402
 from vqcc.dqi_pmj_model import GF, j_forward, sigma_omega_from_tape  # noqa: E402
 from vqcc.dqi_pmjb_model import (Exec, build_continuants2, build_j_stage, check_block_size,  # noqa: E402
@@ -714,8 +715,9 @@ class PmjbCircuit(unittest.TestCase):
 
     def test_counts(self):
         self.assertEqual(self.circuit.num_qubits, 1048)
-        # J 509,276 + continuants 130,665 + Chien 4095 x 80 + continuants reverse 127,732 + J 509,276
-        self.assertEqual(self.circuit.operation_statistics().num_toffoli_like, 1_604_549)
+        # J 509,276 + continuants 130,665 + Chien (4095 - 70) x 80 + continuants reverse 127,732
+        # + J 509,276 (chien_skip=70 omits 70 bodies; ROUND6: 1,604,549)
+        self.assertEqual(self.circuit.operation_statistics().num_toffoli_like, 1_598_949)
         self.assertNotIn("Z_POW", str(self.circuit.operation_statistics()))
 
     def test_round5_preset_is_byte_identical(self):
@@ -760,6 +762,8 @@ class PmjbCircuit(unittest.TestCase):
         mbuc = rng.integers(0, 1 << p.degree, size=(S.shape[0], p.m)).astype(np.int64)
         L, O, dirty, _ = model_run(c, S)
         val, flipped, _ = simulate(self.circuit, p, S, mbuc, 99)
+        # the default folds 70 positions: phase = <S, a> + <decoded error, M'>
+        folded, Mp = Rows(f, 70).fold(S, mbuc)
         self.assertTrue(np.array_equal(val, dirty))       # value error <=> model dirty
         counts = dict(ok=0, wrong_fixture=0, dirty_fixture=0, random_clean=0, random_dirty=0)
         for s in range(S.shape[0]):
@@ -778,7 +782,8 @@ class PmjbCircuit(unittest.TestCase):
                 continue
             # model-clean: the circuit applies the phase of the error decoded from (Lambda, Omega)
             dec = chien_fast(f, L[s].tolist(), O[s].tolist())
-            self.assertEqual(bool(flipped[s]), error_phase(dec, mbuc[s]), f"shot {s}")
+            got = bool(folded[s] ^ error_phase(dec, Mp[s]))
+            self.assertEqual(bool(flipped[s]), got, f"shot {s}")
             if s < n_ok:
                 self.assertEqual(dec, errors[s], f"shot {s}")     # every promise shot decodes
                 self.assertFalse(raw, f"shot {s}")
@@ -786,8 +791,8 @@ class PmjbCircuit(unittest.TestCase):
                 counts["ok"] += 1
             elif s < len(errors):
                 self.assertNotEqual(dec, errors[s])               # second growth: wrong error
-                # its phase error is mask-dependent: the parity of (dec - e) under M
-                self.assertEqual(classified, error_phase(dec, mbuc[s]) != true)
+                # its phase error is mask-dependent: the parity of (dec - e) under M'
+                self.assertEqual(classified, got != true)
                 counts["wrong_fixture"] += 1
             else:
                 counts["random_clean"] += 1

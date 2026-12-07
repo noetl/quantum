@@ -122,6 +122,9 @@ def params_from_args(args):
         except ValueError:
             raise ValueError("--pmjb-qcap takes an integer or 'none'") from None
     pm = pmjb_flags_given(args)
+    skip = getattr(args, "chien_skip", None)
+    if skip is not None:
+        bm_kw["chien_skip"] = skip
     params = DqiParams(m=args.m, n=args.n, degree=args.degree, inverse=args.inverse, **bm_kw)
     if pm and params.decoder_impl != "pmjb":
         raise ValueError(f"{', '.join(pm)} given, but the decoder resolves to 'bm' (pmjb is the "
@@ -154,6 +157,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "--pmjb-rev 5 alone rebuilds round 5 = DqiParams(**ROUND5))")
     ap.add_argument("--pmjb-qcap", default=None,
                     help="pmjb water level (DqiParams.pmjb_qcap, rev 6; default 1048; 'none')")
+    ap.add_argument("--chien-skip", type=int, default=None,
+                    help="omit the Chien body at this many positions (DqiParams.chien_skip; "
+                         "default 70 on the pmjb rev-6 circuit, else 0; 0 = round 6, "
+                         "DqiParams(**ROUND6))")
     ap.add_argument("--bm-depth", default=None,
                     help="slot-free push-stack depth (DqiParams.bm_depth; 'exact' = t - 1, the "
                          "depth that never overflows: 34 for n = 70)")

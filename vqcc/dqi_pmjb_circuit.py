@@ -281,9 +281,7 @@ def build_pmjb(B):
         return b.finish_circuit()
     lam = [em.R[x] for x in lam_n]
     om = [em.R[x] for x in om_n]
-    for j in range(p.m):
-        with b.mark("chien"):
-            B.chien_position(j, lam, om)
+    B.chien_scan(lam, om)
     if B.stage("chien"):
         return b.finish_circuit()
     with b.mark("continuants_rev"):

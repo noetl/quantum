@@ -10,7 +10,8 @@ shot: the J-stage and continuant op programs on the numpy executor -> (Lambda, O
 Checks per shot:
   value  : circuit value error (syndrome changed or ancilla != 0) == model dirty;
   phase  : on model-clean shots, circuit phase flip == phase of the error that
-           Chien/Forney decode from the model's (Lambda, Omega) (raw check, every clean shot);
+           Chien/Forney decode from the model's (Lambda, Omega) (raw check, every clean shot;
+           with chien_skip: <S, a> + that error under the folded masks M');
   classes: ok (decoded == true error: raw phase vs the true error 0), wrong (clean, other error),
            dirty; the verifier's classification phase_raw & ~val.
 """
@@ -31,6 +32,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import kickmix as km  # noqa: E402
 
+from vqcc.dqi_chien_skip import Rows  # noqa: E402
 from vqcc.dqi_circuit import ROUND5, DqiParams, build_dqi_circuit  # noqa: E402
 from vqcc.dqi_decoder_model import Field, Params, chien_fast, random_error, syndromes  # noqa: E402
 from vqcc.dqi_pmj_model import GF  # noqa: E402
@@ -104,6 +106,7 @@ def main():
     kind = np.array([0] * len(S1) + [1] * a.random)
     mbuc = rng.integers(0, 1 << p.degree, size=(S.shape[0], p.m)).astype(np.int64)
     L, O, dirty = model(gf, PJ, PC, lam_n, om_n, S)
+    folded, Mp = Rows(f, dp.chien_skip_impl).fold(S, mbuc)
     t1 = time.time()
     val, flipped, tof = simulate(circuit, p, S, mbuc, a.seed + 1)
     print(f"simulated {S.shape[0]} shots, {time.time() - t1:.0f}s, Toffoli/shot {tof // S.shape[0]:,}",
@@ -120,7 +123,7 @@ def main():
             res["dirty"] += 1
             continue
         dec = chien_fast(f, L[s].tolist(), O[s].tolist())
-        if bool(flipped[s]) != error_phase(dec, mbuc[s]):
+        if bool(flipped[s]) != bool(folded[s] ^ error_phase(dec, Mp[s])):
             res["phase_mismatch"] += 1
             print("phase mismatch shot", s, "kind", kind[s])
         if kind[s] == 0:
