@@ -12,7 +12,7 @@ shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures 
 
 ## Result (official verifier, MS-A2, `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`)
 
-| | reference | round 2 | round 3a | round 3b (main 806d75f) | round 4 (main, PR #49) | round 5 (main, PR #53) | round 6 (main `c7660c9`, PR #62; previous) | **Chien skip (default; branch `feat/dqi-chien-skip`, not merged)** |
+| | reference | round 2 | round 3a | round 3b (main 806d75f) | round 4 (main, PR #49) | round 5 (main, PR #53) | round 6 (main `c7660c9`, PR #62; previous) | **Chien skip (default; main `a5edbc7`, PR #66)** |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Q | 1,893 | 2,730 | 2,720 | 2,676 | 1,770 | 1,084 | 1,048 | **1,048** |
 | T (mean Toffoli per shot) | 5,725,109.13 | 916,412 | 728,147 | 637,226 | 676,398 | 1,631,621 | 1,604,549 (static: no data-dependent gate) | **1,598,949** (static) |
@@ -22,7 +22,7 @@ shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures 
 
 **Current default** `dqi.kmb` sha256 `36ea019f1174e0db0be016a11a33d52a6edf8c19d3702bddfa338bd9a5456719`
 (62,091,389 operations), **11.6289x**: round 6 with `chien_skip=70`, see "Chien skip" below for
-the per-salt record.  Previous: round 6, `DqiParams(**ROUND6)` (`generate.py --chien-skip 0`).
+the per-salt record.  Merged in PR #66 (main `a5edbc7`), submitted as Kaggle submission 10 (ref 59506528, public PENDING).  Previous: round 6, `DqiParams(**ROUND6)` (`generate.py --chien-skip 0`).
 
 Round 6 `dqi.kmb` sha256 `371bc5725a716078b442552b0c8fecad200d0e9c48cfb90bd734e113b2c5ec2f`
 (57,068,264 operations; `official_full: true`, MS-A2, 2026-12-05, then the default `DqiParams()` =
@@ -330,7 +330,7 @@ report `params`.
 
 ## Chien skip: `chien_skip=70` (the default)
 
-Branch `feat/dqi-chien-skip`: not merged, not submitted.  Round 6 with the Chien body omitted at
+Merged in PR #66 (main `a5edbc7`), submitted as Kaggle submission 10 (ref 59506528, public PENDING).  Round 6 with the Chien body omitted at
 positions `J = {0..69}`; the position advances (constant multiplications) stay.
 `vqcc/dqi_chien_skip.py`.  `DqiParams.chien_skip=None` (auto) is 70 on the pmjb rev-6 circuit and
 0 elsewhere (small instances, BM decoders, `ROUND5`); `DqiParams(**ROUND6)` /
@@ -372,7 +372,7 @@ and numbers came out of the earlier explicit `--chien-skip 70` run.  Redrawing t
 shots and running the op-program model gives 1 / 0 / 0 model-dirty rows: the one value error is
 the known approximate decoding.  Against round 6 (11.5883x): T -5,600 (70 x 80), +0.35%.
 Geometric mean with invsqrt 11.0899x and dfthcsos 4.7037x: **8.4652x** (local calculation =
-cbrt(11.0899 x 11.6289 x 4.7037); with round 6, current main: 8.4553x, Kaggle submission 9,
+cbrt(11.0899 x 11.6289 x 4.7037); with round 6, main `78ac785`: 8.4553x, Kaggle submission 9,
 public 8.46819).
 
 Tests: `tests/test_dqi_chien_skip.py` (includes both `.kmb` hashes).
