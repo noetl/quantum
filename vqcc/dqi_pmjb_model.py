@@ -414,6 +414,19 @@ def cost(prog: Prog, ops=None, base_q=840, rev=None):
     return st, peak, at
 
 
+CHIEN_BODY_T = ZT_T + MINV_T  # zero test + masked inverse; the phase itself is free
+
+
+def total_cost(PJ: Prog, PC: Prog, m: int = 4095, chien_skip: int = 0):
+    """(Toffoli, peak qubits) of the whole pmjb circuit: both programs, their mirrors and one
+    Chien body per scanned position (``chien_skip`` bodies are omitted, vqcc/dqi_chien_skip.py;
+    the fold uses classical bits and Clifford gates only).  The peak is reached in the programs."""
+
+    t = sum(s.toffoli for P in (PJ, PC) for ops in (P.ops, reverse_ops(P.ops))
+            for s in cost(P, ops)[0].values())
+    return t + (m - chien_skip) * CHIEN_BODY_T, cost(concat(PJ, PC))[1]
+
+
 def lower_peaks(progs, qcap, base_q=840):
     """Rewrite, in place, every controlled product ``xm`` of ``progs`` (run in this order, live
     registers carried over: the J stage then the continuants) whose live qubits plus its
