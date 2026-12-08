@@ -18,8 +18,8 @@ error_2 <= 20 mHa`, `Lambda > 49.0`, `E_gap > 3.914898`.
 
 ## Headline result: 5.0008x: C36 + lambda_eff refit (G94)
 
-**Local result (official verifier on MS-A2, 2026-12-07); NOT yet submitted to Kaggle** (the last
-submission is 11, the previous headline below, public 8.57023). The C=36 table of the previous
+**Local result (official verifier on MS-A2, 2026-12-07); merged in PR #72 (main `f186fd7`) and submitted
+as Kaggle submission 12 (ref 59539864, public 8.63976).** The C=36 table of the previous
 headline with its weights `W`, identity offsets `H2_I` and one-body words refitted to lower
 lambda_eff; the two-body angle words, the shape (13,129,36), brot 8 and so the circuits' cost are
 unchanged. `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2` all PASS with identical
@@ -392,7 +392,7 @@ Lambda_h2 385.28 -> 368.05 (accepted), Lambda 381.0095, lambda_eff 55.6536; T_to
 `submission_sha256` cf686021a932a032a7eef1fe017ad898c4581dc35b0c2210c9defb26f8b16612,
 `submitted_weights_sha256` 37a3c989aae6a547d215a1e714fe5bef30c696008db16474f078e70866e0c654.
 Historical (round-5 dqi era): geometric mean with invsqrt 11.0899x (PR #48) and dqi round 5 10.6517x (PR #53): **7.3936x** (local
-calculation = cbrt(11.0899 x 10.6517 x 3.4215); before PR #56: 6.0202x with 1.8471x). Main `c7660c9` / Kaggle submission 8 (PR #62) used dfthcsos 14_Lm5 4.4257x and dqi round 6 11.5883x (geomean 8.2853x, public 8.29796); main `78ac785` uses invsqrt 11.0899x, dqi round 6 11.5883x and the R=13 table 13_Lm5_pol 4.7037x = 8.4553x (merged in PR #64 (main `78ac785`), submitted as Kaggle submission 9 (ref 59417397, public 8.46819)); main `a5edbc7` has dqi 11.6289x, 8.4652x local (Kaggle submission 10 (ref 59506528, public 8.46512)); main `de477b2` has dfthcsos 4.8810x, 8.5702x local (Kaggle submission 11 (ref 59534734, public 8.57023)); the frozen G94 table gives 5.0008x, 8.6398x local (not yet submitted); see "Headline result".
+calculation = cbrt(11.0899 x 10.6517 x 3.4215); before PR #56: 6.0202x with 1.8471x). Main `c7660c9` / Kaggle submission 8 (PR #62) used dfthcsos 14_Lm5 4.4257x and dqi round 6 11.5883x (geomean 8.2853x, public 8.29796); main `78ac785` uses invsqrt 11.0899x, dqi round 6 11.5883x and the R=13 table 13_Lm5_pol 4.7037x = 8.4553x (merged in PR #64 (main `78ac785`), submitted as Kaggle submission 9 (ref 59417397, public 8.46819)); main `a5edbc7` has dqi 11.6289x, 8.4652x local (Kaggle submission 10 (ref 59506528, public 8.46512)); main `de477b2` has dfthcsos 4.8810x, 8.5702x local (Kaggle submission 11 (ref 59534734, public 8.57023)); main `f186fd7` has the frozen G94 table, 5.0008x, 8.6398x local (Kaggle submission 12 (ref 59539864, public 8.63976)); see "Headline result".
 
 What changed against brot 10: (1) the LM fit continues with an LCU-norm penalty (lower Lambda
 and lower quantization sensitivity); (2) the rows are snapped to the 8-bit grid progressively
