@@ -1,21 +1,25 @@
 #!/usr/bin/env bash
-# Verify the frozen C=36 headline table (13,129,36, brot 8; 4.8810x): check its sha256, run
-# tasks/dfthcsos/generate.py with the official verifier at 3 salts, and compare the result with
-# the recorded one.  This does NOT build the table: it is never regenerated or refitted (see
+# Verify a frozen C=36 table (13,129,36, brot 8): check its sha256, run tasks/dfthcsos/generate.py
+# with the official verifier at 3 salts, and compare the result with the recorded one.  This does
+# NOT build the table: a frozen table is never regenerated, refitted or re-gauged (see
 # tasks/dfthcsos/README.md, "Headline result").  x86-64 Linux with the official kickmix only.
+#
+# Two tables are recorded; TABLE_SHA256 selects one, and its expected result with it:
+#   e42d35ac...6475  G94, the headline (default): the C=36 table after the lambda_eff refit, 5.0008x
+#   3a91182d...fa22  the previous C=36 headline, 4.8810x
 #
 #   DATA=/path/to/competition-data scripts/dfthcsos_c36_verify.sh TABLE.npz [TABLE_SHA256 [WORK_DIR]]
 #
 # WORK_DIR (default: a new temporary directory) must be outside the repository; the submission
 # (derived from the licensed data) is written to WORK_DIR/dfthcsos, its report next to it and
 # the log to WORK_DIR/generate.log.  Environment: PYTHON (default python), THREADS (default 6),
-# NICE (default 10), EXPECTED_SUBMISSION_SHA256, EXPECTED_SCORE.
+# NICE (default 10), EXPECTED_SUBMISSION_SHA256, EXPECTED_SCORE (override the recorded values;
+# any other TABLE_SHA256 is compared with G94's unless both are set).
 # Exit: 0 reproduced, 1 the run failed or differs, 2 usage / wrong table.
 set -euo pipefail
 
-TABLE_SHA256=3a91182d76c19865e3a5c1a845cc828a71e45b4b87c672c5a3558d44fe3bfa22
-: "${EXPECTED_SUBMISSION_SHA256:=d48308fbd48b706431431f3afb7bdc8371703568b685cbdf7238a2d2316631d3}"
-: "${EXPECTED_SCORE:=687476141.4637724}"
+G94_TABLE_SHA256=e42d35ac54a2e69016a04e9ff1513b8c13b39d251421ce467a293aba9c026475
+C36_TABLE_SHA256=3a91182d76c19865e3a5c1a845cc828a71e45b4b87c672c5a3558d44fe3bfa22
 
 usage="usage: DATA=... $0 TABLE.npz [TABLE_SHA256 [WORK_DIR]]"
 [ $# -ge 1 ] && [ $# -le 3 ] || { echo "$usage" >&2; exit 2; }
@@ -25,7 +29,14 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 [ -d "$DATA" ] || { echo "no data directory at $DATA" >&2; exit 2; }
 TABLE=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
 DATA=$(cd "$DATA" && pwd -P)
-want=${2:-$TABLE_SHA256}
+want=${2:-$G94_TABLE_SHA256}
+if [ "$want" = "$C36_TABLE_SHA256" ]; then
+  : "${EXPECTED_SUBMISSION_SHA256:=d48308fbd48b706431431f3afb7bdc8371703568b685cbdf7238a2d2316631d3}"
+  : "${EXPECTED_SCORE:=687476141.4637724}"
+else
+  : "${EXPECTED_SUBMISSION_SHA256:=00515ed686527c2c998caff46f7a48701ba10d30d7fb55e509993f29e12d8f9b}"
+  : "${EXPECTED_SCORE:=671010597.5636046}"
+fi
 
 if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$TABLE"); else got=$(shasum -a 256 "$TABLE"); fi
 got=${got%% *}

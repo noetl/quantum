@@ -14,10 +14,21 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "dfthcsos_c36_verify.sh"
-SHA = "d48308fbd48b706431431f3afb7bdc8371703568b685cbdf7238a2d2316631d3"
-SCORE = 687476141.4637724
-GOOD = {"official_full": True, "salts": ["", "noetl-s1", "noetl-s2"], "scores": [SCORE] * 3,
-        "score": SCORE, "ratio_vs_reference": 4.881, "submission_sha256": SHA}
+G94_TABLE = "e42d35ac54a2e69016a04e9ff1513b8c13b39d251421ce467a293aba9c026475"
+SHA = "00515ed686527c2c998caff46f7a48701ba10d30d7fb55e509993f29e12d8f9b"
+SCORE = 671010597.5636046
+C36_TABLE = "3a91182d76c19865e3a5c1a845cc828a71e45b4b87c672c5a3558d44fe3bfa22"
+C36_SHA = "d48308fbd48b706431431f3afb7bdc8371703568b685cbdf7238a2d2316631d3"
+C36_SCORE = 687476141.4637724
+
+
+def report(score, sha):
+    return {"official_full": True, "salts": ["", "noetl-s1", "noetl-s2"], "scores": [score] * 3,
+            "score": score, "submission_sha256": sha}
+
+
+GOOD = report(SCORE, SHA)
+C36_GOOD = report(C36_SCORE, C36_SHA)
 
 
 class C36VerifyScriptTest(unittest.TestCase):
@@ -29,7 +40,7 @@ class C36VerifyScriptTest(unittest.TestCase):
         self.table.write_bytes(b"synthetic, not a table")
         self.table_sha = hashlib.sha256(self.table.read_bytes()).hexdigest()
 
-    def _run(self, report=GOOD, sha=None, work=None, rc=0):
+    def _run(self, report=GOOD, sha=None, work=None, rc=0, extra_env=None, table_hashes_to=None):
         """Run the script; the fake PYTHON writes ``report`` in place of generate.py."""
         fake_report = self.dir / "fake.json"
         fake_report.write_text(json.dumps(report))
@@ -46,10 +57,18 @@ class C36VerifyScriptTest(unittest.TestCase):
         env = {**os.environ, "DATA": str(self.dir), "PYTHON": str(fake), "NICE": "0"}
         for name in ("EXPECTED_SUBMISSION_SHA256", "EXPECTED_SCORE"):
             env.pop(name, None)
-        return subprocess.run(
-            ["bash", str(SCRIPT), str(self.table), sha or self.table_sha,
-             str(work or self.dir / "work")],
-            env=env, capture_output=True, text=True)
+        env.update(extra_env or {})
+        args = [str(self.table), sha or self.table_sha, str(work or self.dir / "work")]
+        if table_hashes_to:
+            # A stand-in sha256sum: the recorded tables are not in the repository.
+            tool = self.dir / "bin" / "sha256sum"
+            tool.parent.mkdir(exist_ok=True)
+            tool.write_text(f'#!/bin/sh\necho "{table_hashes_to}  $1"\n')
+            tool.chmod(0o755)
+            env["PATH"] = f"{tool.parent}{os.pathsep}{env['PATH']}"
+            if sha is None:
+                args[1] = ""  # an empty argument selects the default table
+        return subprocess.run(["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True)
 
     def test_reproduced_result_passes_with_the_recorded_flags(self):
         res = self._run()
@@ -70,6 +89,30 @@ class C36VerifyScriptTest(unittest.TestCase):
                 res = self._run({**GOOD, **change}, work=self.dir / f"w{i}")
                 self.assertEqual(res.returncode, 1, res.stdout)
                 self.assertIn("FAIL", res.stderr)
+
+    def test_default_table_is_g94(self):
+        res = self._run(table_hashes_to=G94_TABLE, work=self.dir / "w")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn(f"table sha256 OK: {G94_TABLE}", res.stdout)
+        res = self._run(table_hashes_to=C36_TABLE, work=self.dir / "w2")
+        self.assertEqual(res.returncode, 2, res.stdout)
+
+    def test_previous_c36_table_is_selected_by_its_sha(self):
+        kw = {"sha": C36_TABLE, "table_hashes_to": C36_TABLE}
+        res = self._run(C36_GOOD, work=self.dir / "ok", **kw)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        for i, bad in enumerate((GOOD, {**C36_GOOD, "score": C36_SCORE + 0.5},
+                                 {**C36_GOOD, "scores": [C36_SCORE + 0.5] * 3})):
+            with self.subTest(case=i):
+                res = self._run(bad, work=self.dir / f"w{i}", **kw)
+                self.assertEqual(res.returncode, 1, res.stdout)
+
+    def test_environment_overrides_the_recorded_values(self):
+        env = {"EXPECTED_SCORE": repr(C36_SCORE), "EXPECTED_SUBMISSION_SHA256": C36_SHA}
+        res = self._run(C36_GOOD, extra_env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        res = self._run(GOOD, extra_env=env, work=self.dir / "w")
+        self.assertEqual(res.returncode, 1, res.stdout)
 
     def test_generate_failure_fails(self):
         self.assertEqual(self._run(rc=1).returncode, 1)
