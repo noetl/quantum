@@ -29,7 +29,7 @@ numbers and `submission_sha256`. Geometric mean with invsqrt 11.0899x and dqi 11
 | --- | --- | --- |
 | ratio vs reference | 4.7037x | **4.8810x** |
 | score | 713,403,073.516115 | 687,476,141.4637724 |
-| lambda_eff (before the gauge) | 48.5373 | 48.43216243 (48.4746) |
+| lambda_eff (submitted, after the gauge; in parentheses: before it) | 48.5373 | 48.43216243 (48.4746) |
 | Lambda (submitted) | 290.54 | 289.4007 |
 | error_1 (mHa) | 11.396 | 12.2012 |
 | error_2 (mHa), margin to 20 | 18.931, 1.07 | 19.71997, **0.280** |
@@ -61,8 +61,8 @@ DATA=/path/to/competition/data scripts/dfthcsos_c36_verify.sh /path/outside/repo
 It checks the table's sha256, runs `tasks/dfthcsos/generate.py --factorization <table> --brot 8
 --batch-size auto --ancillas auto --gauge global --kickmix official --salts
 ",noetl-s1,noetl-s2"` into a directory outside the repository, and exits non-zero unless the
-report is `official_full`, all three scores equal 687,476,141.4637724 and `submission_sha256`
-matches. `generate.py` has no built-in table: a submission build passes this one with
+report is `official_full`, all three scores and the top-level `score` equal 687,476,141.4637724
+exactly and `submission_sha256` matches. `generate.py` has no built-in table: a submission build passes this one with
 `--factorization`.
 
 | item | sha256 |
