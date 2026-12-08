@@ -26,7 +26,14 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from vqcc.dfthcsos_words import build_table, load_factorization_arrays  # noqa: E402
+from vqcc.dfthcsos_words import (  # noqa: E402
+    E_GAP_FEASIBLE_FLOOR,
+    ERROR1_FEASIBLE_LIMIT,
+    ERROR2_FEASIBLE_LIMIT,
+    LAMBDA_FEASIBLE_FLOOR,
+    build_table,
+    load_factorization_arrays,
+)
 
 
 def _artifact_hash(result: dict[str, Any]) -> str:
@@ -127,7 +134,12 @@ def main(argv: list[str] | None = None) -> int:
     payload = {
         "profile": args.profile,
         "data_dir": str(data_dir),
-        "acceptance_margins": {"max_error_ha": 0.0195, "min_E_gap": 3.9200, "min_Lambda": 49.0},
+        "acceptance_margins": {
+            "max_error_1_ha": ERROR1_FEASIBLE_LIMIT,
+            "max_error_2_ha": ERROR2_FEASIBLE_LIMIT,
+            "min_E_gap": E_GAP_FEASIBLE_FLOOR,
+            "min_Lambda": LAMBDA_FEASIBLE_FLOOR,
+        },
         "rows": rows,
     }
 
@@ -180,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
                     "tree": "baseline_log_depth",
                     "with_refit": _metrics(result["metrics"]),
                     "without_refit": _metrics(result["metrics_without_refit"]),
-                    "feasible_19p5mHa": bool(result["feasible"]),
+                    "feasible": bool(result["feasible"]),
                     "runtime_s": float(result["runtime_s"]),
                     "sha256_words_weights": digest,
                     "deterministic_repeat": deterministic,
@@ -195,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
                     f"e2={1000*metrics['error_2']:8.4f} mHa  "
                     f"Lambda={metrics['Lambda']:10.5f}  gap={metrics['E_gap']:8.5f}  "
                     f"lambda_eff={metrics['lambda_eff']:9.5f}  "
-                    f"feasible={row['feasible_19p5mHa']}  runtime={row['runtime_s']:.1f}s",
+                    f"feasible={row['feasible']}  runtime={row['runtime_s']:.1f}s",
                     flush=True,
                 )
             except Exception as error:  # keep a long sweep useful when one point fails
