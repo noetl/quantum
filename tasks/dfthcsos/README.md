@@ -51,9 +51,10 @@ The headline is one file, `table_c36g94_b8.npz`, sha256
 derived from the licensed data; on MS-A2 at `~/scratch/s19/`, and as
 `~/scratch/c36/table_G94.npz`). **Submit only these bytes. Never regenerate, refit or re-gauge
 it.** The refit is a staged L-BFGS-B run with eigensystem-dependent gradients and is not
-bit-reproducible across hardware, BLAS, SciPy or thread settings; another run gives another table,
-which can break the 0.060 mHa margin and is a new candidate that needs its own official
-verification. (`generate.py --gauge global` is part of the recorded build: its output must give the
+bit-reproducible across hardware, BLAS, SciPy or thread settings; a run under other conditions
+can give another table, which can break the 0.060 mHa margin and is a new candidate that needs its
+own official verification. (A rerun of this branch's script on 2026-12-08, same MS-A2 host,
+libraries and threads, gave the same table sha256; that says nothing about any other setup.) (`generate.py --gauge global` is part of the recorded build: its output must give the
 `submission_sha256` below.)
 
 Check that the frozen file still gives the recorded result (x86-64 Linux, official kickmix):
