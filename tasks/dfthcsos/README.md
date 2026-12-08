@@ -16,7 +16,62 @@ heuristic(R, B, C, brot)` and `Q_total = 90 + J * brot + max(544, angles_temp)` 
 shape (`R, B, C = 65, 60, 60`). Constraints: every ANGLE_k has at most 128 qubits, `error_1,
 error_2 <= 20 mHa`, `Lambda > 49.0`, `E_gap > 3.914898`.
 
-## Headline result: 4.7037x the reference (GPU-fit compact table "13_Lm5_pol" at R=13, brot 8)
+## Headline result: 4.8274x the reference (lambda_eff weight refit of the R=13 table)
+
+Not merged and not submitted to Kaggle yet (branch `feat/dfthcsos-lambda-refit`). The two-body
+angle words of the R=13 table 13_Lm5_pol (next section) are unchanged; only the weights `W` /
+`H2_I` are optimised directly for `lambda_eff = sqrt(E_gap (2 Lambda - E_gap))` under an error_2
+limit and an E_gap floor, and the 76 one-body rows are re-encoded with the repository quantizer
+(`scripts/dfthcsos_lambda_refit.py`, core `vqcc/dfthcsos_refit.py`). The earlier fits penalised
+only an LCU-norm proxy. Official verifier on MS-A2 (`official_full: true`, salts `""`,
+`noetl-s1`, `noetl-s2` all PASS, identical at the 3 salts), T_total 29,693, Q_total 495, J 13 /
+ancilla budget 13 / K 6 as before:
+
+| | input (13_Lm5_pol) | **G: guarded (headline)** | A: aggressive (not the headline) |
+| --- | --- | --- | --- |
+| refit limits: error_2 / E_gap | | 19.5 mHa / 3.9200 (`build_table`'s guards) | 19.93 mHa / 3.9150 |
+| lambda_eff before gauge | 48.5998 | 47.3324 | 47.2288 |
+| lambda_eff after `--gauge global` (scored) | 48.5373 | **47.2927** | 47.1974 |
+| Lambda after gauge | 290.54 | 287.24 | 286.45 |
+| error_1 / error_2 (mHa) | 11.396 / 18.931 | 12.984 / 19.498 | 13.568 / 19.928 |
+| E_gap | 4.0829 | 3.920073 | 3.915071 |
+| margin to error_2 <= 20 mHa | 1.07 mHa | **0.50 mHa** | 0.072 mHa |
+| margin to E_gap > 3.914898 | 168 mHa | **5.17 mHa** | 0.17 mHa |
+| score | 713,403,073.52 | **695,109,950.26** | 693,709,109.17 |
+| ratio | 4.7037x | **4.8274x** | 4.8372x |
+| geomean with invsqrt 11.0899x, dqi 11.6289x | 8.4652x | **8.5387x** | 8.5445x |
+
+A is worth +0.2% on this task over G and leaves almost no margin, so G is the headline. Geometric
+means are local calculations: cbrt(11.0899 x 11.6289 x ratio).
+
+Regenerate (x86 host; the tables are derived from the licensed data, so they stay outside the
+repository and only their hashes are recorded):
+
+```
+python scripts/dfthcsos_lambda_refit.py --factorization table_b8_pol.npz \
+    --out $OUT/table_G.npz --data-dir <data>                  # G: the defaults
+python scripts/dfthcsos_lambda_refit.py --factorization table_b8_pol.npz \
+    --out $OUT/table_A.npz --data-dir <data> --err2-target 19.93 --egap-floor 3.9150   # A
+python tasks/dfthcsos/generate.py --factorization $OUT/table_G.npz --brot 8 --batch-size auto \
+    --ancillas auto --gauge global --salts ",noetl-s1,noetl-s2" --data-dir <data>
+```
+
+| file sha256 / report hash | G | A |
+| --- | --- | --- |
+| input table `table_b8_pol.npz` | `94b2443c318c869bac25d926cd97a78711ae14a0f0d5f72b74c33be914c06f18` | same |
+| refit output table | `980190494fd5ab10fb532d0afa3d5801ae42eebffa89cf1bdebf360bfcb330cc` | `f3baeab974d9bf5e2711168eaa22753b83099b8d8368ed0b13833b2f4123b853` |
+| `factorization_sha256` (before gauge) | `20f69adacdede5098dd24b9d8b4517180c7e3f533eef44e0d3b8111f1506036d` | `086aa3382a9f92eff46ee44f05fa0fd72083403f5b24dae3f6740ce95f9a33bb` |
+| `submitted_factorization_sha256` | `cf1c44364648b052ba6455e144a95ba8cb921daf4d47f186c332a9b024b1925f` | `8f07fb509440f5e7c1ddfbefb855eb80dd27db12cb8e277b760f1d394eb4b961` |
+| `submitted_weights_sha256` | `d0322880c2840c350dcb4a9989dbeb2c3d38556ea676e352d09cdffc0d3e7643` | `dc53e290a02142c5585561491a83ccb779020d9a00e01c97a7d72042109c0dd9` |
+| `submission_sha256` | `27391545245ae793fc11300466cdca31fd7df46bdc59978a0a92011599fb4817` | `84bfd232408032dd21d154870e17ccb92355fe3e8039ed808b7243d1b31e069d` |
+
+Reproducibility: G and A were each run twice on MS-A2 (Python 3.13, 6 BLAS threads, fixed
+iteration budgets, no random numbers) and gave byte-identical tables and the same
+`submission_sha256`; each run takes about 8 minutes. This is same-host evidence only: another
+CPU, BLAS build, SciPy version or thread count may give a slightly different table. The input
+table itself comes from GPU fits that are not bit-exact (next section).
+
+## Previous headline (the refit's input): 4.7037x (GPU-fit compact table "13_Lm5_pol" at R=13, brot 8)
 
 A smaller compact (13, 129, 44) shape (13 groups; B, C, brot 8 and the loader as on the
 CPU-reproducible path below), from an LCU-norm-penalised LM fit made on a GPU (the engine merged
@@ -746,7 +801,8 @@ checkpoint resumes on the GPU and a GPU checkpoint resumes on the CPU (checked b
   enough room to pay for the lost quality elsewhere.
 * **Smaller R*B is the big lever** but needs a much better continuous factorization first.
 * **brot 8 with B >= 129** (merging groups) halves the inner-QROAM temporary register (Michael
-  Rustad's observation). Done: the headline 4.7037x (GPU fit "13_Lm5_pol" at R=13: a penalised
+  Rustad's observation). Done: the headline 4.8274x (a lambda_eff weight refit) on top of
+  4.7037x (GPU fit "13_Lm5_pol" at R=13: a penalised
   LM fit, a branch phase at mu 6e-6 from its mu 5e-7 phase end, LM row quantization (grid
   error_2 20.34 mHa, infeasible alone), then the hard-grid polish with GPU weight refits, error_2
   18.93 mHa; the R=14 14_Lm5 4.4257x, PR #60, R=14 b6 4.4181x, the R=16 Lm5 3.9490x, PR #58,
@@ -767,4 +823,6 @@ checkpoint resumes on the GPU and a GPU checkpoint resumes on the CPU (checked b
   headline.
 * Done in round 3: **J 11 with 6 ancillas at brot 10** (`12 + 11*10 + 6 = 128`, K 7), the
   1.4131x headline.
-* Lower `lambda_eff` with a better factorization / weight refit (the other factor).
+* Lower `lambda_eff` with a better factorization / weight refit (the other factor). Done for the
+  weights at fixed two-body words (the 4.8274x headline); the refit was still improving slowly
+  at the end of its iteration budget, and alternating it with word moves is untried.

@@ -225,8 +225,20 @@ baseline shape's (59.6 vs 48.3), but T drops from 64,276 to 37,942. Geometric me
 11.0899x (PR #48, merged) and dqi 9.5070x (PR #49, merged): **5.7963x** (local calculation = cbrt(11.0899 x
 9.5070 x 1.8471); before PR #50: 5.3578x).
 
+**dfthcsos lambda_eff weight refit (branch `feat/dfthcsos-lambda-refit`; not merged, not
+submitted).** Headline: **4.8274x** (local), score 695,109,950.26, geometric mean **8.5387x**
+(local calculation = cbrt(11.0899 x 11.6289 x 4.8274); main `a5edbc7`: 8.4652x). Same two-body
+words as 13_Lm5_pol below; `scripts/dfthcsos_lambda_refit.py` optimises `W`/`H2_I` for
+lambda_eff at `build_table`'s guards (error_2 19.5 mHa, E_gap 3.9200) and re-encodes the 76
+one-body rows. Official verifier on MS-A2, 3 salts PASS, `official_full: true`: lambda_eff
+47.3324 before the gauge, 47.2927 after (input: 48.5998 / 48.5373), error_1 12.984, error_2
+19.498 mHa (0.50 mHa margin), E_gap 3.920073, T 29,693, Q 495, output table sha256
+98019049..., `submission_sha256` 27391545.... An aggressive option (19.93 mHa / 3.9150) gives
+4.8372x (geomean 8.5445x) with only 0.072 mHa / 0.17 mHa of margin; it is not the headline.
+Details and full hashes: `tasks/dfthcsos/README.md`, "Headline result".
+
 **dfthcsos compact brot 8 at R=13 (merged in PR #64 (main `78ac785`), docs only; submitted
-as Kaggle submission 9 (ref 59417397, public 8.46819)).** Headline: GPU-fit table **13_Lm5_pol**, **4.7037x** (local). Shape
+as Kaggle submission 9 (ref 59417397, public 8.46819)).** Headline on main: GPU-fit table **13_Lm5_pol**, **4.7037x** (local). Shape
 (13,129,44) (13 groups), same brot 8 and loader; the 14_Lm5 recipe (PR #60) at R=13, run
 sequentially, plus the hard-grid polish: GPU LM fits on the DGX Spark with the sweep driver
 (`scripts/dfthcsos_gpu_sweep.py`, PR #55): run "13_129_44" from the C30 65-group seed (init
