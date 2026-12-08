@@ -18,7 +18,8 @@ error_2 <= 20 mHa`, `Lambda > 49.0`, `E_gap > 3.914898`.
 
 ## Headline result: 4.8810x (R=13, C=36)
 
-**Local result (official verifier on MS-A2, 2026-12-07); not yet submitted to Kaggle.** The
+**Local result (official verifier on MS-A2, 2026-12-07); merged in PR #70 (main `de477b2`) and submitted as
+Kaggle submission 11 (ref 59534734, public 8.57023).** The
 compact shape (13,129,36) at brot 8: the R=13 headline before it with 36 columns per group
 instead of 44. `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2` all PASS with identical
 numbers; a separate direct run of the official verifier on the written submission gave the same
@@ -155,7 +156,7 @@ mHa of margin** (18.931 against 20), against 0.89 mHa for 14_Lm5, 0.54 for b6, 3
 and 0.69 on the CPU path.
 Geometric mean with invsqrt 11.0899x (PR #48) and dqi 11.5883x (round 6, PR
 #62, merged, main `c7660c9`): **8.4553x** on main `78ac785` (local calculation = cbrt(11.0899 x 11.5883 x 4.7037);
-merged in PR #64 (main `78ac785`), submitted as Kaggle submission 9 (ref 59417397, public 8.46819); current main `a5edbc7` with dqi Chien skip 11.6289x (PR #66): 8.4652x local, Kaggle submission 10 (ref 59506528, public 8.46512); before: 8.2853x on main `c7660c9` with 14_Lm5 4.4257x and dqi round
+merged in PR #64 (main `78ac785`), submitted as Kaggle submission 9 (ref 59417397, public 8.46819); main `a5edbc7` with dqi Chien skip 11.6289x (PR #66): 8.4652x local, Kaggle submission 10 (ref 59506528, public 8.46512); before: 8.2853x on main `c7660c9` with 14_Lm5 4.4257x and dqi round
 6, Kaggle submission 8 (ref 59414237, public 8.29796); 8.0558x with 14_Lm5 and dqi round 5 10.6517x, PR #60, main `1153900`, submitted as Kaggle
 submission 7, public 8.06809; 8.0512x with b6 4.4181x, not submitted; 7.7555x with Lm5 3.9490x,
 PR #58, main `c027669`, submitted as Kaggle submission 6 (public 7.76736); 7.6776x with q2
@@ -287,7 +288,7 @@ Lambda_h2 385.28 -> 368.05 (accepted), Lambda 381.0095, lambda_eff 55.6536; T_to
 `submission_sha256` cf686021a932a032a7eef1fe017ad898c4581dc35b0c2210c9defb26f8b16612,
 `submitted_weights_sha256` 37a3c989aae6a547d215a1e714fe5bef30c696008db16474f078e70866e0c654.
 Historical (round-5 dqi era): geometric mean with invsqrt 11.0899x (PR #48) and dqi round 5 10.6517x (PR #53): **7.3936x** (local
-calculation = cbrt(11.0899 x 10.6517 x 3.4215); before PR #56: 6.0202x with 1.8471x). Main `c7660c9` / Kaggle submission 8 (PR #62) used dfthcsos 14_Lm5 4.4257x and dqi round 6 11.5883x (geomean 8.2853x, public 8.29796); main `78ac785` uses invsqrt 11.0899x, dqi round 6 11.5883x and the R=13 table 13_Lm5_pol 4.7037x = 8.4553x (merged in PR #64 (main `78ac785`), submitted as Kaggle submission 9 (ref 59417397, public 8.46819)); current main `a5edbc7` has dqi 11.6289x, 8.4652x local (Kaggle submission 10 (ref 59506528, public 8.46512)); see "Headline result".
+calculation = cbrt(11.0899 x 10.6517 x 3.4215); before PR #56: 6.0202x with 1.8471x). Main `c7660c9` / Kaggle submission 8 (PR #62) used dfthcsos 14_Lm5 4.4257x and dqi round 6 11.5883x (geomean 8.2853x, public 8.29796); main `78ac785` uses invsqrt 11.0899x, dqi round 6 11.5883x and the R=13 table 13_Lm5_pol 4.7037x = 8.4553x (merged in PR #64 (main `78ac785`), submitted as Kaggle submission 9 (ref 59417397, public 8.46819)); main `a5edbc7` has dqi 11.6289x, 8.4652x local (Kaggle submission 10 (ref 59506528, public 8.46512)); current main `de477b2` has dfthcsos 4.8810x, 8.5702x local (Kaggle submission 11 (ref 59534734, public 8.57023)); see "Headline result".
 
 What changed against brot 10: (1) the LM fit continues with an LCU-norm penalty (lower Lambda
 and lower quantization sensitivity); (2) the rows are snapped to the 8-bit grid progressively
