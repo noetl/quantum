@@ -137,7 +137,18 @@ class ScriptTest(unittest.TestCase):
 
     def test_defaults_are_the_repository_guards(self):
         args = self.mod.parse_args(self.base)
-        self.assertEqual((args.err2_target, args.egap_floor), (19.5, 3.9200))
+        self.assertEqual((args.err2_target, args.egap_floor), (None, None))
+        self.mod.resolve_targets(args)
+        self.assertEqual((args.err2_target, args.egap_floor), (19.95, 3.9200))
+        self.assertEqual(1e-3 * args.err2_target, round(wm.ERROR2_FEASIBLE_LIMIT, 12))
+        with mock.patch.object(wm, "ERROR2_FEASIBLE_LIMIT", 0.0197), \
+                mock.patch.object(wm, "E_GAP_FEASIBLE_FLOOR", 3.93):
+            args = self.mod.parse_args(self.base)
+            self.mod.resolve_targets(args)
+        self.assertEqual((args.err2_target, args.egap_floor), (19.7, 3.93))
+        args = self.mod.parse_args(self.base + ["--err2-target", "19.94", "--egap-floor", "3.92"])
+        self.mod.resolve_targets(args)
+        self.assertEqual((args.err2_target, args.egap_floor), (19.94, 3.92))
         self.assertEqual((args.threads, args.one_body, args.jitter), (6, (6, 4), 0.0))
         self.assertEqual(len(rf.parse_stages(args.stages)), 10)
 
@@ -149,7 +160,7 @@ class ScriptTest(unittest.TestCase):
             with self.assertRaises(SystemExit, msg=extra), contextlib.redirect_stderr(io.StringIO()):
                 self.mod.parse_args(self.base + extra)
 
-    def _run(self, name, err2_target, error_2=None):
+    def _run(self, name, err2_target, error_2=None, error_1=0.0):
         """``main`` on the synthetic case, with the competition loaders replaced."""
 
         table, _, ref, shift = _case()
@@ -166,7 +177,7 @@ class ScriptTest(unittest.TestCase):
             vectors = wm.words_to_vectors(words[N:], tree, brot).reshape(R, B, N)
             w, offsets = _coords(params)
             got = rf.metrics(_problem(vectors, ref, shift), w, offsets)
-            got["error_1"] = 0.0
+            got["error_1"] = error_1
             got["Lambda"] += 100.0  # the toy system is below the real Lambda floor
             if error_2 is not None:
                 got["error_2"] = error_2
@@ -195,6 +206,10 @@ class ScriptTest(unittest.TestCase):
     def test_nothing_is_written_when_a_limit_is_missed(self):
         self.assertEqual(self._run("c.npz", 19.5, error_2=0.0196), 2)
         self.assertFalse((self.dir / "c.npz").exists())
+
+    def test_a_looser_error_2_target_does_not_loosen_error_1(self):
+        self.assertEqual(self._run("d.npz", 19.94, error_2=0.0, error_1=0.0196), 2)
+        self.assertFalse((self.dir / "d.npz").exists())
 
 
 if __name__ == "__main__":
