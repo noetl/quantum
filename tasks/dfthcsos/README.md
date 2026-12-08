@@ -16,7 +16,124 @@ heuristic(R, B, C, brot)` and `Q_total = 90 + J * brot + max(544, angles_temp)` 
 shape (`R, B, C = 65, 60, 60`). Constraints: every ANGLE_k has at most 128 qubits, `error_1,
 error_2 <= 20 mHa`, `Lambda > 49.0`, `E_gap > 3.914898`.
 
-## Headline result: 4.8810x (R=13, C=36)
+## Headline result: 5.0008x: C36 + lambda_eff refit (G94)
+
+**Local result (official verifier on MS-A2, 2026-12-07); NOT yet submitted to Kaggle** (the last
+submission is 11, the previous headline below, public 8.57023). The C=36 table of the previous
+headline with its weights `W`, identity offsets `H2_I` and one-body words refitted to lower
+lambda_eff; the two-body angle words, the shape (13,129,36), brot 8 and so the circuits' cost are
+unchanged. `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2` all PASS with identical
+numbers. Geometric mean with invsqrt 11.0899x and dqi 11.6289x: **8.6398x** (local calculation =
+cbrt(11.0899 x 11.6289 x 5.0008); before: 8.5702x).
+
+| | previous: C36 | now: G94 |
+| --- | --- | --- |
+| ratio vs reference | 4.8810x | **5.0008x** |
+| score | 687,476,141.4637724 | 671,010,597.5636046 |
+| lambda_eff, after the gauge (**the scored value**) | 48.4321624 | **47.2721776** |
+| lambda_eff, before the gauge (the table file; not scored) | 48.4745816 | 47.2959260 |
+| Lambda (submitted) | 289.4007 | 286.9877 |
+| error_1 (mHa), margin to 20 | 12.201, 7.80 | 12.935, 7.07 |
+| error_2 (mHa), margin to 20 | 19.71997, 0.280 | 19.93994, **0.060** |
+| E_gap (Ha), margin to 3.914898 | 4.081421, 166.5 mHa | 3.920074, **5.18 mHa** |
+| T_total (angles + heuristic) | 28,676 (20,892 + 7,784) | 28,676 (20,892 + 7,784) |
+| Q_total | 495 | 495 |
+| J / ancilla budget / K | 13 / 13 / 6 | 13 / 13 / 6 |
+| geometric mean (invsqrt 11.0899x, dqi 11.6289x) | 8.5702x | 8.6398x |
+
+The whole gain is lambda_eff. The price is margin: error_2 now sits 0.060 mHa under the
+competition limit, and E_gap 5.18 mHa above its floor (0.07 mHa above the repository's 3.9200).
+
+### The table is frozen
+
+The headline is one file, `table_c36g94_b8.npz`, sha256
+`e42d35ac54a2e69016a04e9ff1513b8c13b39d251421ce467a293aba9c026475` (kept outside the repository: it is
+derived from the licensed data; on MS-A2 at `~/scratch/s19/`, and as
+`~/scratch/c36/table_G94.npz`). **Submit only these bytes. Never regenerate, refit or re-gauge
+it.** The refit is a staged L-BFGS-B run with eigensystem-dependent gradients and is not
+bit-reproducible across hardware, BLAS, SciPy or thread settings; another run gives another table,
+which can break the 0.060 mHa margin and is a new candidate that needs its own official
+verification. (`generate.py --gauge global` is part of the recorded build: its output must give the
+`submission_sha256` below.)
+
+Check that the frozen file still gives the recorded result (x86-64 Linux, official kickmix):
+
+```
+DATA=/path/to/competition/data scripts/dfthcsos_c36_verify.sh /path/outside/repo/table_c36g94_b8.npz
+```
+
+It checks the table's sha256, runs `tasks/dfthcsos/generate.py --factorization <table> --brot 8
+--batch-size auto --ancillas auto --gauge global --kickmix official --salts
+",noetl-s1,noetl-s2"` into a directory outside the repository, and exits non-zero unless the
+report is `official_full`, all three scores and the top-level `score` equal 671,010,597.5636046
+exactly and `submission_sha256` matches. The previous C36 table is checked by the same script:
+pass its sha256 as the second argument (see below). `EXPECTED_SCORE` and
+`EXPECTED_SUBMISSION_SHA256` override the recorded values.
+
+| item | sha256 |
+| --- | --- |
+| input: frozen C36 table `table_c36_b8_pol.npz` | `3a91182d76c19865e3a5c1a845cc828a71e45b4b87c672c5a3558d44fe3bfa22` |
+| frozen G94 table `table_c36g94_b8.npz` | `e42d35ac54a2e69016a04e9ff1513b8c13b39d251421ce467a293aba9c026475` |
+| `words_sha256` | `698ead8a37a7b623779db39b90556eb4d51f1f6e4e82699c531570e1c871057f` |
+| `factorization_sha256` (`W`/`H2_I` before the gauge) | `9afa8be2bb49532147112a7a8c4c0f3673e5410b46d749630ae9e9bd495e3abc` |
+| `submitted_factorization_sha256` | `b7dad9c0c047f9eefb820d4f8fa27b198dd50dbfab7f3f686e142ce33455a5c1` |
+| `submitted_weights_sha256` | `11f3f169880970eacf38b43242f44d5170cf83839019b02db5bcb26d226ed3e6` |
+| `submission_sha256` | `00515ed686527c2c998caff46f7a48701ba10d30d7fb55e509993f29e12d8f9b` |
+| refit report `table_G94.json` (MS-A2 `~/scratch/c36/`) | `687d23462a6fd271eb4cc59d99c01052ed0b6c0fc760aa74e90f04afcca48c63` |
+| `official_full` report `gen_G94.report.json` (original run; MS-A2 `~/scratch/c36/`) | `9ba7eb85a71d8ff74e4b5fa73b7c96aeec4226f5c3b71ddca78c9443ba813192` |
+
+The official kickmix and verifier files are the ones pinned by `generate.py`, as for the previous
+headline.
+
+### How it was made (a record, not a bit-exact replay)
+
+On MS-A2 (x86-64; Python 3.13.18, numpy 2.5.5, scipy 1.18.1, 6 BLAS threads), from the frozen C36
+table `$C36` (outputs outside the repository):
+
+```
+python scripts/dfthcsos_lambda_refit.py --factorization $C36 --data-dir "$DATA" --out $G94 \
+    --err2-target 19.94 --egap-floor 3.9200 --threads 6
+```
+
+**G94 used `--err2-target 19.94`**, not the script's default (the repository guard, now 19.95 mHa).
+The refit (`vqcc/dfthcsos_refit.py`) keeps the two-body words, minimises lambda_eff over the
+weights and offsets subject to error_2 and E_gap penalties in 10 fixed-budget L-BFGS-B stages,
+rounds to float32 and re-encodes the 76 one-body rows. Then `generate.py` with the flags above
+(its gauge takes lambda_eff from 47.2959 to 47.2722).
+
+### Why G94 and not the sibling refit "A"
+
+A (`--err2-target 19.93 --egap-floor 3.9150`) scores 5.0032x, 0.05% better, but leaves only
+0.17 mHa of E_gap margin and needs the repository's E_gap guard lowered from 3.9200 as well. No
+Kaggle submission of this repository has been near that floor. G94 needs only the error_2 guard
+change. A is not shipped.
+
+### The error_2 guard (changed with this headline)
+
+**`ERROR2_FEASIBLE_LIMIT` is now 0.01995 (19.95 mHa)** (`vqcc/dfthcsos_words.py`, `is_feasible`;
+before: 19.75 mHa for the C36 headline, 19.5 mHa before that). Unchanged: error_1 <= 19.5 mHa,
+E_gap >= 3.9200, Lambda > 49, the competition limits that `generate.py` and the verifier enforce
+(20 mHa), and the quantizer's internal error_2 targets (19.35 mHa line polish, 19.45 mHa gauge
+check). The flag is a report, so the change does not alter any table.
+`scripts/dfthcsos_lambda_refit.py` takes its default limits from these constants, so its default
+error_2 target moved with the guard (19.5 mHa on the unmerged refit branch, 19.95 mHa here).
+
+Why this is safe: error_2 is a float64 Frobenius norm of fixed arithmetic on the submitted words,
+W, H2_I and tree and the sha256-checked FCIDUMP and fixed shifts. It has no eigh, SVD or runtime
+float32; the salt only affects the sampled simulation that recovers the words from the kickmix
+circuits. The true limit is 20 mHa, and the 0.05 mHa guard band is 500x the numerical envelope of
+about 1e-4 mHa. Two Codex determinism gates (read-only reviews of the verifier code, 2026-12-07):
+
+- gate 1 (C36 table, guard 19.75 mHa): **DETERMINISTIC-SAFE**.
+- gate 2 (refits A and G94): both **DETERMINISTIC-SAFE** for their frozen bytes, ship G94. G94's
+  error_2 headroom is 601x the envelope; its E_gap (float64 `eigvalsh`) has 5.18 mHa of margin
+  against an envelope estimated at 1e-10 Ha; raising the guard to 0.01995 is justified. Its
+  conditional P1: submit only the frozen bytes.
+
+Not covered: a hidden salt can still hit an unsampled measurement branch (three salts are
+evidence, not proof), and neither gate says anything about any other table's bytes.
+
+## Previous headline: 4.8810x (R=13, C=36)
 
 **Local result (official verifier on MS-A2, 2026-12-07); merged in PR #70 (main `de477b2`) and submitted as
 Kaggle submission 11 (ref 59534734, public 8.57023).** The
@@ -44,9 +161,9 @@ What changed: only C. The address count (13 groups x 129) and so the angle loade
 the heuristic part of T drops by 1,017 (outer 365, inner 5,169, Givens 2,250) at a slightly lower
 lambda_eff. The price is error_2: 0.28 mHa of margin instead of 1.07.
 
-### The table is frozen
+### The C36 table is frozen
 
-The headline is one file, not a recipe: `table_c36_b8_pol.npz`, sha256
+This result is one file, not a recipe: `table_c36_b8_pol.npz`, sha256
 `3a91182d76c19865e3a5c1a845cc828a71e45b4b87c672c5a3558d44fe3bfa22` (kept outside the repository:
 it is derived from the licensed data; on MS-A2 at `~/scratch/s19/` and `~/scratch/c36/`). **Do
 not regenerate, refit or re-cast it.** The fp32 GPU fits behind it are not bit-exact across
@@ -56,7 +173,8 @@ other table is a new candidate that needs its own official verification.
 Check that the frozen file still gives the recorded result (x86-64 Linux, official kickmix):
 
 ```
-DATA=/path/to/competition/data scripts/dfthcsos_c36_verify.sh /path/outside/repo/table_c36_b8_pol.npz
+DATA=/path/to/competition/data scripts/dfthcsos_c36_verify.sh /path/outside/repo/table_c36_b8_pol.npz \
+    3a91182d76c19865e3a5c1a845cc828a71e45b4b87c672c5a3558d44fe3bfa22
 ```
 
 It checks the table's sha256, runs `tasks/dfthcsos/generate.py --factorization <table> --brot 8
@@ -78,7 +196,7 @@ exactly and `submission_sha256` matches. `generate.py` has no built-in table: a 
 | `official_full` report `gen_pol.report.json` (original run, main `1daa087`; MS-A2 `~/scratch/c36/keep/`) | `23be6a8b03f72baf0920c1f408dd785186b2183325ff09709a8fad3e112d2465` |
 | official kickmix.so (pinned by `generate.py`, as are the verifier files) | `c66b3216c4029e0cdfd09054306aa0feadf53ab2f50c1164e37f752874e5005e` |
 
-### How it was made (a record, not a bit-exact replay)
+### How the C36 table was made (a record, not a bit-exact replay)
 
 GPU stages on the DGX Spark (NVIDIA GB10, driver 580.196.07, torch 2.14.1+cu130, numpy 2.5.5),
 from a source snapshot copied there without git history on 2026-12-04/05 (its sweep driver,
@@ -108,28 +226,13 @@ python -c "import numpy as np; z=np.load('$G'); np.savez('$F', U=z['U'], w=z['w'
 python scripts/dfthcsos_compact_table.py $F --brot 8 --out $T --data-dir "$DATA"
 ```
 
-### The error_2 guard (changed with this headline)
+### The error_2 guard at the time
 
-A built table's `feasible` flag (`vqcc/dfthcsos_words.py`, `is_feasible`) used 19.5 mHa for both
-errors. **error_2's limit is now 19.75 mHa** (`ERROR2_FEASIBLE_LIMIT = 0.01975`). Unchanged:
-error_1 <= 19.5 mHa, E_gap >= 3.9200, Lambda > 49, the competition limits that `generate.py` and
-the verifier enforce (20 mHa), and the quantizer's internal error_2 targets (19.35 mHa line
-polish, 19.45 mHa gauge check). The flag is a report, so the change does not alter any table. The
-original table-step report of the frozen table says `feasible False` because it ran under the old
-guard. `scripts/dfthcsos_words_sweep.py` now writes both limits and calls its column `feasible`
-(was `feasible_19p5mHa`).
-
-Why this is safe (Codex determinism gate, 2026-12-07, verdict **DETERMINISTIC-SAFE**; a read-only
-review of the verifier code): error_2 is a float64 Frobenius norm of fixed arithmetic on the
-submitted words, W, H2_I and tree and the sha256-checked FCIDUMP and fixed shifts. It has no
-eigh, SVD or runtime float32; the salt only affects the sampled simulation that recovers the
-words from the kickmix circuits. The estimated numerical envelope is about 1e-4 mHa against the
-0.28 mHa margin. The verifier files are hash-pinned by `generate.py`. What it does not cover: a
-hidden salt can still hit an unsampled measurement branch (three salts are evidence, not proof),
-and it says nothing about any other table's bytes.
-
-A lambda_eff weight refit of this table (unmerged branch) reached about 5.00x at error_2 19.93 to
-19.94 mHa. It is not adopted: it is above the new guard.
+With this headline the `feasible` flag's error_2 limit went from 19.5 to 19.75 mHa (Codex gate 1,
+**DETERMINISTIC-SAFE**, 0.28 mHa margin); it is 19.95 mHa now, see the headline above. The
+original table-step report of this table says `feasible False` because it ran under the 19.5 mHa
+guard. `scripts/dfthcsos_words_sweep.py` has written both limits since then and calls its column
+`feasible` (was `feasible_19p5mHa`).
 
 ## Previous headline: 4.7037x the reference (GPU-fit compact table "13_Lm5_pol" at R=13, C=44, brot 8)
 
@@ -288,7 +391,7 @@ Lambda_h2 385.28 -> 368.05 (accepted), Lambda 381.0095, lambda_eff 55.6536; T_to
 `submission_sha256` cf686021a932a032a7eef1fe017ad898c4581dc35b0c2210c9defb26f8b16612,
 `submitted_weights_sha256` 37a3c989aae6a547d215a1e714fe5bef30c696008db16474f078e70866e0c654.
 Historical (round-5 dqi era): geometric mean with invsqrt 11.0899x (PR #48) and dqi round 5 10.6517x (PR #53): **7.3936x** (local
-calculation = cbrt(11.0899 x 10.6517 x 3.4215); before PR #56: 6.0202x with 1.8471x). Main `c7660c9` / Kaggle submission 8 (PR #62) used dfthcsos 14_Lm5 4.4257x and dqi round 6 11.5883x (geomean 8.2853x, public 8.29796); main `78ac785` uses invsqrt 11.0899x, dqi round 6 11.5883x and the R=13 table 13_Lm5_pol 4.7037x = 8.4553x (merged in PR #64 (main `78ac785`), submitted as Kaggle submission 9 (ref 59417397, public 8.46819)); main `a5edbc7` has dqi 11.6289x, 8.4652x local (Kaggle submission 10 (ref 59506528, public 8.46512)); current main `de477b2` has dfthcsos 4.8810x, 8.5702x local (Kaggle submission 11 (ref 59534734, public 8.57023)); see "Headline result".
+calculation = cbrt(11.0899 x 10.6517 x 3.4215); before PR #56: 6.0202x with 1.8471x). Main `c7660c9` / Kaggle submission 8 (PR #62) used dfthcsos 14_Lm5 4.4257x and dqi round 6 11.5883x (geomean 8.2853x, public 8.29796); main `78ac785` uses invsqrt 11.0899x, dqi round 6 11.5883x and the R=13 table 13_Lm5_pol 4.7037x = 8.4553x (merged in PR #64 (main `78ac785`), submitted as Kaggle submission 9 (ref 59417397, public 8.46819)); main `a5edbc7` has dqi 11.6289x, 8.4652x local (Kaggle submission 10 (ref 59506528, public 8.46512)); main `de477b2` has dfthcsos 4.8810x, 8.5702x local (Kaggle submission 11 (ref 59534734, public 8.57023)); the frozen G94 table gives 5.0008x, 8.6398x local (not yet submitted); see "Headline result".
 
 What changed against brot 10: (1) the LM fit continues with an LCU-norm penalty (lower Lambda
 and lower quantization sensitivity); (2) the rows are snapped to the 8-bit grid progressively

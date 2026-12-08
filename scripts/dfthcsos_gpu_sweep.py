@@ -100,9 +100,10 @@ branched from ``fit_1.npz`` (end of phase 1) instead.  The 14_Lm5 commands, in o
     python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED --out $RUNS/14_Lm5 \\
         --stages table --brot 8
 
-The current headline is the (13,129,36) table (official PASS 4.8810x, error_2 19.720 mHa), a
-C-truncation of the run below; its table is frozen and not regenerated (commands and hashes in
-``tasks/dfthcsos/README.md``, "Headline result").
+The current headline is the refit table G94 (official PASS 5.0008x, error_2 19.940 mHa): a
+lambda_eff weight refit of the (13,129,36) table (4.8810x, error_2 19.720 mHa), which is a
+C-truncation of the run below.  Both tables are frozen and not regenerated (commands and hashes
+in ``tasks/dfthcsos/README.md``).
 
 The previous headline, R=13 table 13_Lm5_pol (official PASS 4.7037x, error_2 18.931 mHa: 1.07
 mHa of margin; see ``tasks/dfthcsos/README.md``), is the 14_Lm5 recipe at shape (13,129,44),
