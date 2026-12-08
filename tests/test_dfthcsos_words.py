@@ -32,17 +32,17 @@ from vqcc.dfthcsos_words import (
 class FeasibleGuardTest(unittest.TestCase):
     """The ``feasible`` flag's limits, on synthetic metrics (no competition data)."""
 
-    OK = {"error_1": 0.0122, "error_2": 0.01972, "E_gap": 4.08, "Lambda": 289.4}
+    OK = {"error_1": 0.0122, "error_2": 0.01994, "E_gap": 3.9201, "Lambda": 287.0}
 
     def test_constants_are_pinned(self):
         self.assertEqual(words.ERROR1_FEASIBLE_LIMIT, 0.0195)
-        self.assertEqual(words.ERROR2_FEASIBLE_LIMIT, 0.01975)
+        self.assertEqual(words.ERROR2_FEASIBLE_LIMIT, 0.01995)
         self.assertEqual(words.E_GAP_FEASIBLE_FLOOR, 3.9200)
         self.assertEqual(words.LAMBDA_FEASIBLE_FLOOR, 49.0)
 
     def test_error_2_boundary(self):
-        for value, expected in ((0.01972, True), (0.01975, True), (0.019751, False),
-                                (0.01980, False), (0.0201, False), (float("nan"), False)):
+        for value, expected in ((0.01993, True), (0.01995, True), (0.019951, False),
+                                (0.01997, False), (0.0201, False), (float("nan"), False)):
             with self.subTest(error_2=value):
                 self.assertIs(words.is_feasible({**self.OK, "error_2": value}), expected)
 

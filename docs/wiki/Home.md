@@ -10,7 +10,7 @@ Home for the NoETL entry in
 > [Current Problems](Current-Problems) · [Decisions Log](Decisions-Log).
 > Canonical source: [`STATE.md`](https://github.com/noetl/quantum/blob/main/STATE.md).
 >
-> Submission status updated 2026-12-08 (UTC), as of submission 11 (ref 59534734, public score 8.57023, the new best public score of this repo's submissions; previous: 8.46819, submission 9): see the Kaggle submissions table in [Status](Status#kaggle-submissions) and STATE.md.
+> Submission status updated 2026-12-08 (UTC), as of submission 11 (ref 59534734, public score 8.57023, the new best public score of this repo's submissions; previous: 8.46819, submission 9): see the Kaggle submissions table in [Status](Status#kaggle-submissions) and STATE.md. The current local headline is higher and not yet submitted: geomean 8.6398x with dfthcsos 5.0008x (refit table G94).
 
 This wiki matches this tree: verifier JSON score parsing, the default local CLI run (`tests/test_playbook_cli.py`, eleven steps), and the per-task optimization loop (`playbooks/vqcc_optimize.yaml`).
 The spec contract is `specs/001-noetl-pipeline/spec.md` at main
