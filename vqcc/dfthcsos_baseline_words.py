@@ -352,7 +352,8 @@ def get_table(data_dir, brot: int, method: str = "baseline12", profile: str = "d
                 table = dfthcsos_fit.c_truncate_table(data_dir, brot, int(c_truncate),
                                                       int(c_refit_iters), profile)
                 met = table.get("metrics", {})
-                # the competition limits (the table's own `feasible` flag keeps a 0.5 mHa margin)
+                # the competition limits (the table's own `feasible` flag is stricter:
+                # dfthcsos_words.is_feasible)
                 if not (met.get("error_1", 1.0) <= FROBENIUS_TOLERANCE_HA
                         and met.get("error_2", 1.0) <= FROBENIUS_TOLERANCE_HA
                         and met.get("E_gap", 0.0) > E_GAP_FLOOR_HA

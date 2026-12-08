@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Verify the frozen C=36 headline table (13,129,36, brot 8; 4.8810x): check its sha256, run
+# tasks/dfthcsos/generate.py with the official verifier at 3 salts, and compare the result with
+# the recorded one.  This does NOT build the table: it is never regenerated or refitted (see
+# tasks/dfthcsos/README.md, "Headline result").  x86-64 Linux with the official kickmix only.
+#
+#   DATA=/path/to/competition-data scripts/dfthcsos_c36_verify.sh TABLE.npz [TABLE_SHA256 [WORK_DIR]]
+#
+# WORK_DIR (default: a new temporary directory) must be outside the repository; the submission
+# (derived from the licensed data) is written to WORK_DIR/dfthcsos, its report next to it and
+# the log to WORK_DIR/generate.log.  Environment: PYTHON (default python), THREADS (default 6),
+# NICE (default 10), EXPECTED_SUBMISSION_SHA256, EXPECTED_SCORE.
+# Exit: 0 reproduced, 1 the run failed or differs, 2 usage / wrong table.
+set -euo pipefail
+
+TABLE_SHA256=3a91182d76c19865e3a5c1a845cc828a71e45b4b87c672c5a3558d44fe3bfa22
+: "${EXPECTED_SUBMISSION_SHA256:=d48308fbd48b706431431f3afb7bdc8371703568b685cbdf7238a2d2316631d3}"
+: "${EXPECTED_SCORE:=687476141.4637724}"
+
+usage="usage: DATA=... $0 TABLE.npz [TABLE_SHA256 [WORK_DIR]]"
+[ $# -ge 1 ] && [ $# -le 3 ] || { echo "$usage" >&2; exit 2; }
+[ -n "${DATA:-}" ] || { echo "set DATA to the competition data directory" >&2; exit 2; }
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+[ -f "$1" ] || { echo "no table at $1" >&2; exit 2; }
+[ -d "$DATA" ] || { echo "no data directory at $DATA" >&2; exit 2; }
+TABLE=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
+DATA=$(cd "$DATA" && pwd -P)
+want=${2:-$TABLE_SHA256}
+
+if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$TABLE"); else got=$(shasum -a 256 "$TABLE"); fi
+got=${got%% *}
+[ "$got" = "$want" ] || { echo "table sha256 mismatch: $got, expected $want" >&2; exit 2; }
+echo "table sha256 OK: $got"
+
+# Refuse a WORK_DIR inside the repository before creating anything there.
+if [ -n "${3:-}" ]; then
+  parent=$3
+  while [ ! -d "$parent" ]; do parent=$(dirname "$parent"); done
+  case "$(cd "$parent" && pwd -P)/" in "$ROOT"/*) echo "WORK_DIR must be outside the repository" >&2; exit 2 ;; esac
+  mkdir -p "$3"
+  WORK=$(cd "$3" && pwd -P)
+else
+  WORK=$(cd "$(mktemp -d)" && pwd -P)
+fi
+case "$WORK/" in "$ROOT"/*) echo "WORK_DIR must be outside the repository" >&2; exit 2 ;; esac
+OUT=$WORK/dfthcsos
+REPORT=$OUT.report.json
+[ ! -e "$OUT" ] && [ ! -e "$REPORT" ] || { echo "$OUT or $REPORT exists; use a fresh WORK_DIR" >&2; exit 2; }
+
+THREADS=${THREADS:-6}
+PYTHON=${PYTHON:-python}
+export OMP_NUM_THREADS=$THREADS OPENBLAS_NUM_THREADS=$THREADS MKL_NUM_THREADS=$THREADS
+export VQCC_DATA_DIR=$DATA PYTHONPATH=$DATA/kickmix:$ROOT PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+
+cd "$ROOT"
+echo "generate + official verifier, salts \"\", noetl-s1, noetl-s2 (log: $WORK/generate.log)"
+if ! nice -n "${NICE:-10}" "$PYTHON" tasks/dfthcsos/generate.py --factorization "$TABLE" --brot 8 \
+    --batch-size auto --ancillas auto --gauge global --kickmix official \
+    --salts ",noetl-s1,noetl-s2" --data-dir "$DATA" --out "$OUT" 2>&1 | tee "$WORK/generate.log"; then
+  echo "FAIL: generate.py did not succeed" >&2
+  exit 1
+fi
+
+"$PYTHON" - "$REPORT" "$EXPECTED_SUBMISSION_SHA256" "$EXPECTED_SCORE" <<'PY'
+import json
+import sys
+
+path, want_sha, want_score = sys.argv[1], sys.argv[2], float(sys.argv[3])
+try:
+    with open(path, encoding="utf-8") as handle:
+        rep = json.load(handle)
+except (OSError, ValueError) as exc:
+    sys.exit(f"FAIL: no readable official report ({exc})")
+bad = []
+if rep.get("official_full") is not True:
+    bad.append(f"official_full is {rep.get('official_full')}")
+if rep.get("salts") != ["", "noetl-s1", "noetl-s2"]:
+    bad.append(f"salts are {rep.get('salts')}")
+scores = rep.get("scores") or []
+# Exact equality: generate is deterministic from the frozen table.
+if len(scores) != 3 or any(s != want_score for s in scores):
+    bad.append(f"scores {scores} != {want_score}")
+if rep.get("score") != want_score:
+    bad.append(f"score {rep.get('score')} != {want_score}")
+if rep.get("submission_sha256") != want_sha:
+    bad.append(f"submission_sha256 {rep.get('submission_sha256')} != {want_sha}")
+print(f"score {rep.get('score')}  ratio {rep.get('ratio_vs_reference')}")
+print(f"submission_sha256 {rep.get('submission_sha256')}")
+if bad:
+    sys.exit("FAIL: " + "; ".join(bad))
+print("PASS: official 3-salt result reproduced")
+PY

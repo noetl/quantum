@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import inspect
 import unittest
 
 import numpy as np
 
+from vqcc import dfthcsos_words as words
 from vqcc.dfthcsos_words import (
     _angle_gradient,
     angles_to_vectors,
@@ -25,6 +27,35 @@ from vqcc.dfthcsos_words import (
     vectors_to_angles,
     words_to_vectors,
 )
+
+
+class FeasibleGuardTest(unittest.TestCase):
+    """The ``feasible`` flag's limits, on synthetic metrics (no competition data)."""
+
+    OK = {"error_1": 0.0122, "error_2": 0.01972, "E_gap": 4.08, "Lambda": 289.4}
+
+    def test_constants_are_pinned(self):
+        self.assertEqual(words.ERROR1_FEASIBLE_LIMIT, 0.0195)
+        self.assertEqual(words.ERROR2_FEASIBLE_LIMIT, 0.01975)
+        self.assertEqual(words.E_GAP_FEASIBLE_FLOOR, 3.9200)
+        self.assertEqual(words.LAMBDA_FEASIBLE_FLOOR, 49.0)
+
+    def test_error_2_boundary(self):
+        for value, expected in ((0.01972, True), (0.01975, True), (0.019751, False),
+                                (0.01980, False), (0.0201, False), (float("nan"), False)):
+            with self.subTest(error_2=value):
+                self.assertIs(words.is_feasible({**self.OK, "error_2": value}), expected)
+
+    def test_other_limits_are_unchanged(self):
+        for key, value, expected in (("error_1", 0.0195, True), ("error_1", 0.01972, False),
+                                     ("E_gap", 3.9200, True), ("E_gap", 3.9199, False),
+                                     ("Lambda", 49.0, False), ("Lambda", 49.001, True)):
+            with self.subTest(**{key: value}):
+                self.assertIs(words.is_feasible({**self.OK, key: value}), expected)
+
+    def test_both_table_builders_use_it(self):
+        for builder in (words._build_factorization_table, words._build_baseline_table):
+            self.assertIn("feasible = is_feasible(metrics)", inspect.getsource(builder))
 
 
 class DfthcsosWordsTest(unittest.TestCase):
