@@ -6,11 +6,11 @@ Home for the NoETL entry in
 > **Status, 2026-11-20:** our optimizer scores ≈ 1.0013 (invsqrt 1.0039×,
 > Kaggle-measured; dqi and dfthcsos at reference). The portfolio pipeline
 > wraps other authors' public circuits for ≈ 28× (ranking only, not
-> prize-eligible). Submission status: account `kadyapam` has 19 submissions: 8 in October from public notebooks, made by Dimitri outside this repo (best 21.37712, Kaggle), and 11 in December of this repo's original-generator packages (refs 59333805, 59366385, 59381997, 59386615, 59396549, 59399693, 59403585, 59414237, 59417397, 59506528, 59534734; best scored December submission before submission 11: submission 9, ref 59417397, public score 8.46819; submission 10, ref 59506528, public score 8.46512, below submission 9; submission 11, ref 59534734, public score PLACEHOLDER_PUBLIC_SCORE). The Track A and Track B packages have not been submitted. Dashboard: **[Status](Status)** ·
+> prize-eligible). Submission status: account `kadyapam` has 19 submissions: 8 in October from public notebooks, made by Dimitri outside this repo (best 21.37712, Kaggle), and 11 in December of this repo's original-generator packages (refs 59333805, 59366385, 59381997, 59386615, 59396549, 59399693, 59403585, 59414237, 59417397, 59506528, 59534734; best scored December submission: submission 11, public score 8.57023; before it: submission 9, ref 59417397, public score 8.46819; submission 10, ref 59506528, public score 8.46512, below submission 9; submission 11, ref 59534734, public score 8.57023). The Track A and Track B packages have not been submitted. Dashboard: **[Status](Status)** ·
 > [Current Problems](Current-Problems) · [Decisions Log](Decisions-Log).
 > Canonical source: [`STATE.md`](https://github.com/noetl/quantum/blob/main/STATE.md).
 >
-> Submission status updated 2026-12-08 (UTC), as of submission 11 (ref 59534734, public score PLACEHOLDER_PUBLIC_SCORE; best public score before it: 8.46819, submission 9): see the Kaggle submissions table in [Status](Status#kaggle-submissions) and STATE.md.
+> Submission status updated 2026-12-08 (UTC), as of submission 11 (ref 59534734, public score 8.57023, the new best public score of this repo's submissions; previous: 8.46819, submission 9): see the Kaggle submissions table in [Status](Status#kaggle-submissions) and STATE.md.
 
 This wiki matches this tree: verifier JSON score parsing, the default local CLI run (`tests/test_playbook_cli.py`, eleven steps), and the per-task optimization loop (`playbooks/vqcc_optimize.yaml`).
 The spec contract is `specs/001-noetl-pipeline/spec.md` at main
