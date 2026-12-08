@@ -61,10 +61,13 @@ class C36VerifyScriptTest(unittest.TestCase):
                       "--kickmix official --salts ,noetl-s1,noetl-s2", argv)
 
     def test_differences_fail(self):
-        for change in ({"submission_sha256": "0" * 64}, {"official_full": False},
-                       {"scores": [SCORE, SCORE, SCORE + 10]}, {"salts": [""]}):
+        changes = ({"submission_sha256": "0" * 64}, {"official_full": False},
+                   {"scores": [SCORE, SCORE, SCORE + 10]}, {"salts": [""]},
+                   {"scores": [SCORE + 0.5] * 3}, {"scores": [SCORE, SCORE, SCORE + 0.5]},
+                   {"score": SCORE + 0.5}, {"score": None})
+        for i, change in enumerate(changes):
             with self.subTest(**change):
-                res = self._run({**GOOD, **change}, work=self.dir / f"w-{next(iter(change))}")
+                res = self._run({**GOOD, **change}, work=self.dir / f"w{i}")
                 self.assertEqual(res.returncode, 1, res.stdout)
                 self.assertIn("FAIL", res.stderr)
 

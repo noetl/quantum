@@ -63,7 +63,6 @@ fi
 
 "$PYTHON" - "$REPORT" "$EXPECTED_SUBMISSION_SHA256" "$EXPECTED_SCORE" <<'PY'
 import json
-import math
 import sys
 
 path, want_sha, want_score = sys.argv[1], sys.argv[2], float(sys.argv[3])
@@ -78,8 +77,11 @@ if rep.get("official_full") is not True:
 if rep.get("salts") != ["", "noetl-s1", "noetl-s2"]:
     bad.append(f"salts are {rep.get('salts')}")
 scores = rep.get("scores") or []
-if len(scores) != 3 or not all(math.isclose(s, want_score, rel_tol=1e-9) for s in scores):
+# Exact equality: generate is deterministic from the frozen table.
+if len(scores) != 3 or any(s != want_score for s in scores):
     bad.append(f"scores {scores} != {want_score}")
+if rep.get("score") != want_score:
+    bad.append(f"score {rep.get('score')} != {want_score}")
 if rep.get("submission_sha256") != want_sha:
     bad.append(f"submission_sha256 {rep.get('submission_sha256')} != {want_sha}")
 print(f"score {rep.get('score')}  ratio {rep.get('ratio_vs_reference')}")
