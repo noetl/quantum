@@ -1,6 +1,6 @@
 # VQCC state: the single source of truth
 
-**As of 2026-12-07 (UTC), submission 10 (public score 8.46512; the public high-water mark remains submission 9, 8.46819).** This file is the canonical snapshot. The wiki
+**As of 2026-12-07 (UTC), submission 10 (public score 8.46512; the public high-water mark remains submission 9, 8.46819). Local headline geomean: 8.5702x (dfthcsos 4.8810x), not yet submitted.** This file is the canonical snapshot. The wiki
 [Status](https://github.com/noetl/quantum/wiki/Status) page, issues
 [#19](https://github.com/noetl/quantum/issues/19),
 [#9](https://github.com/noetl/quantum/issues/9) and
@@ -133,7 +133,7 @@ Values equal round 6 on every input, phase equal on every correctly decoded one,
 higher (Codex-confirmed); the official 3-salt failure counts are measured (not proven) equal in total, 1/0/0.
 Previous: round 6 11.5883x, `DqiParams(**ROUND6)` byte-identical.  Geomean with invsqrt 11.0899x and dfthcsos
 4.7037x: **8.4652x** (local = cbrt(11.0899 x 11.6289 x 4.7037); main `78ac785` was 8.4553x, Kaggle submission 9 public
-8.46819).  Details: `tasks/dqi/README.md`.
+8.46819).  With the dfthcsos (13,129,36) table 4.8810x: **8.5702x** (local; not yet submitted).  Details: `tasks/dqi/README.md`.
 
 Round 6 (merged in PR #62 (main `c7660c9`), submitted as Kaggle submission 8 (ref 59414237, public 8.29796) and again in submission 9 (ref 59417397, public 8.46819)): peak-qubit shave of pmjb (`DqiParams(pmjb_rev=6, pmjb_qcap=1048)`, the default on main until PR #66, now `DqiParams(**ROUND6)`; same decoding outcome as round 5 on every measured shot: on the 4 x 10^6 round-5 rate shots exactly the same 7 dirty and 11 clean-wrong rows and equal values on every clean row (`dqi_pmjb_decoder_rates.py --compare`); the two value assumptions (c-in-B, leftover word) are probed in the model, derived only partly, and a violating row is a value error (tested on constructed inputs), see tasks/dqi/README.md "Round 6: equivalence with round 5"): fused / lean streamed inverses, c held in the constant-1 word of the cv transform, early merge of 1/Gamma, decision bits live only where used, the leftover cv word released during dn/inv/div, MBU in-place scaling in the continuants, and low-qubit controlled products / inverses above the water level 1,048. Local official run on MS-A2 (`official_full: true`, 3 salts): Q 1,048, T 1,604,549, 0 value errors, phase errors 1 / 0 / 0 (the round-5 approximation), worst-salt score 2,108,979,079,781.58, **11.5883x** (round 5: 10.6517x). Circuit sha256 `371bc5725a716078b442552b0c8fecad200d0e9c48cfb90bd734e113b2c5ec2f`; `DqiParams(**ROUND5)` rebuilds round 5 byte-identically. Geometric mean with invsqrt 11.0899x and dfthcsos 14_Lm5 4.4257x: **8.2853x** (local calculation = cbrt(11.0899 x 11.5883 x 4.4257); merged in PR #62 (main `c7660c9`), submitted as Kaggle submission 8 (ref 59414237, public 8.29796)); with dfthcsos 13_Lm5_pol 4.7037x: **8.4553x** on main `78ac785` (merged in PR #64, submitted as Kaggle submission 9 (ref 59417397, public 8.46819)). Current main `a5edbc7` (Chien skip 11.6289x): **8.4652x** local, Kaggle submission 10 (ref 59506528, public 8.46512).
 
@@ -225,8 +225,20 @@ baseline shape's (59.6 vs 48.3), but T drops from 64,276 to 37,942. Geometric me
 11.0899x (PR #48, merged) and dqi 9.5070x (PR #49, merged): **5.7963x** (local calculation = cbrt(11.0899 x
 9.5070 x 1.8471); before PR #50: 5.3578x).
 
-**dfthcsos compact brot 8 at R=13 (merged in PR #64 (main `78ac785`), docs only; submitted
-as Kaggle submission 9 (ref 59417397, public 8.46819)).** Headline: GPU-fit table **13_Lm5_pol**, **4.7037x** (local). Shape
+**dfthcsos compact brot 8 at R=13, C=36: current headline 4.8810x (local; not yet submitted to
+Kaggle).** Shape (13,129,36), a truncation of the (13,129,44) fit below to 36 columns, refit,
+quantized and polished for 40 rounds; official verifier on MS-A2, 2026-12-07, salts `""`,
+`noetl-s1`, `noetl-s2` all PASS, `official_full: true`: score 687,476,141.4637724, lambda_eff
+48.4322, Lambda 289.40, error_1 12.201, error_2 19.720 mHa (0.280 mHa margin), E_gap 4.0814, T
+28,676, Q 495, J 13 / ancilla budget 13 / K 6, `submission_sha256`
+d48308fbd48b706431431f3afb7bdc8371703568b685cbdf7238a2d2316631d3. The table is frozen (sha256
+3a91182d...) and never regenerated; check it with `scripts/dfthcsos_c36_verify.sh`. The table
+`feasible` flag's error_2 guard moved from 19.5 to 19.75 mHa. Geometric mean with invsqrt
+11.0899x and dqi 11.6289x: **8.5702x** (local; was 8.4652x). Details:
+`tasks/dfthcsos/README.md`, "Headline result".
+
+**Previous dfthcsos headline: compact brot 8 at R=13, C=44 (merged in PR #64 (main `78ac785`), docs only; submitted
+as Kaggle submission 9 (ref 59417397, public 8.46819)).** GPU-fit table **13_Lm5_pol**, **4.7037x** (local). Shape
 (13,129,44) (13 groups), same brot 8 and loader; the 14_Lm5 recipe (PR #60) at R=13, run
 sequentially, plus the hard-grid polish: GPU LM fits on the DGX Spark with the sweep driver
 (`scripts/dfthcsos_gpu_sweep.py`, PR #55): run "13_129_44" from the C30 65-group seed (init
@@ -257,7 +269,7 @@ main `78ac785`, merged in PR #64, submitted as Kaggle submission 9 (ref 59417397
 current main `a5edbc7` with the Chien-skip dqi 11.6289x: 8.4652x local, Kaggle submission 10 (ref 59506528, public 8.46512);
 before: 8.2853x on main `c7660c9` with 14_Lm5 (Kaggle submission 8, ref 59414237, public 8.29796); 8.0558x with 14_Lm5 and dqi round 5, submitted
 as Kaggle submission 7, ref 59403585, public 8.06809).
-Details: `tasks/dfthcsos/README.md`, "Headline result".
+Details: `tasks/dfthcsos/README.md`, "Previous headline: 4.7037x".
 
 **Before the R=13 table: dfthcsos compact brot 8 at R=14 (PR #60, merged, main `1153900`, docs only; submitted as
 Kaggle submission 7, ref 59403585, public 8.06809; also in submission 8, ref 59414237).** GPU-fit table **14_Lm5**, **4.4257x** (local). Shape

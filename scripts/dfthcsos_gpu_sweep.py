@@ -71,7 +71,7 @@ q3 is a branch run: the driver has no flag to start from another run's checkpoin
 143.9) with the fp64 polish (``--polish-steps 60``) and ``--stages lmq`` at mu 2e-6 (grid
 err2 16.455, lam_h2 143.6) -> table_b8.npz -> official PASS 3.9009x.
 
-The previous headline, R=14 table 14_Lm5 (official PASS 4.4257x, error_2 19.107 mHa: 0.89 mHa of
+An earlier headline, R=14 table 14_Lm5 (official PASS 4.4257x, error_2 19.107 mHa: 0.89 mHa of
 margin; PR #60), is a branch run of the same kind at shape
 (14,129,44): its ``init.npz`` is the phase-2 (mu 5e-7) state of run 14_129_44 at step 4000
 (err2 7.725, lam_h2 ~161).  Run sequentially, phase 2 is capped at 4000 steps
@@ -100,7 +100,11 @@ branched from ``fit_1.npz`` (end of phase 1) instead.  The 14_Lm5 commands, in o
     python scripts/dfthcsos_gpu_sweep.py --shape 14,129,44 --src $SEED --out $RUNS/14_Lm5 \\
         --stages table --brot 8
 
-The current headline, R=13 table 13_Lm5_pol (official PASS 4.7037x, error_2 18.931 mHa: 1.07
+The current headline is the (13,129,36) table (official PASS 4.8810x, error_2 19.720 mHa), a
+C-truncation of the run below; its table is frozen and not regenerated (commands and hashes in
+``tasks/dfthcsos/README.md``, "Headline result").
+
+The previous headline, R=13 table 13_Lm5_pol (official PASS 4.7037x, error_2 18.931 mHa: 1.07
 mHa of margin; see ``tasks/dfthcsos/README.md``), is the 14_Lm5 recipe at shape (13,129,44),
 run sequentially as written (all three phases ran to max_steps, ending at err2 / lam_h2
 10.284 / 484.0, 9.627 / 282.6 and 9.050 / 168.4; ``fit_2.npz``, the phase-2 end state, is
