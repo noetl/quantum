@@ -371,3 +371,23 @@ but finding near-LB circuits would need a new idea, not more compute.
     python scripts/dfthcsos_gaptest.py TABLE.npz --suite main --methods poolbil --budget 240 --workers 10 --out poolbil.jsonl
     python scripts/dfthcsos_gaptest.py TABLE.npz --suite satdesc --methods satdesc --budget 600 --workers 1 --out satdesc.jsonl
     python scripts/dfthcsos_gaptest.py --report main.jsonl poolbil.jsonl
+
+## cpl5 — linear shared-pool loader de-risk (2026-12-10)
+Real loaded tables (delta_k = batch_k XOR batch_(k-1), `qrom.delta_tables`), linear constructor, best of 16 seeds,
+pool K = W, every circuit verified on all 1,753 rows:
+
+| J | files | pass | Q | T | x | vs 5.0008x | geomean |
+|---|---|---|---|---|---|---|---|
+| 5 | 15 | 10,912 | 431 | 29,608 | 5.5626 | +11.2 % | 9.267 |
+| 4 | 19 | 11,123 | 423 | 30,030 | 5.5882 | +11.7 % | 9.281 |
+
+Deltas add +37 ANDs per pass over raw columns (J=5). Break-even pass: 12,575 (J=5) and 12,887 (J=4).
+Emitter `vqcc/dfthcsos_linloader.py`:
+- in-place affine forms with non-shared pivots; degenerate gates emitted as CNOT/X;
+- products as a CCX with CNOT-conjugated fan-out;
+- pool cleared with HMR + conditioned CZ;
+- width n + 8J + K = 128.
+
+Official `recover_words_from_circuits` on J=5 file 0 (all addresses, forward + reverse): **PASS**, 663 Toffolis/pass
+= ANDs, 128 qubits. The middle-file verify with batch k-1 present (`scripts/dfthcsos_linloader_derisk.py verify
+--file 7`) is still pending. Gate: GO iff that passes.
