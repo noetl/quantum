@@ -161,7 +161,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="decoder family (DqiParams.decoder); auto = the default: gu (the "
                          "Gu-style decoder, vqcc/dqi_gu_circuit.py) without BM / pmjb flags, pmjb "
                          "with pmjb flags or --chien-skip other than 70, bm with BM flags; "
-                         "pmjb = Kaggle submissions 10-12 with --chien-skip 70")
+                         "pmjb = the circuit of Kaggle submissions 10-12 (36ea019f)")
     ap.add_argument("--pmjb-m", type=int, default=None,
                     help="pmjb block size (DqiParams.pmjb_m; n = 70: 2..7, 9, 11..13, 17..22)")
     ap.add_argument("--pmjb-rev", type=int, choices=(5, 6), default=None,

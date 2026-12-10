@@ -12,7 +12,7 @@ shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures 
 
 ## Result (official verifier, MS-A2, `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`)
 
-| | reference | round 2 | round 3a | round 3b (main 806d75f) | round 4 (main, PR #49) | round 5 (main, PR #53) | round 6 (main `c7660c9`, PR #62; previous) | Chien skip (main `a5edbc7`, PR #66; Kaggle submissions 10-12) | **Gu-style (default since gu7; not merged, not submitted)** |
+| | reference | round 2 | round 3a | round 3b (main 806d75f) | round 4 (main, PR #49) | round 5 (main, PR #53) | round 6 (main `c7660c9`, PR #62; previous) | Chien skip (main `a5edbc7`, PR #66; Kaggle submissions 10-12) | **Gu-style (the default dqi circuit since gu7; Kaggle submission: pending)** |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Q | 1,893 | 2,730 | 2,720 | 2,676 | 1,770 | 1,084 | 1,048 | 1,048 | **1,819** |
 | T (mean Toffoli per shot) | 5,725,109.13 | 916,412 | 728,147 | 637,226 | 676,398 | 1,631,621 | 1,604,549 (static: no data-dependent gate) | 1,598,949 (static) | **472,048** (static) |
@@ -20,13 +20,13 @@ shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures 
 | score, worst salt | 24,439,466,758,900 | 8,136,222,006,454.6 | 6,417,466,368,792.71 | 5,435,912,212,891.75 | 2,570,675,845,609.32 | 2,294,428,734,636.88 | 2,108,979,079,781.58 (`""`; `noetl-s1` and `noetl-s2`: 2,099,337,571,212.57) | 2,101,618,579,823.79 (`""`; `noetl-s1` and `noetl-s2`: 2,092,010,720,864.72) | **1,894,741,770,382.49** (`""`; `noetl-s1` 1,889,054,657,775.42, `noetl-s2` 1,869,167,763,155.34) |
 | ratio | 1.0 | 3.0038x | 3.8083x | 4.4959x | 9.5070x | 10.6517x | 11.5883x | 11.6289x | **12.8986x** |
 
-**Current default** (gu7, branch `feat/dqi-gu-costmodel-wt`; not merged, not submitted): the
-Gu-style decoder.  `python tasks/dqi/generate.py` with no decoder flag (= `DqiParams()`, whose
+**Current default** (since gu7; Kaggle submission: pending): the Gu-style decoder, the default
+dqi circuit.  `python tasks/dqi/generate.py` with no decoder flag (= `DqiParams()`, whose
 `decoder="auto"` resolves to `"gu"` on the full instance; `DqiParams(**GU)`) builds `dqi.kmb`
 sha256 `470d95193701b7acffed8047a047bc58a89e38cd6437a25ed34466a2357ad92a` (63,142,798
 operations), Q 1,819, T 472,048.  The official verifier at 3 salts (MS-A2, `official_full: true`)
-gives 5 / 4 / 1 value and 0 phase errors, worst salt 1,894,741,770,382.49 = **12.8986x** (geomean
-8.9434 with invsqrt 11.0899x and dfthcsos 5.0008x); at the portfolio salts (`""`,
+gives 5 / 4 / 1 value and 0 phase errors, worst salt 1,894,741,770,382.49 = **12.8986x** (expected
+geomean 8.9434 with invsqrt 11.0899x and dfthcsos 5.0008x); at the portfolio salts (`""`,
 `noetl-salt-1..4`, `vqcc/portfolio.py`) the worst of 5 is 12.8986x (salt `""`, 1,894,741,770,382.49; all 5 PASS, value errors 5 / 2 / 2 / 1 / 4, phase 0).  See "Gu-style decoder"
 below.  Under `decoder="auto"`, a BM option still selects the BM decoder and a pmjb option
 (`--pmjb-m / --pmjb-rev / --pmjb-qcap`), `chien_skip` other than None / 70 or a non-auto
@@ -96,9 +96,12 @@ built, not a proof of absolute provenance.
 
 ## Parameter and provenance notes
 
-Decoder options (`DqiParams`, `tasks/dqi/generate.py`): `decoder="auto"` builds pmjb on the full
-instance unless a BM-only option (`BM_ONLY`: `bm`, `bm_bound`, `omega_inverse`, `bm_depth`,
-`bm_dslack`, `bm_sslack`, `bm_dbits`) has a non-default value, which selects the BM decoder;
+Decoder options (`DqiParams`, `tasks/dqi/generate.py`): `decoder="auto"` (`decoder_impl`) builds
+the BM decoder off the full instance or when a BM-only option (`BM_ONLY`: `bm`, `bm_bound`,
+`omega_inverse`, `bm_depth`, `bm_dslack`, `bm_sslack`, `bm_dbits`) has a non-default value; on the
+full instance it builds pmjb when a pmjb-only option (`PMJB_ONLY`) has a non-default value,
+`chien_skip` is not None / 70 or an arithmetic option (`inverse`, `multiplier`, `chien`,
+`inverse_gf64`, `inverse_streamed`) is not "auto", and gu (the default since gu7) otherwise;
 `decoder="pmjb"` with a BM-only option, a non-default `pmjb_m` with a decoder that resolves to BM
 (the default 5 cannot be told apart from "not given"), a non-default slot-free-only option
 (`bm_depth`, `bm_dslack`, `bm_sslack`, `bm_dbits`) with `bm="bennett"`, and an unsupported `pmjb_m`
@@ -372,7 +375,8 @@ CNOTs on classical bits; the `E` registers are not modified.  No Toffoli, no qub
   (at `""`: a value error here, a phase error in round 6).
 
 **Measured** (official verifier, MS-A2, `official_full: true`, 2026-12-07,
-`tasks/dqi/generate.py` with default flags; 102,400 shots per salt):
+`tasks/dqi/generate.py` with the default flags at the time (= `--decoder pmjb` since gu7); 102,400
+shots per salt):
 
 | salt | status | value / phase errors | Q | T | R | score | ratio | circuit sha256 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -469,7 +473,7 @@ the circuit is unchanged):
   non-promise tapes, so the c = 0 case is not derived.
 * `left`: the leftover cv word is 0 or 1.  **Not derived**.
 
-Measured (`scripts/dqi_pmjb_decoder_rates.py --compare`, which runs `DqiParams()`'s programs and
+Measured (`scripts/dqi_pmjb_decoder_rates.py --compare`, which runs `DqiParams(decoder="pmjb")`'s programs (`DqiParams()`'s before gu7) and
 `DqiParams(**ROUND5)`'s on the same shots and compares each row; MS-A2, nice, 366 s):
 
 | seed (10^6 verifier-distributed shots each) | round 5: dirty / clean-wrong | round 6: dirty / clean-wrong | rows dirty or wrong in only one | clean rows with different values | probe `cB` / `left` failures |
