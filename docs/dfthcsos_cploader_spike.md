@@ -1,4 +1,4 @@
-# cpl1 — dfthcsos cached-product ANGLE loader spike: **NO-GO**
+# cpl1 — dfthcsos cached-product ANGLE loader spike: **NO-GO (this design class; shared-pool/chained open)**
 
 Date 2026-12-10. Branch `feat/dfthcsos-cploader` (worktree /Volumes/X10/projects/noetl/quantum-cpl),
 local commits ead9cbb, 7dd4090 (+ this result's commit), **not pushed**, no PR. Runs on MS-A2 in
@@ -7,9 +7,13 @@ local commits ead9cbb, 7dd4090 (+ this result's commit), **not pushed**, no PR. 
 ## Verdict
 Gate: J=5 file <= ~450 Toffolis/pass at <= 128 qubits. **Best measured J=5: 909 (6-bit columns
 0-4) / 1,030 (8-bit columns 31-35), i.e. 2.0-2.3x over the gate.** J=4 tried as well (best 746, model)
-and also misses. The counting bounds below say the gate cannot be reached by *any* non-chained
-cached-product design under the 128-qubit cap. Only a chained AND circuit could do it in principle,
-and I know of no constructive method that gets near that bound on random-looking data.
+and also misses. **Scope of the NO-GO (narrowed after review cpl1):** it covers this design class
+(prefix-tree controls x low-cache forms: 909/1,030 measured, official verifier PASS) and, by its
+counting bound, two-disjoint-pool tensor designs (tensor LB 471-620 at J=5; marginal for cols 0-4,
+471 vs 450). It does **not** rule out shared-pool bilinear or chained designs (products of forms
+over one pool of live signals, optionally kept live): their counting LB is ~260-325 at J=5 / 1,753
+rows, below the gate. That direction is **open**, a research-grade GF(2) tensor-decomposition search
+with no construction built here, not an engineering follow-up.
 
 ## What was built (original code)
 `vqcc/dfthcsos_cploader.py`: full monomial cache of the low b address bits (2^b-b-1 ANDs, so any low
@@ -24,8 +28,12 @@ Driver: `scripts/dfthcsos_cploader_spike.py`.
 
 ## Counting model / bounds (L=1753 rows, 11 select bits, brot 8; per file, per pass)
 H = information bits = rows x empirical per-row entropy of the slice (uniform in parentheses).
-tensor LB: non-chained products need P >= H/(A+B+m), with the cap A+B <= 130-m-temps, plus the cache.
-chained LB: P >= H/(2Q+m), Q = 128-m live signals (absolute counting bound, not constructive).
+tensor LB: two **disjoint** pools (forms over A high x B low signals) need P >= H/(A+B+m), with the
+cap A+B <= 130-m-temps, plus the cache. It covers two-pool designs only, not every non-chained design.
+chained / shared-pool LB: P >= H/(2Q+m), Q = 128-m live signals. It applies equally to non-chained
+products of forms over one shared pool (absolute counting bound, not constructive). Both LBs ignore
+free description bits (data-chosen cache contents, product placement), so they overstate by ~3-10%
+(shared-pool ~260-275 rather than 282 for cols 31-35); no conclusion changes.
 
 | J | slice | H/row | qubits (b=6 / b=5) | slice-rank model b=6 | tensor LB | chained LB | unary |
 |---|---|---|---|---|---|---|---|
@@ -36,9 +44,14 @@ chained LB: P >= H/(2Q+m), Q = 128-m live signals (absolute counting bound, not 
 | 6 | cols 31-36 | 42.4 | 120 / 90 | — | n/a (A*B can't cover rows) | 357 (405) | 1741 |
 | 8 | cols 31-38 | 57.4 | 136 (over) / 106 | over cap | n/a | — | 1741 |
 
-Structural reason: a b-bit cache gives at best 2^-b Toffolis per (row x bit), against unary J=13's
-1/104. Beating unary needs b>=7, which is 120 cache qubits and does not fit. At J=5 even a perfect
-generic-rank tensor split needs >= ~470-620 including cache.
+Structural reason (this design class only): with prefix-tree controls each product is (one
+high-prefix indicator) AND (a low form), so it covers at most 2^b rows, and a b-bit cache gives at best
+2^-b Toffolis per (row x bit). At b=6 under the cap that cannot reach 450. The argument does not carry
+over to products of arbitrary high-side forms, where one product touches every row. A two-pool tensor
+split is already ~1/130 per row-bit (better than unary's ~1/105), but at J=5 even a perfect
+generic-rank two-pool split needs >= ~470-620 including cache. For cols 0-4 that is 471 vs the 450
+gate, so the two-pool NO-GO is real but marginal; a practical two-pool build would land at ~550-650.
+Shared-pool / chained designs (LB ~260-325) are not covered by either argument.
 
 ## Measured (model == official simulator exactly; columns 0-30 are effectively 6-bit, 31-74 8-bit)
 Planner counts (`--tries 8`, top-down sharing):
@@ -66,8 +79,12 @@ Variants tried: no sharing (b=6 J=5 c31: 1123), more beta tries / 2 passes (1027
 are don't-care, which the planner already uses. Partial caches: b=7 would need 120 cache qubits, and
 even a full b=7 cache is modelled at ~690 for J=5, still over the gate. Word gauge: only the first tree
 edge's word has a pi shift that is a global vector sign (1 bit per row), which is negligible. Not
-used: Z-measuring address-dependent qubits to make gates conditional. That would pass the classical
-per-address simulation but is not a coherent oracle.
+used: Z-measuring address-dependent qubits to make gates conditional. The official verifier is a
+per-shot classical basis-trajectory check (it flags phases only from HMR/R kickback), so such tricks,
+or gates conditioned on measured address bits, would pass it and would even lower the per-shot
+Toffoli count. They are not coherent oracles, and we do not use them. It follows that public
+leaderboard numbers are not proof of a coherent construction. (A public number of ~260-290 on 1,220
+rows is above the shared-pool LB and therefore not suspicious in itself.)
 
 ## Projected full-table pass cost
 J=5, K=15 files: about 6 x ~909 (6-bit batches) + 9 x ~1040 (8-bit) ≈ **14.8k Toffolis/pass**, against
@@ -77,6 +94,9 @@ the score gets worse. J=4 (19 files, ~746-913 each) is worse still. J=8 is no be
 
 ## Remaining effort if pursued anyway
 A full 15-file build would take about half a day: delta-batch family builder, b picked per file,
-family verify. It is not recommended. The only open direction is genuinely *chained* AND circuits
-(counting bound ~280 for J=5), which needs a new search method and has no known construction near
-the bound. I would treat that as research, not an engineering follow-up.
+family verify. It is not recommended. The open direction is shared-pool bilinear or chained AND
+circuits (counting LB ~260-325 for J=5): a joint low-rank GF(2) tensor decomposition over a pool of
+~60-80 data-chosen signals, searched with ALS or flip-graph local search. It is research-grade and
+needs a new search method. Review cpl1 proposes a scale-model gap test (128-256 rows, SAT/flip-graph)
+before any full-scale attempt. Not verified here: the family-level (delta-batch XOR) verify, which a
+NO-GO does not need.

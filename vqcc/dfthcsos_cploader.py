@@ -521,13 +521,16 @@ def bounds(num_addresses: int, j: int, brot: int, *, bits_per_row: float | None 
     * ``unary``: ``L - 2`` (the repository's unary QROM, any ``J`` within the cap).
     * ``slice_ub[b]``: the unshared cached-product loader with a full ``b``-bit low cache, generic
       (full-rank) data: ``cache + splits + sum_h min(rows_h, m)``; ``qubits`` its width.
-    * ``tensor_lb``: non-chained products ``(form over A high signals) AND (form over B low
-      signals)``: a rank-``P`` decomposition is described by ``P (A + B + m)`` bits, so a generic
+    * ``tensor_lb``: two-disjoint-pool products ``(form over A high signals) AND (form over B low
+      signals)`` (this bound covers the two-pool class only, not every non-chained design): a rank-``P`` decomposition is described by ``P (A + B + m)`` bits, so a generic
       table of ``H`` information bits needs ``P >= H / (A + B + m)``; the width cap gives
       ``A + B <= qubit_cap + 2 - m - temps`` (linear monomials are selection bits).  Plus the
       cache it needs (``A + B - n - 2`` ANDs at least).
     * ``chained_lb``: any AND circuit whose products read forms over at most ``Q`` live signals
-      (``Q = qubit_cap - m``, every qubit but the targets): ``P (2 Q + m) >= H``.
+      (``Q = qubit_cap - m``, every qubit but the targets): ``P (2 Q + m) >= H``.  This covers
+      shared-pool non-chained bilinear designs too, and is not ruled out by the planner's results.
+    Both bounds ignore free description bits (data-chosen cache contents, product placement) and
+    so overstate by a few percent.
     ``H = L * bits_per_row`` (default ``m``: uniform random words).
     """
 
