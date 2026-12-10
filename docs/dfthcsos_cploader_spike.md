@@ -180,6 +180,7 @@ constructor (best of 300). Instances are low-bit slices of one word (`mb` bits).
 | 4 | 4 | 8 | same | 5, 5, 4, 5 (opt) | 1.7-2.3 | 3-4 | 1.0-1.67 | 7 | 1.4-1.75 |
 | 5 | 2 | 4 | same | 5, 5, 5, 5 (opt; UNSAT at 4 in 200-370 s) | 2.4-3.2 | 4-5 | 1.0-1.25 | 9-11 | 1.8-2.2 |
 | 5 | 3 | 6 | same | 7, 7, 6, 6 (best; 5/6 timed out) | 2.9-3.8 | 5-6 | 1.0-1.4 | 12-13 | ~1.7-2.2 |
+| 5 | 4 | 8 | c40 r0 (others stopped) | 7 (best; 6 timed out) | 4.1 | 7 | 1.0 | 14 | 2.0 |
 | 6 | 4 | 8 | c40, c3, rand | SAT-descent: P=21 found once (peak live 19 > W), P=21 timed out twice, P=18 timed out | 5.9-8.0 | 9-12 | — | 22-24 | — |
 
 So the refined counting bound is essentially **attained** by exact optima at n <= 5 (opt = ref
