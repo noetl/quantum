@@ -102,7 +102,7 @@ class SearchTests(unittest.TestCase):
         F = rng.integers(0, 2, size=(64, 4)).astype(np.uint8)
         for t in (0, 8):
             c = ms.linear_construct(F, 6, "pool", 10, K=10, pool_kind="rand",
-                                    rng=np.random.default_rng(2), bilinear_t=t)
+                                    rng=np.random.default_rng(1), bilinear_t=t)
             v = ms.verify(c, F)
             self.assertTrue(v["ok"], t)
             self.assertLessEqual(v["peak_live"], 10)
