@@ -775,12 +775,121 @@ def _monomial_pool(bits: list, K: int, sig_of_bit: dict, first_sig: int) -> list
     return gates
 
 
+@njit(cache=True)
+def _bil_search(Hw, ZU, VB, sf, N):
+    """Enumerate v in span(VB) (Gray code); return (gray, ucomb) with H((Z u) & (Z v)) = sf."""
+
+    K = ZU.shape[0]
+    t = VB.shape[0]
+    wd = ZU.shape[1]
+    zv = np.zeros(wd, np.uint64)
+    pv = np.zeros(64, np.uint64)
+    pc = np.zeros(64, np.uint64)
+    one = np.uint64(1)
+    for g in range(1, 1 << t):
+        b = 0
+        while not (g >> b) & 1:
+            b += 1
+        for w in range(wd):
+            zv[w] ^= VB[b, w]
+        for i in range(64):
+            pv[i] = 0
+        for k in range(K):
+            col = np.uint64(0)
+            for i in range(N):
+                par = 0
+                for w in range(wd):
+                    par += _pc(Hw[i, w] & ZU[k, w] & zv[w])
+                if par & 1:
+                    col |= one << np.uint64(i)
+            comb = one << np.uint64(k)
+            while col != 0:
+                h = 63
+                while not (col >> np.uint64(h)) & one:
+                    h -= 1
+                if pv[h] != 0:
+                    col ^= pv[h]
+                    comb ^= pc[h]
+                else:
+                    pv[h] = col
+                    pc[h] = comb
+                    break
+        x = sf
+        comb = np.uint64(0)
+        ok = True
+        while x != 0:
+            h = 63
+            while not (x >> np.uint64(h)) & one:
+                h -= 1
+            if pv[h] == 0:
+                ok = False
+                break
+            x ^= pv[h]
+            comb ^= pc[h]
+        if ok:
+            return g ^ (g >> 1), np.int64(comb)
+    return -1, np.int64(-1)
+
+
+def _int_words(x: int, wd: int) -> np.ndarray:
+    return np.array([(x >> (64 * w)) & ((1 << 64) - 1) for w in range(wd)], dtype=np.uint64)
+
+
+def _bilinear_last(base_vecs: list, f: int, R: int, u_side: list, v_side: list, sig_ints: list,
+                   t: int, rng):
+    """One product (u, v) with (Z u)(Z v) in f + span(base): v from a random t-dim subspace of
+    the v-side forms (exhaustive), u solved.  ``None`` if not found."""
+
+    from vqcc.dfthcsos_cploader import nullspace
+
+    rows = np.array([[(b >> r) & 1 for r in range(R)] for b in base_vecs], dtype=np.uint8)
+    H = nullspace(rows)  # (R - rank) x R: y in span(base) iff H y = 0
+    N = H.shape[0]
+    if N > 63 or N == 0:
+        return None
+    wd = (R + 63) // 64
+    Hw = np.stack([_pack(H[i]) for i in range(N)])
+    fb = np.array([(f >> r) & 1 for r in range(R)], dtype=np.uint8)
+    synd = (H.astype(np.int64) @ fb.astype(np.int64)) % 2
+    sf = np.uint64(sum(int(synd[i]) << i for i in range(N)))
+    ZU = np.stack([_int_words(sig_ints[s], wd) for s in u_side])
+    vs = [s for s in v_side if s != 0]
+    t = min(t, len(vs))
+    forms = []
+    for _ in range(t):
+        fm = tuple(x for x in vs if rng.random() < 0.5) or (vs[int(rng.integers(len(vs)))],)
+        forms.append(fm)
+    VB = np.stack([_int_words(_xor_sigs(sig_ints, fm), wd) for fm in forms])
+    g, comb = _bil_search(Hw, ZU, VB, sf, N)
+    if g < 0:
+        return None
+    v_set = set()
+    for i in range(t):
+        if g >> i & 1:
+            v_set ^= set(forms[i])
+    u_form = tuple(sorted(u_side[k] for k in range(len(u_side)) if int(comb) >> k & 1))
+    v_form = tuple(sorted(v_set))
+    if not u_form or not v_form:
+        return None
+    return u_form, v_form
+
+
+def _xor_sigs(sig_ints: list, form) -> int:
+    z = 0
+    for s in form:
+        z ^= sig_ints[s]
+    return z
+
+
 def linear_construct(F, n: int, cls: str, W: int, *, K: int | None = None, split=None,
-                     hi_bits: int = 0, pool_kind: str = "mono", rng=None, order=None) -> Circuit:
+                     hi_bits: int = 0, pool_kind: str = "mono", rng=None, order=None,
+                     bilinear_t: int = 0) -> Circuit:
     """Valid circuit: pool (``K`` gates, or two pools ``split``), then products with a random
     v-form and the u-form solved exactly over GF(2), output by output; every product of an
     earlier output is a free signal for later outputs.  ~S unknowns per product (scalable,
-    no bilinear search)."""
+    no bilinear search).  ``bilinear_t > 0``: the LAST product of each output is found by an
+    exhaustive search of v over a random ``t``-dim subspace (``2^t`` linear solves), so it can
+    absorb ~``S + t`` constraints instead of ``S`` (non-scalable probe of bilinear gains)."""
 
     rng = np.random.default_rng(0) if rng is None else rng
     F = np.asarray(F, dtype=np.uint8)
@@ -832,9 +941,19 @@ def linear_construct(F, n: int, cls: str, W: int, *, K: int | None = None, split
         atoms = list(range(len(sig_ints)))  # atom index -> signal index or (p, k)
         comb = base.express(f_ints[j])
         new = []
+        bil = None
         while comb is None:
             if len(new) > 2 * R:
                 raise RuntimeError("span saturated: this class cannot express the table")
+            remaining = R - len(base.piv)
+            if bilinear_t and remaining <= len(u_side) + bilinear_t - 4:
+                cur = [pv for pv, _ in base.piv.values()]
+                bil = _bilinear_last(cur, f_ints[j], R, u_side, v_side, sig_ints, bilinear_t, rng)
+                if bil is not None:
+                    yb = _xor_sigs(sig_ints, bil[0]) & _xor_sigs(sig_ints, bil[1])
+                    comb = base.express(f_ints[j] ^ yb)
+                    assert comb is not None
+                    break
             v_form = tuple(s for s in v_side if rng.random() < 0.5 and s != 0) or (v_side[-1],)
             zv = 0
             for s in v_form:
@@ -852,6 +971,9 @@ def linear_construct(F, n: int, cls: str, W: int, *, K: int | None = None, split
                 p, s = atoms[i]
                 prods.setdefault(p, []).append(s)
         out_sigs = set(used_sigs)
+        if bil is not None:
+            prods[len(new)] = list(bil[0])
+            new.append(bil[1])
         for p in sorted(prods):
             u_form = tuple(sorted(prods[p]))
             v_form = new[p]

@@ -141,7 +141,7 @@ def classes_for(inst: dict, F, W: int) -> dict:
             "twopool": {"split": (ka, kb), "hi_bits": a}}
 
 
-def best_linear(F, n, method, W, kw, seed, budget_s):
+def best_linear(F, n, method, W, kw, seed, budget_s, bilinear_t: int = 0):
     """Best of many linear constructions (pool sizes / kinds, output orders, random v's)."""
 
     rng = np.random.default_rng(1000 + seed)
@@ -154,7 +154,10 @@ def best_linear(F, n, method, W, kw, seed, budget_s):
             if method == "pool":
                 K = int(rng.integers(max(0, W // 2), W + 1)) if k > 2 else W
                 pk = "mono" if k % 2 else "rand"
-                c = ms.linear_construct(F, n, "pool", W, K=K, pool_kind=pk, rng=rng, order=order)
+                if bilinear_t:
+                    K, pk = W, "rand"
+                c = ms.linear_construct(F, n, "pool", W, K=K, pool_kind=pk, rng=rng, order=order,
+                                        bilinear_t=bilinear_t)
             else:
                 ka, kb = kw["split"]
                 if k > 2:  # vary the split within the budget
@@ -201,6 +204,12 @@ def task(args) -> dict:
             row.update({"verify_ok": v["ok"], "peak_live": v["peak_live"],
                         "within_W": v["peak_live"] <= W})
             _save(circ_dir, row, res["circuit"])
+    elif method == "poolbil":  # linear pool + exhaustive bilinear last product (t = 18)
+        lin = best_linear(F, n, "pool", W, {}, seed, budget_s=budget, bilinear_t=18)
+        v = ms.verify(lin, F)
+        row.update({"ok": v["ok"], "ands": lin.num_ands, "verify_ok": v["ok"],
+                    "peak_live": v["peak_live"], "within_W": v["peak_live"] <= W, "bilinear_t": 18})
+        _save(circ_dir, row, lin)
     elif method in ("pool", "twopool"):
         kw = classes_for(inst, F, W)[method]
         if method == "twopool" and lb["twopool_naive"] == float("inf"):
@@ -258,7 +267,7 @@ def report(paths: list) -> str:
                 rows[key] = r
     insts = sorted({k[0] for k in rows}, key=lambda t: (t.split("_")[0], "rand" in t, t))
     hdr = ("| instance | n | m | W | (a) cpl1 | (b) two-pool lin / desc | (c) pool lin / desc "
-           "| (c) SAT | chained LB naive / ref | two-pool LB | (c)/naive | (c)/ref | (c)/(b) "
+           "| (c) pool+bil | (c) SAT | chained LB naive / ref | two-pool LB | (c)/naive | (c)/ref | (c)/(b) "
            "| peak live (c) | s |")
     out = [hdr, "|" + "---|" * (hdr.count("|") - 1)]
     for t in insts:
@@ -267,9 +276,10 @@ def report(paths: list) -> str:
         a, b, c = get("cpl1"), get("twopool"), get("pool")
         sat = get("sat") or get("satdesc")
         lb = any_r["lb"]
-        cands = [x["ands"] for x in (c, sat) if x]
+        cb = get("poolbil")
+        cands = [x["ands"] for x in (c, cb, sat) if x]
         cbest = min(cands) if cands else None
-        csrc = c if (c and c["ands"] == cbest) else sat
+        csrc = next((x for x in (c, cb, sat) if x and x["ands"] == cbest), None)
 
         def f(x, key="ands"):
             return "—" if x is None or x.get(key) is None else str(x[key])
@@ -283,8 +293,8 @@ def report(paths: list) -> str:
         r1 = f"{cbest / lb['chained_naive']:.2f}" if cbest else "—"
         r2 = f"{cbest / lb['chained_ref']:.2f}" if cbest else "—"
         r3 = f"{cbest / b['ands']:.2f}" if (cbest and b) else "—"
-        secs = sum(x["seconds"] for x in (a, b, c, sat) if x)
-        out.append(f"| {t} | {any_r['n']} | {any_r['m']} | {any_r['W']} | {f(a)} | {bl} | {cl} | {sl} "
+        secs = sum(x["seconds"] for x in (a, b, c, cb, sat) if x)
+        out.append(f"| {t} | {any_r['n']} | {any_r['m']} | {any_r['W']} | {f(a)} | {bl} | {cl} | {f(cb)} | {sl} "
                    f"| {lb['chained_naive']:.1f} / {lb['chained_ref']} | "
                    f"{'n/a' if tp is None else f'{tp:.1f}'} | {r1} | {r2} | {r3} "
                    f"| {f(csrc, 'peak_live') if csrc else '—'} | {secs:.0f} |")

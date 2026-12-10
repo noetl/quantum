@@ -97,6 +97,16 @@ class SearchTests(unittest.TestCase):
             self.assertLessEqual(res["best_n"], c.num_ands)
             self.assertTrue(ms.verify(res["best"], F)["ok"])
 
+    def test_linear_construct_bilinear_last(self):
+        rng = np.random.default_rng(8)
+        F = rng.integers(0, 2, size=(64, 4)).astype(np.uint8)
+        for t in (0, 8):
+            c = ms.linear_construct(F, 6, "pool", 10, K=10, pool_kind="rand",
+                                    rng=np.random.default_rng(2), bilinear_t=t)
+            v = ms.verify(c, F)
+            self.assertTrue(v["ok"], t)
+            self.assertLessEqual(v["peak_live"], 10)
+
     @unittest.skipIf(pysat is None, "python-sat not installed")
     def test_sat_exact(self):
         F = func_table(4, [lambda x: (x[0] & x[1]) ^ (x[2] & x[3]), lambda x: x[0] & x[1] & x[2]])
