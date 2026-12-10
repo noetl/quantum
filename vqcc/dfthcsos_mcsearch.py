@@ -1006,8 +1006,8 @@ def sat_descend(F, n: int, p_start: int, timeout_s: float, step: int = 2, log=No
     """SAT as a heuristic for larger instances: from ``p_start`` downwards while SAT within the
     time-out (smallest SAT found; ``proven`` iff the next smaller P was UNSAT)."""
 
-    best, hist, P = None, [], p_start
-    while P >= 0:
+    best, hist, P, unsat = None, [], p_start, set()
+    while P >= 0 and P not in unsat:
         t0 = time.time()
         st, circ = sat_min_ands(F, n, P, timeout_s)
         hist.append((P, st, round(time.time() - t0, 1)))
@@ -1018,6 +1018,8 @@ def sat_descend(F, n: int, p_start: int, timeout_s: float, step: int = 2, log=No
             best = circ
             P -= step
             continue
+        if st == "UNSAT":
+            unsat.add(P)
         if st == "UNSAT" and step > 1 and best is not None:
             P += step - 1  # refine between the UNSAT P and the best SAT
             step = 1
