@@ -108,14 +108,18 @@ def phases(o: Gu2Options, ring1, ring2, ab_extra):
         A_words = ring2[1:-1] + ab_extra
     return [
         ("BM", {"S": S, "lam": sig, "Bt": Bt, "bm": bm}, BM_TRANSIENT),
-        ("normalize", {"S": S, "sigma": sig, "Bt": Bt, "bm": bm}, W + PRIM["inv"][1] + PRIM["mul"][1]),
-        ("pad", {"S": S, "sigma^": sig, "Bt": Bt, "bm": bm}, W),
+        # gu5 storage convention (review P2-1): word sig0 holds Lam_0 from BM to BM reverse (the
+        # reverse normalize needs it); sigma^_0 = 1 is classical (pad CNOTs, scan bit-0 flip,
+        # Euclid seed X gate), so no extra word.  The pad controls are Dreg bits 2..5 and NOT
+        # bit 6 of the "D" register below (review P2-2).
+        ("normalize", {"S": S, "Lam0+sigma": sig, "Bt": Bt, "bm": bm}, o.normalize_transient),  # gu5 measured 43
+        ("pad", {"S": S, "Lam0+sigma^": sig, "Bt": Bt, "bm": bm}, GU3["pad_transient"]),
         ("evaluator", {"Omega^/S_hi=0": S, "sigma^": sig, "Bt": Bt, "bm": bm}, o.evaluator_transient),  # gu4 measured 13
         ("euclid", {"Omega^": lo, "ring1(g,vf)": ring1, "ring2(f,vg)": ring2, "sigma^": sig, "Bt": Bt,
                     "bm": bm, "eu": eu}, sel),
         ("euclid_final", {"Omega^": lo, "B(ring1)": ring1, "c+lam+A(ring2)": ring2, "A_extra": ab_extra,
                           "sigma^": sig, "Bt": Bt, "bm": bm, "eu": eu},
-         max(W + PRIM["mul"][1], PRIM["xinv"][1] + 1)),
+         o.finalize_transient),                                      # gu5 measured 19 (xinv)
         ("scan", {"Omega^": lo, "B": ring1, "c": ring2[:1], "A": A_words, "sigma^": sig, "Bt": Bt,
                   "bm": bm, "eu": eu}, o.scan_transient),     # gu4 measured: 23 (sums in place)
         ("BM_rev (trick)", {"S": S, "lam": sig, "Bt": Bt, "bm": bm}, GU3["bm_rev_transient"]),

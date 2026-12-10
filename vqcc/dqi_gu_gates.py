@@ -500,22 +500,21 @@ def check_euclid_round(snap: list, good: np.ndarray, r: int, R: int = RING, seed
 
 # ================================================================ 3. pad map
 
-def pad_map_circuit(H: list[int], words: int = 36) -> Built:
-    """sigma <- sigma * H mod z^words if ctrl, in place (H_0 = 1, classical H): t descending,
-    l_t = sum_{k >= 1} H_k sigma_(t-k) formed in a scratch word by constant multiplies (linear:
-    CNOT networks, applied in place on each source word and undone), sigma_t ^= ctrl * l_t (12
-    Toffoli), scratch unformed.  Lower words are still original when word t is updated."""
+def _pad_map(bl: _Builder, sig, ctrl, H, scratch, reverse: bool = False):
+    """sigma^ <- sigma^ * H mod z^len(sig) if ctrl, in place (H_0 = 1, classical H).
 
-    bl = _Builder(DqiParams(**ROUND4))
+    gu5 storage convention (review P2-1): sigma^_0 = 1 is CLASSICAL; the word ``sig[0]`` holds
+    Lam_0 (kept for the reverse normalize) and is never read here.  Forward: t descending, so
+    the lower words are still original when word t is updated; l_t = sum_{1 <= k < t} H_k
+    sigma^_(t-k) is formed in ``scratch`` by constant multiplies (CNOT networks applied in place
+    on each source word and undone), sigma^_t ^= ctrl * l_t (12 Toffoli), and the k = t term
+    H_t * sigma^_0 = H_t (a classical constant) is CNOTs from ctrl.  Reverse: t ascending (the
+    lower words are already restored), the exact inverse."""
+
     b, field = bl.b, bl.field
-    sig = [b.create_quantum_register(D, name=f"sig{i}") for i in range(words)]
-    ctrl = b.create_quantum_register(1, name="ctrl")
-    regs = {f"sig{i}": sig[i] for i in range(words)}
-    regs["ctrl"] = ctrl
-    scratch = bl.alloc(D)
 
     def form(t):
-        for k in range(1, min(t, len(H) - 1) + 1):
+        for k in range(1, min(t - 1, len(H) - 1) + 1):
             c = int(H[k])
             if c == 0:
                 continue
@@ -525,11 +524,28 @@ def pad_map_circuit(H: list[int], words: int = 36) -> Built:
                 b.cx(src[q], scratch[q])
             b.gf2_imul(field.invert(c), target=src, field=field)
 
-    for t in range(words - 1, 0, -1):
+    for t in (range(1, len(sig)) if reverse else range(len(sig) - 1, 0, -1)):
         form(t)
         for q in range(D):
-            b.ccx(ctrl[0], scratch[q], sig[t][q])
+            b.ccx(ctrl, scratch[q], sig[t][q])
         form(t)
+        if t < len(H):                    # H_t * sigma^_0, sigma^_0 = 1 classical
+            for q in range(D):
+                if (int(H[t]) >> q) & 1:
+                    b.cx(ctrl, sig[t][q])
+
+
+def pad_map_circuit(H: list[int], words: int = 36, reverse: bool = False) -> Built:
+    """One controlled map (``_pad_map``) on named registers sig0..sig<words-1>, ctrl."""
+
+    bl = _Builder(DqiParams(**ROUND4))
+    b = bl.b
+    sig = [b.create_quantum_register(D, name=f"sig{i}") for i in range(words)]
+    ctrl = b.create_quantum_register(1, name="ctrl")
+    regs = {f"sig{i}": sig[i] for i in range(words)}
+    regs["ctrl"] = ctrl
+    scratch = bl.alloc(D)
+    _pad_map(bl, sig, ctrl[0], H, scratch, reverse)
     bits = b.alloc_bits(D)
     b.hmr(scratch, bits)    # exactly |0>: outcome-independent
     b.free(bits)
@@ -698,7 +714,8 @@ def toeplitz_check(n: int, shots: int, seed: int = 1) -> dict:
 
 # ================================================================ 4. Psi scan (gu4)
 #
-# Live at the scan (``scripts/dqi_gu_layout.py``): sigma^ (36 words, sigma^_0 = 1), Omega^ (35
+# Live at the scan (``scripts/dqi_gu_layout.py``): sigma^ (36 words; gu5: sigma^_0 = 1 is classical,
+# word 0 holds Lam_0), Omega^ (35
 # words, S_0..S_34), B and A (19 words each, ring 1 / ring 2), c.  Position j (beta = alpha^-j):
 #
 #   e_j = Omega^(beta) Psi(beta) beta^-70   at every root of sigma^,  Psi = B^2 + z A^2.
@@ -708,7 +725,8 @@ def toeplitz_check(n: int, shots: int, seed: int = 1) -> dict:
 # style, every word of degree k holds coeff_k beta^k and advances by the constant alpha^-k per
 # position (gf2_imul: CNOT/SWAP only); after all 4095 positions every word is back (alpha^4095 = 1).
 # Per scanned position (j >= SKIP; the chien_skip fold made M'_j = 0 below it):
-#   1. in-place sums (CNOTs): sig_0 <- sigma^(beta), S_0 <- Omega^(beta), B_0 <- Psi(beta);
+#   1. in-place sums (CNOTs): sig_1 <- sigma^(beta) (gu5: sum of words 1.. plus the classical 1 as
+#      a bit-0 flip), S_0 <- Omega^(beta), B_0 <- Psi(beta);
 #   2. flag = (sigma^(beta) == 0): zero test, 11 Toffoli, tree of 11 qubits;
 #   3. Xf = flag AND Omega^(beta): 12 Toffoli into 12 fresh qubits;
 #   4. phase (-1)^popcount(m'' & (Xf * Psi(beta))) by ``gf2_phase_by_product`` (CZ network, zero
@@ -784,9 +802,14 @@ class ScanGates:
                 self.bl.const_mul(self.field.pow(2, order - e), w)
 
     def _sums(self):
+        """gu5 (review P2-1): sigma^_0 = 1 is classical (``sig[0]`` holds Lam_0 and is never
+        touched), so sigma^(beta) = 1 + sum_(i >= 1) sigma^_i beta^i is accumulated in place in
+        ``sig[1]`` and its bit 0 is flipped (+1).  Self-inverse: applied again it undoes itself."""
+
         b = self.b
-        for w in self.sig[1:]:
-            b.cx(w, self.sig[0])
+        for w in self.sig[2:]:
+            b.cx(w, self.sig[1])
+        b.x(self.sig[1][0])
         for w in self.om[1:]:
             b.cx(w, self.om[0])
         for w in self.psi:
@@ -809,7 +832,7 @@ class ScanGates:
     def body(self, j: int, mask):
         bl, b = self.bl, self.b
         self._sums()
-        flag, tree = bl.zero_test_compute(self.sig[0])
+        flag, tree = bl.zero_test_compute(self.sig[1])           # sigma^(beta) (gu5: in sig[1])
         X = self.om[0]
         Xf = bl.alloc(D)
         for k in range(D):
@@ -820,7 +843,7 @@ class ScanGates:
         for k in reversed(range(D)):
             b.del_and(flag, X[k], Xf[k])
         b.free(Xf)
-        bl.zero_test_delete(self.sig[0], tree)
+        bl.zero_test_delete(self.sig[1], tree)
         self._sums()
 
     def run(self, j0: int, j1: int, mask_of):
@@ -895,7 +918,7 @@ def scan_shots(n: int, seed: int, probs=None) -> dict:
     B = g.mul(eu["lam"][:, None], eu["vf"][:, :19])
     A = series_div(g, polymul_trunc(g, B, O, 19), E, 19)
     return dict(g=g, S=S, sig=sh, omega=omega, A=A, B=B, pos=pos, val=val, w=w, sampled=n,
-                good=int(good.sum()))
+                good=int(good.sum()), lam0=lam[:, 0])
 
 
 def scan_state(d: dict, j: int) -> dict:
@@ -954,6 +977,10 @@ def check_scan(d: dict, j0: int, j1: int, seed: int = 1, corrupt: bool = False, 
     else:
         inp = scan_state(d, j0)
         exp = scan_state(d, j1)
+    # gu5: word 0 holds Lam_0 (never read by the scan); expected unchanged
+    lam0 = d.get("lam0", rng.integers(1, 1 << D, size=N))
+    inp["sig0"] = lam0
+    exp["sig0"] = lam0
     if corrupt:
         inp = dict(inp)
         k = rng.integers(1, 36, size=N)
@@ -1099,6 +1126,458 @@ def check_evaluator(shots: int, seed: int = 1, d: dict | None = None) -> dict:
             wrong |= o[f"h{i}"] != H[:, i]
         for i in range(70):
             wrong |= o[f"s{i}"] != dst[:, i]
+        out[name] = dict(toffoli=bt.toffoli, muls=bt.muls, transient=bt.transient,
+                         wrong=int(wrong.sum()), dirty=int(dirty.sum()), phase=int(phase.sum()))
+    return out
+
+
+# ================================================================ 6. gu5: storage convention, pad on D,
+#                                                                   normalize, Euclid seed, finalize
+#
+# Storage convention (review P2-1, zero T, zero Q): the 36-word sigma register's word 0 holds Lam_0
+# from BM to BM reverse; sigma^_0 = 1 is a CLASSICAL constant everywhere it is needed:
+#   * normalize keeps Lam_0 in word 0 (its reverse needs it) and writes sigma_i = Lam_i / Lam_0 in
+#     place into words 1..35;
+#   * pad: the H_t * sigma^_0 term is CNOTs from the control (``_pad_map``);
+#   * evaluator / finalize: unit lower-Toeplitz maps never read h_0;
+#   * scan: sigma^(beta) is accumulated in sig[1] with a bit-0 flip (``ScanGates._sums``);
+#   * Euclid seed: f_0 = E_0 = 1 by an X gate (``euclid_seed``).
+#
+# Pad controls (review P2-2): BM ends with Dreg = D + off (mod 2^bits), D = 70 - 2 nu, off = 64, so
+# Dreg >> 2 = (j + 16) mod 32 = j XOR 16 with j = 17 - nu // 2: H_i is controlled by Dreg bit
+# 2 + i, inverted where bit i of off >> 2 is set (H_4: NOT Dreg bit 6, one X gate, undone).
+
+
+def _sqrt_ops(field) -> list:
+    """CNOT/SWAP ops of the GF(2)-linear square root x -> x^(2^11) (inverse Frobenius)."""
+
+    def sqrt(x):
+        for _ in range(D - 1):
+            x = field.square(x)
+        return x
+
+    return _linear_ops(_gf2_matrix(sqrt))
+
+
+def pad_controls(dbits: int | None = None, naive: bool = False):
+    """[(Dreg bit, inverted)] for H_0..H_4 (``j = (Dreg >> 2) XOR (off >> 2)``).  ``naive``: the
+    literal "j = D >> 2" on the physical register (no inversion; negative control, review P2-2)."""
+
+    from vqcc.dqi_gu_proto2 import PADBITS
+    p = DqiParams(**ROUND4)
+    bits, off, _ = dgeom(p.n, p.slotfree_options) if dbits is None else (dbits, 1 << (dbits - 1), 0)
+    assert off % 4 == 0 and bits >= 2 + PADBITS
+    return [(2 + i, (not naive) and bool(((off >> 2) >> i) & 1)) for i in range(PADBITS)]
+
+
+def pad_apply(bl: _Builder, sig, dreg, H_list, reverse: bool = False, naive: bool = False):
+    """sigma^ = sigma * h_j in place, j from the physical D register (``pad_controls``)."""
+
+    b = bl.b
+    scratch = bl.alloc(D)
+    ctl = pad_controls(len(dreg), naive)
+    order = range(len(H_list) - 1, -1, -1) if reverse else range(len(H_list))
+    for i in order:
+        q, inv = ctl[i]
+        if inv:
+            b.x(dreg[q])
+        _pad_map(bl, sig, dreg[q], H_list[i], scratch, reverse)
+        if inv:
+            b.x(dreg[q])
+    bits = b.alloc_bits(D)
+    b.hmr(scratch, bits)
+    b.free(bits)
+    b.free(scratch)
+
+
+def pad_circuit(reverse: bool = False, words: int = 36, naive: bool = False) -> Built:
+    """The whole pad (5 controlled maps) on sig0..35 and the BM D register ``dreg``."""
+
+    from vqcc.dqi_decoder_model import Field, Params
+    from vqcc.dqi_gu_proto import GF
+    from vqcc.dqi_gu_proto2 import pad_polys
+    p = DqiParams(**ROUND4)
+    bl = _Builder(p)
+    b = bl.b
+    sig = [b.create_quantum_register(D, name=f"sig{i}") for i in range(words)]
+    dreg = b.create_quantum_register(dgeom(p.n, p.slotfree_options)[0], name="dreg")
+    regs = {f"sig{i}": sig[i] for i in range(words)}
+    regs["dreg"] = dreg
+    H = [[int(x) for x in h] for h in pad_polys(GF(Field(Params())))]
+    pad_apply(bl, sig, dreg, H, reverse, naive)
+    c = b.finish_circuit()
+    named = sum(len(x) for x in regs.values())
+    return Built(c, regs, dict(regs), named, int(c.operation_statistics().num_toffoli_like),
+                 int(c.num_qubits) - named - sum(len(x) for x in bl.S))
+
+
+def bm_end_shots(n: int, seed: int, probs=None) -> dict:
+    """Prototype BM end states (slot-free model, the circuit's registers) for ``n`` sampled shots;
+    only clean, correctly decoded shots.  Returns Lam [N, 36], Dreg [N], nu, sigma, sigma^ (proto2
+    ``pad`` from nu), weights."""
+
+    from vqcc.dqi_decoder_model import Field, Params
+    from vqcc.dqi_gu_proto import GF, highest
+    from vqcc.dqi_gu_proto2 import pad, pad_polys
+    from vqcc.dqi_slotfree_batch import decode_ok, sample
+    from vqcc.dqi_slotfree_model import Dirty, forward_round, initial_state
+
+    f = Field(Params())
+    g = GF(f)
+    rng = np.random.default_rng(seed)
+    if probs is None:
+        probs = np.ones(Params().t + 1) / (Params().t + 1)
+    S, pos, w = sample(f, rng, probs, n)
+    o = DqiParams(**ROUND4).slotfree_options
+    lam = np.zeros((n, Params().t + 1), np.int64)
+    dreg = np.zeros(n, np.int64)
+    clean = np.ones(n, bool)
+    for s in range(n):
+        st = initial_state(f.p, o)
+        try:
+            for r in range(f.p.n):
+                forward_round(f, st, [int(x) for x in S[s]], r, o)
+        except Dirty:
+            clean[s] = False
+            continue
+        lam[s] = st.lam
+        dreg[s] = st.dreg
+    ok = clean & decode_ok(f, lam, pos, w)
+    lam, dreg, w = lam[ok], dreg[ok], w[ok]
+    sig = g.mul(lam, g.inv(lam[:, 0])[:, None])
+    nu = highest(sig)
+    sh, j = pad(g, sig, nu, pad_polys(g))
+    return dict(g=g, lam=lam, dreg=dreg, nu=nu, sig=sig, sh=sh, j=j, w=w, sampled=n, good=int(ok.sum()))
+
+
+def check_pad(d: dict, seed: int = 1, naive: bool = False) -> dict:
+    """Integration (review P2-2): BM end state -> gate-level pad on the PHYSICAL D register ->
+    compare with proto2 ``pad()`` (nu from the locator); word 0 holds Lam_0 and must stay; then
+    the reverse pad back to sigma."""
+
+    N = len(d["dreg"])
+    out = dict(shots=N, nu_le3=int((d["nu"] <= 3).sum()))
+    for name, rev, src, dst in (("fwd", False, d["sig"], d["sh"]), ("rev", True, d["sh"], d["sig"])):
+        bt = pad_circuit(rev, naive=naive)
+        inp = {f"sig{i}": src[:, i] for i in range(36)}
+        inp["sig0"] = d["lam"][:, 0]
+        inp["dreg"] = d["dreg"]
+        o, dirty, phase = simulate(bt, inp, N, seed)
+        wrong = o["sig0"] != d["lam"][:, 0]
+        wrong |= o["dreg"] != d["dreg"]
+        for i in range(1, 36):
+            wrong |= o[f"sig{i}"] != dst[:, i]
+        out[name] = dict(toffoli=bt.toffoli, transient=bt.transient, wrong=int(wrong.sum()),
+                         wrong_nu_le3=int((wrong & (d["nu"] <= 3)).sum()),
+                         dirty=int(dirty.sum()), phase=int(phase.sum()))
+    return out
+
+
+# ---------------------------------------------------------------- normalize
+
+def normalize_apply(bl: _Builder, sig, reverse: bool = False):
+    """Forward: words 1..35 Lam_i -> sigma_i = Lam_i / Lam_0 in place; word 0 keeps Lam_0.
+    g = 1/Lam_0 by the readable in-place inverse (66; Lam_0 stays readable while it lives); per
+    word tmp = g * Lam_i (42), Lam_i erased by MBU (Lam_i == Lam_0 * tmp, bilinear: CZ fix-up),
+    tmp swapped into the word's qubits (free) and reused.  Reverse: tmp = Lam_0 * sigma_i (42),
+    sigma_i erased by MBU (sigma_i == g * tmp).  66 + 35 x 42 = 1,536 each way."""
+
+    b = bl.b
+    gi, tok = bl.inv.init(sig[0], in_place=True, readable=True)
+    tmp = bl.alloc(D)
+    for i in range(1, len(sig)):
+        if reverse:
+            bl.mul(sig[0], sig[i], tmp)
+            x, y = gi, tmp
+        else:
+            bl.mul(gi, sig[i], tmp)
+            x, y = sig[0], tmp
+        bits = b.alloc_bits(D)
+        b.hmr(sig[i], bits)
+        b.gf2_phase_by_product(x, y, mask=bits, field=bl.field)
+        b.free(bits)
+        for q in range(D):
+            b.swap(sig[i][q], tmp[q])
+    bits = b.alloc_bits(D)
+    b.hmr(tmp, bits)                 # exactly |0>
+    b.free(bits)
+    b.free(tmp)
+    bl.inv.delete(sig[0], tok)
+
+
+def normalize_circuit(reverse: bool = False, words: int = 36) -> Built:
+    bl = _Builder(DqiParams(**ROUND4))
+    b = bl.b
+    sig = [b.create_quantum_register(D, name=f"sig{i}") for i in range(words)]
+    regs = {f"sig{i}": sig[i] for i in range(words)}
+    normalize_apply(bl, sig, reverse)
+    c = b.finish_circuit()
+    named = sum(len(x) for x in regs.values())
+    return Built(c, regs, dict(regs), named, int(c.operation_statistics().num_toffoli_like),
+                 int(c.num_qubits) - named - sum(len(x) for x in bl.S))
+
+
+def check_normalize(shots: int, seed: int = 1, d: dict | None = None) -> dict:
+    """Forward Lam -> (Lam_0, sigma_1..35) and reverse, on random Lam (Lam_0 != 0) plus the
+    prototype BM end states ``d`` (``bm_end_shots``)."""
+
+    from vqcc.dqi_decoder_model import Field, Params
+    from vqcc.dqi_gu_proto import GF
+    g = GF(Field(Params()))
+    rng = np.random.default_rng(seed)
+    lam = rng.integers(0, 4096, size=(shots, 36))
+    lam[:, 0] = rng.integers(1, 4096, size=shots)
+    if d is not None:
+        lam = np.concatenate([lam, d["lam"]])
+    N = len(lam)
+    sig = g.mul(lam, g.inv(lam[:, 0])[:, None])
+    sig[:, 0] = lam[:, 0]
+    out = dict(shots=N, proto_shots=0 if d is None else len(d["lam"]))
+    for name, rev, src, dst in (("fwd", False, lam, sig), ("rev", True, sig, lam)):
+        bt = normalize_circuit(rev)
+        o, dirty, phase = simulate(bt, {f"sig{i}": src[:, i] for i in range(36)}, N, seed)
+        wrong = np.zeros(N, bool)
+        for i in range(36):
+            wrong |= o[f"sig{i}"] != dst[:, i]
+        out[name] = dict(toffoli=bt.toffoli, transient=bt.transient, wrong=int(wrong.sum()),
+                         dirty=int(dirty.sum()), phase=int(phase.sum()))
+    return out
+
+
+# ---------------------------------------------------------------- Euclid seed
+
+def euclid_seed(bl: _Builder, sig, ring1, ring2):
+    """Rings at round 0 from sigma^ (self-inverse; 0 Toffoli): sqrt applied in place on words
+    1..35 (E_i = sqrt(sigma^_2i), O_i = sqrt(sigma^_(2i+1))), CNOT copies g_e = O_e -> ring-1 slot
+    e, f_e = E_e (e >= 1) -> ring-2 slot e, sqrt undone; f_0 = 1 and vg_0 = 1 (ring-2 slot R-1)
+    by X gates (sigma^_0 = 1 is classical; word 0 holds Lam_0 and is not read)."""
+
+    b = bl.b
+    R = len(ring1)
+    ops = _sqrt_ops(bl.field)
+    for w in sig[1:]:
+        _apply_ops(b, w, ops)
+    for e in range(HALF_EU):
+        if 2 * e + 1 < len(sig):
+            b.cx(sig[2 * e + 1], ring1[e % R])
+        if e >= 1 and 2 * e < len(sig):
+            b.cx(sig[2 * e], ring2[e % R])
+    for w in sig[1:]:
+        _apply_ops(b, w, ops, inverse=True)
+    b.x(ring2[0][0])
+    b.x(ring2[(-1) % R][0])
+
+
+HALF_EU = 18
+
+
+def euclid_seed_circuit(R: int = RING) -> Built:
+    bl = _Builder(DqiParams(**ROUND4))
+    b = bl.b
+    sig = [b.create_quantum_register(D, name=f"sig{i}") for i in range(36)]
+    ring1 = [b.create_quantum_register(D, name=f"r1_{s}") for s in range(R)]
+    ring2 = [b.create_quantum_register(D, name=f"r2_{s}") for s in range(R)]
+    regs = {f"sig{i}": sig[i] for i in range(36)}
+    regs.update({f"r1_{s}": ring1[s] for s in range(R)})
+    regs.update({f"r2_{s}": ring2[s] for s in range(R)})
+    euclid_seed(bl, sig, ring1, ring2)
+    c = b.finish_circuit()
+    named = sum(len(x) for x in regs.values())
+    return Built(c, regs, dict(regs), named, int(c.operation_statistics().num_toffoli_like),
+                 int(c.num_qubits) - named - sum(len(x) for x in bl.S))
+
+
+# ---------------------------------------------------------------- finalize (forward / reverse)
+
+def finalize_apply(bl: _Builder, sig, ring1, ring2, yextra, reverse: bool = False,
+                   rounds: int = 35) -> dict:
+    """The gu2 finalize at gate level, from the ring state after the last Euclid round (r = 35):
+    ring 1 slot (r - 1 - e) % R = vf_e, ring 2 slot 0 = f_0 = c, slot (-1 - e) % R = vg_e with
+    vg_0 = lam = 1/c and vg_i = lam E_i (i = 1..17).  Forward:
+
+    0. sqrt in place on sigma^ words 1..35 (CNOTs): word 2i holds E_i, word 2i+1 holds O_i;
+    1. vg_i (i = 1..17) erased by MBU (vg_i == lam * E_i: CZ fix-up; 0 Toffoli);
+    2. B_e = lam * vf_e (19 muls into a scratch word), vf_e erased by MBU (vf_e == c * B_e), the
+       scratch swapped into vf_e's qubits: ring 1 then holds B where it held vf;
+    3. lam erased by the xor-inverse (lam ^= 1/c; 66): its word (ring-2 slot R-1) is |0> for A;
+    4. A = B * O mod z^19 out of place (``Toeplitz.lower_apply``, P(19) = 83 muls) into
+       A_i = ring-2 slot i + 1 (i = 0..17) and A_18 = ``yextra``;
+    5. A solved in place by E (``lower_solve_unit``, R(19) = 64, unit: E_0 = 1 classical);
+    6. sqrt undone.
+    Reverse: the exact inverse (A applied by E, A ^= B O, lam = 1/c by the xor-inverse,
+    vf = c B with B erased by MBU against lam * vf, vg_i = lam E_i recomputed: 17 muls).
+    Returns the logical-word map {B: [...], A: [...], c, lam, vf, vg}."""
+
+    from vqcc.gf4096_inverse import xor_gf_inverse
+    b = bl.b
+    R = len(ring1)
+    r = rounds
+    vf = [ring1[(r - 1 - e) % R] for e in range(LEN_AB_FIN)]
+    vg = [ring2[(-1 - e) % R] for e in range(HALF_EU)]
+    c, lam = ring2[0], vg[0]
+    A = [ring2[i + 1] for i in range(R - 1)] + list(yextra)
+    A = A[:LEN_AB_FIN]
+    assert len(A) == LEN_AB_FIN and set(map(id, A[:HALF_EU - 1])) >= set(map(id, vg[1:]))
+    Ew = [None] + [sig[2 * i] for i in range(1, HALF_EU)]          # E_0 = 1 classical, never read
+    Ow = [sig[2 * i + 1] for i in range(HALF_EU)]                   # O_18 == 0 (dropped)
+    ops = _sqrt_ops(bl.field)
+    tz = Toeplitz(bl)
+    for w in sig[1:]:
+        _apply_ops(b, w, ops)
+
+    def mbu(reg, x, y):
+        bits = b.alloc_bits(D)
+        b.hmr(reg, bits)
+        b.gf2_phase_by_product(x, y, mask=bits, field=bl.field)
+        b.free(bits)
+
+    def rescale(src_from, mul_by, erase_vs):
+        """word := mul_by * word in place for every word of src_from (MBU vs erase_vs * new)."""
+        tmp = bl.alloc(D)
+        for wd in src_from:
+            bl.mul(mul_by, wd, tmp)
+            mbu(wd, erase_vs, tmp)
+            for q in range(D):
+                b.swap(wd[q], tmp[q])
+        bits = b.alloc_bits(D)
+        b.hmr(tmp, bits)
+        b.free(bits)
+        b.free(tmp)
+
+    if not reverse:
+        for i in range(1, HALF_EU):
+            mbu(vg[i], lam, Ew[i])
+        rescale(vf, lam, c)                       # ring 1: vf -> B
+        xor_gf_inverse(b, c, lam, bl.field)       # lam -> 0
+        tz.lower_apply(Ow, vf, A, LEN_AB_FIN)     # A = B O mod z^19
+        tz.lower_solve_unit(Ew, A, LEN_AB_FIN)    # A := A / E
+    else:
+        tz.lower_apply_unit(Ew, A, LEN_AB_FIN)
+        tz.lower_apply(Ow, vf, A, LEN_AB_FIN)     # A ^= B O -> 0
+        xor_gf_inverse(b, c, lam, bl.field)       # lam = 1/c
+        rescale(vf, c, lam)                       # ring 1: B -> vf
+        for i in range(1, HALF_EU):
+            bl.mul(lam, Ew[i], vg[i])             # vg_i = lam E_i
+    for w in sig[1:]:
+        _apply_ops(b, w, ops, inverse=True)
+    return dict(B=vf, A=A, c=c, lam=lam, vg=vg, muls=tz.muls)
+
+
+LEN_AB_FIN = 19
+
+
+def finalize_circuit(reverse: bool = False, R: int = RING, nextra: int = 1) -> Built:
+    bl = _Builder(DqiParams(**ROUND4))
+    b = bl.b
+    sig = [b.create_quantum_register(D, name=f"sig{i}") for i in range(36)]
+    ring1 = [b.create_quantum_register(D, name=f"r1_{s}") for s in range(R)]
+    ring2 = [b.create_quantum_register(D, name=f"r2_{s}") for s in range(R)]
+    Y = [b.create_quantum_register(D, name=f"Y{k}") for k in range(nextra)]
+    regs = {f"sig{i}": sig[i] for i in range(36)}
+    regs.update({f"r1_{s}": ring1[s] for s in range(R)})
+    regs.update({f"r2_{s}": ring2[s] for s in range(R)})
+    regs.update({f"Y{k}": Y[k] for k in range(nextra)})
+    m = finalize_apply(bl, sig, ring1, ring2, Y, reverse)
+    c = b.finish_circuit()
+    named = sum(len(x) for x in regs.values())
+    bt = Built(c, regs, dict(regs), named, int(c.operation_statistics().num_toffoli_like),
+               int(c.num_qubits) - named - sum(len(x) for x in bl.S))
+    bt.muls = m["muls"]
+    return bt
+
+
+def finalize_shots(n: int, seed: int, probs=None) -> dict:
+    """Prototype finalize inputs/outputs for ``n`` sampled shots (clean BM, no Euclid or finalize
+    failure class): the Euclid end snapshot, sigma^, Lam_0, A, B."""
+
+    from vqcc.dqi_gu_proto import highest, polymul_trunc, series_div
+    snap, good, eu = euclid_shots(n, seed, probs)
+    # rebuild sigma^ / Lam_0 for the same shots (euclid_shots keeps BM-ok shots in order)
+    from vqcc.dqi_decoder_model import Field, Params
+    from vqcc.dqi_gu_proto import GF
+    from vqcc.dqi_gu_proto2 import pad, pad_polys
+    from vqcc.dqi_slotfree_batch import decode_ok, forward, sample
+    from vqcc.dqi_slotfree_model import SlotFreeOptions
+    f = Field(Params())
+    g = GF(f)
+    rng = np.random.default_rng(seed)
+    if probs is None:
+        probs = np.ones(Params().t + 1) / (Params().t + 1)
+    S, pos, w = sample(f, rng, probs, n)
+    res = forward(f, S, SlotFreeOptions())
+    ok = ~res["dirty"] & decode_ok(f, res["lam"], pos, w)
+    lam = res["lam"][ok]
+    sig = g.mul(lam, g.inv(lam[:, 0])[:, None])
+    sh, _ = pad(g, sig, highest(sig), pad_polys(g))
+    E, O = g.sqrt(sh[:, 0::2]), g.sqrt(sh[:, 1::2])
+    c, lamb = eu["c"], eu["lam"]
+    Ep = np.zeros_like(eu["vg"]); Ep[:, :18] = E
+    good = good & (g.mul(c, lamb) == 1) & ~(eu["vg"] != g.mul(lamb[:, None], Ep)).any(axis=1)
+    good &= (highest(eu["vf"]) < LEN_AB_FIN) & (highest(eu["uf"]) < LEN_AB_FIN)
+    B = g.mul(lamb[:, None], eu["vf"][:, :LEN_AB_FIN])
+    A = series_div(g, polymul_trunc(g, B, O, LEN_AB_FIN), E, LEN_AB_FIN)
+    return dict(g=g, snap=snap[-1], snap0=snap[0], good=good, sh=sh, lam0=lam[:, 0], A=A, B=B, c=c,
+                lam=lamb, sampled=n)
+
+
+def check_seed(d: dict, seed: int = 1, R: int = RING) -> dict:
+    """Euclid seed from sigma^ (word 0 = Lam_0) must give the prototype's round-0 rings; the same
+    (self-inverse) circuit from there must clear the rings again."""
+
+    sel = np.flatnonzero(d["good"])
+    s0 = {k: v[sel] for k, v in d["snap0"].items()}
+    want, bad = ring_inputs(s0, 0, R)
+    want.pop("stack"), want.pop("delta")
+    N = len(sel)
+    sigv = {f"sig{i}": d["sh"][sel, i] for i in range(1, 36)}
+    sigv["sig0"] = d["lam0"][sel]
+    zero = {k: np.zeros(N, np.int64) for k in want}
+    bt = euclid_seed_circuit(R)
+    out = dict(shots=N, collisions=int(bad.sum()), toffoli=bt.toffoli, transient=bt.transient)
+    for name, src, dst in (("fwd", zero, want), ("rev", want, zero)):
+        inp = dict(sigv)
+        inp.update(src)
+        o, dirty, phase = simulate(bt, inp, N, seed)
+        wrong = np.zeros(N, bool)
+        for k, v in list(dst.items()) + list(sigv.items()):
+            wrong |= o[k] != v
+        out[name] = dict(wrong=int(wrong.sum()), dirty=int(dirty.sum()), phase=int(phase.sum()))
+    return out
+
+
+def check_finalize(d: dict, seed: int = 1, R: int = RING) -> dict:
+    """Forward finalize from the prototype's Euclid end state must give (B in ring 1, c, A in ring
+    2 slots 1..18 + Y0); the reverse from there must give the Euclid end state back; sigma^ and
+    Lam_0 (word 0) unchanged; ancillas |0>, no phase."""
+
+    sel = np.flatnonzero(d["good"])
+    snap = {k: v[sel] for k, v in d["snap"].items()}
+    a, bad = ring_inputs(snap, 35, R)
+    keep = ~bad
+    sel = sel[keep]
+    a = {k: v[keep] for k, v in a.items()}
+    a.pop("stack"), a.pop("delta")
+    N = len(sel)
+    sigv = {f"sig{i}": d["sh"][sel, i] for i in range(1, 36)}
+    sigv["sig0"] = d["lam0"][sel]
+    a.update(sigv)
+    a["Y0"] = np.zeros(N, np.int64)
+    fin = dict(sigv)
+    fin.update({f"r1_{s}": np.zeros(N, np.int64) for s in range(R)})
+    fin.update({f"r2_{s}": np.zeros(N, np.int64) for s in range(R)})
+    for e in range(LEN_AB_FIN):
+        fin[f"r1_{(35 - 1 - e) % R}"] = d["B"][sel, e]
+    fin["r2_0"] = d["c"][sel]
+    for i in range(R - 1):
+        fin[f"r2_{i + 1}"] = d["A"][sel, i]
+    fin["Y0"] = d["A"][sel, R - 1]
+    out = dict(shots=N, collisions=int(bad.sum()))
+    for name, rev, src, dst in (("fwd", False, a, fin), ("rev", True, fin, a)):
+        bt = finalize_circuit(rev, R)
+        o, dirty, phase = simulate(bt, src, N, seed)
+        wrong = np.zeros(N, bool)
+        for k, v in dst.items():
+            wrong |= o[k] != v
         out[name] = dict(toffoli=bt.toffoli, muls=bt.muls, transient=bt.transient,
                          wrong=int(wrong.sum()), dirty=int(dirty.sum()), phase=int(phase.sum()))
     return out

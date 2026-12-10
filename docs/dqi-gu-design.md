@@ -114,7 +114,8 @@ reversal, rotation or freeze.
 
 **Padding.** The catch is that when ν ≤ 33 (88% of shots) the static-N cofactors have
 valuation 34−ν and degree 35−⌊ν/2⌋. That is up to 26, too wide for a static frame. So pad first:
-`σ̂ = σ·h_j`, with `j = 17 − ⌊ν/2⌋ = D >> 2` (the BM D register ends at 70 − 2ν, so the
+`σ̂ = σ·h_j`, with `j = 17 − ⌊ν/2⌋ = D >> 2` for the *logical* D (gu5: on the physical register
+`Dreg = D + 64 mod 128` this is `(Dreg >> 2) XOR 16`, see the gu5 section) (the BM D register ends at 70 − 2ν, so the
 control bits are free). Here `h_j = Π_{bits i of j} H_i`, and H_i is the product of 2^i distinct
 irreducible quadratics `(z²+z+b)/b` with Tr b = 1.
 - h_j has no root in GF(4096). It is squarefree and coprime to σ.
@@ -262,3 +263,95 @@ Code: `vqcc/dqi_gu_gates.py` sections 4 (`ScanGates`, `scan_circuit`, `check_sca
 
 **Projection** (`summary2()`): T 472,048 (unchanged), **Q 1,819** (the peak is now Euclid; the
 scan is 1,810), so 12.98x at R(3) and 12.95x at R(expected 3.71).
+
+## gu5: storage convention, pad on the physical D register, normalize and finalize (measured)
+
+Code: `vqcc/dqi_gu_gates.py` section 6 (`pad_circuit`, `normalize_circuit`, `euclid_seed_circuit`,
+`finalize_circuit` and their `check_*`), `scripts/dqi_gu5_check.py` (the MS-A2 run),
+`tests/test_dqi_gu5.py`. This section acts on the gu3 review's P2 and P3 findings.
+
+**Storage convention (review P2-1): zero T, zero Q.** The 36-word σ register's word 0 holds
+**Λ₀** from the end of BM until BM reverse. The reverse normalize needs Λ₀, and this keeps it
+without an extra word. Everywhere downstream σ̂₀ = 1 is a classical constant:
+- **normalize** writes σᵢ = Λᵢ/Λ₀ in place into words 1..35, and word 0 keeps Λ₀;
+- **pad**: the H_t·σ̂₀ = H_t term is CNOTs from the control (`_pad_map`);
+- **evaluator and finalize**: the unit lower-Toeplitz maps never read h₀ (E₀ = 1 is classical);
+- **scan**: σ̂(β) = 1 + Σ_{i≥1} σ̂ᵢβⁱ is summed in place into sig₁, plus a bit-0 flip, then
+  zero-tested. Word 0 is never touched;
+- **Euclid seed**: E and O are copied into the rings through the √ CNOT network, and f₀ = 1 and
+  vg₀ = 1 are set by X gates.
+
+**Pad controls (review P2-2).** BM ends with Dreg = D + 64 mod 128 and D = 70 − 2ν. So
+Dreg >> 2 = (j + 16) mod 32 = j XOR 16. The control of H_i is Dreg bit 2 + i, and H_4 is
+controlled by NOT bit 6 (one X gate, undone). `pad_controls` derives this from `dgeom`. The literal
+"j = Dreg >> 2" wiring is kept as a negative control, and it fails on every shot.
+
+**Normalize.** A readable in-place inverse g = 1/Λ₀ (66) is computed first; Λ₀ stays readable
+while it lives. Then, per word:
+- forward: tmp = g·Λᵢ (42), Λᵢ is erased by MBU (Λᵢ = Λ₀·tmp, CZ fix-up), and tmp is swapped into
+  the word's qubits;
+- reverse: tmp = Λ₀·σᵢ, and σᵢ is erased by MBU against g·tmp.
+
+**Finalize**, from the ring state after round 35:
+1. √ is applied in place on words 1..35.
+2. vgᵢ = λEᵢ is erased by MBU (0 Toffoli).
+3. B = λ·vf (19 muls); vf is erased by MBU against c·B, and B takes vf's slots.
+4. λ is erased by the xor-inverse (66).
+5. A = B·Ô (P(19)) is computed into ring-2 slots 1..18 + Y₀.
+6. A is solved in place by Ê (R(19)).
+7. √ is undone.
+
+The reverse is the exact inverse, and it recomputes vg with 17 muls.
+
+| item | model | measured (gu5) | check (MS-A2, verifier weights) |
+|---|---|---|---|
+| pad, 5 maps on Dreg | 2,100 / 2,100 | **2,100 / 2,100**, transient 12 | 16,384 BM end states + 4,096 with ν ≤ 3 (D wraps) vs proto2 `pad()`, forward and reverse: 0 wrong, dirty or phase. The naive wiring is wrong on 16,384 of 16,384 |
+| normalize | 1,536 / 1,536 | **1,536 / 1,536**, transient 43 (model 44) | 32,768 (16,384 random + 16,384 BM end states), forward and reverse: clean |
+| Euclid seed | 0 | **0** | 16,383 shots vs the prototype's round-0 rings, both directions: clean |
+| finalize | 7,038 / 7,752 | **7,038 / 7,752**, transient 19 (model 20) | 16,383 shots from the prototype's Euclid end state to A, B, c and back: clean |
+| full scan, final storage form | 92,575 | **92,575**, transient 23 | 65,535 shots: 0 wrong, dirty or phase; negative control 32,615 mismatches |
+
+**Every stage is now measured.** T is still **472,048** and Q is still **1,819** (the Euclid is the
+peak; the finalize peak is 1,806, the normalize peak 1,766). That gives:
+- **12.949x at R(expected 3.71)**, geomean 8.955;
+- **12.979x at R(3)**, geomean 8.962.
+
+The gate is ≥ 12.2x.
+
+**The top mask, proved (review P3-1).** Give f, g, vf and vg *virtual degrees*, which are upper
+bounds. The start values are 17, 17, 0, 0, and δ = 0.
+
+Update rules:
+- a round with M ≠ 0 sets dg ← max(df, dg) − 1. The shift always drops g₀, and here δ_post ≤ 0, so
+  the max is dg;
+- with M = 0, dg ← dg − 1;
+- the cofactors follow cg ← max(cg, cf) and cf ← cf + 1.
+
+**Invariants.** By induction, at the start of round r, and again after the swap with δ_post:
+- deg f ≤ (34 − r + δ)/2 and deg g ≤ (34 − r − δ)/2;
+- deg vf ≤ (r + δ)/2 and deg vg ≤ (r − δ)/2;
+- r + δ is even.
+
+**Consequences:**
+- **The top mask is exact.** On an even round, the top f slot (fw = 17 − r/2) and the top vf slot
+  (vfw = r/2) can be nonzero only when δ_post ≥ 0. The other polynomial in the same slot needs
+  δ_post ≤ −2. So masking with ¬sign(δ_post) never drops a real term and never reads a foreign one.
+- **Ring 19 is sufficient:** deg g + deg vf ≤ 17 and deg f + deg vg ≤ 17.
+- **Termination after 35 rounds:** the degrees sum to −1 and f₀ ≠ 0, so g = 0.
+- **deg A, B ≤ 18 when δ₃₅ = 1.**
+
+The only static reads that can still hit the other polynomial are δ_post ≤ −3 on odd rounds and
+δ_post ≤ −4 on even rounds. These are double α = 0 excursions, which already fail as stack
+overflows (`ring_read` ⊂ `stack_overflow` on 2e6 shots).
+
+`vqcc/dqi_gu_proto2.py` (`vdeg_bounds`, `_assert_vdeg`) asserts all four bounds and the parity
+before and after every swap on every shot (`Euclid2Options.check_vdeg`, on by default).
+
+**Small fixes:**
+- **P3-2:** the model's `topmask_round` now delegates to the prototype's, and a test checks that
+  they are equal for every r and slack.
+- **P3-3:** the prototype's δ width is now 4 bits, as in the gates. The gu2/gu3 rates used 3 bits,
+  so their `dwrap` counts were conservative.
+- **P3-5:** `spurious_root` is provably empty on `bm_ok` shots. h_j has no root in GF(4096), so
+  σ̂'s roots in F* are σ's. Its 64-shot subsample is therefore a code smoke test, not a sampled
+  rate.

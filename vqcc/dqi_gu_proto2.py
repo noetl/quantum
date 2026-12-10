@@ -55,7 +55,10 @@ PADBITS = 5        # j = 17 - nu//2 <= 17
 class Euclid2Options:
     rounds: int = NROUNDS
     depth: int = 1             # push-stack entries
-    dbits: int = 3             # signed delta register (|delta| <= 2 measured)
+    dbits: int = 4             # signed delta register; gu5 (review P3-3): aligned with the gate
+                               # build (``vqcc.dqi_gu_gates.DBITS_EU`` = 4).  gu2/gu3 rates used 3
+                               # bits, so their ``dwrap`` counts were conservative (|delta| <= 3 seen)
+    check_vdeg: bool = True    # gu5 (review P3-1): assert the virtual-degree invariants every round
     slack: int = 0             # mul-window slack over the generic extents (f, vf)
     swap: str = "ring"         # "ring": swap all R slot pairs of the two rings (no swap window);
                                # "window": gu1-style rem/cof swap windows (checked with slack)
@@ -88,6 +91,28 @@ def topmask_round(r: int, slack: int = 0) -> bool:
 
     fw = min(17, 17 - (r + 1) // 2 + slack)
     return r % 2 == 0 and r >= 2 and fw >= 1
+
+
+def vdeg_bounds(r: int, delta: np.ndarray) -> dict:
+    """gu5 (review P3-1, proved in ``docs/dqi-gu-design.md`` "gu5"): virtual-degree bounds at the
+    start of round r (delta = the register before the swap), and equally after the swap with the
+    post-swap delta.  r + delta is always even.
+
+        deg f  <= (34 - r + delta) / 2      deg g  <= (34 - r - delta) / 2
+        deg vf <= (r + delta) / 2           deg vg <= (r - delta) / 2
+
+    (a negative bound means the polynomial is 0: highest() == -1)."""
+
+    return dict(f=np.maximum((34 - r + delta) // 2, -1), g=np.maximum((34 - r - delta) // 2, -1),
+                vf=np.maximum((r + delta) // 2, -1), vg=np.maximum((r - delta) // 2, -1))
+
+
+def _assert_vdeg(r, delta, f_, g_, vf, vg):
+    bd = vdeg_bounds(r, delta)
+    bad = ((r + delta) % 2 != 0)
+    for k, arr in (("f", f_), ("g", g_), ("vf", vf), ("vg", vg)):
+        bad |= highest(arr) > bd[k]
+    assert not bad.any(), f"virtual-degree invariant violated at round {r} on {int(bad.sum())} shots"
 
 
 def trace(g: GF, a: np.ndarray) -> np.ndarray:
@@ -174,6 +199,8 @@ def euclid2(g: GF, E: np.ndarray, O: np.ndarray, o: Euclid2Options, rec: dict | 
 
     for r in range(o.rounds):
         _snap()
+        if o.check_vdeg:
+            _assert_vdeg(r, delta, f_, g_, vf, vg)
         live = (g_ != 0).any(axis=1)
         term = np.where((term < 0) & ~live, r, term)
         alpha = g.mul(g_[:, 0], vg[:, 0])
@@ -195,6 +222,8 @@ def euclid2(g: GF, E: np.ndarray, O: np.ndarray, o: Euclid2Options, rec: dict | 
             a[:] = np.where(w[:, None], b, a)
             b[:] = t_
         delta = np.where(w, -delta, delta)
+        if o.check_vdeg:
+            _assert_vdeg(r, delta, f_, g_, vf, vg)             # same bounds with delta_post
         if hook is not None:
             hook(r, "swap", f_, g_, vf, vg)
         nz = M != 0
@@ -261,6 +290,8 @@ def euclid2(g: GF, E: np.ndarray, O: np.ndarray, o: Euclid2Options, rec: dict | 
         ext["ring1"][r] = max(ext["ring1"][r], int((hg + 1 + hvf + 1).max()))
         ext["ring2"][r] = max(ext["ring2"][r], int((hf + 1 + hvg + 1).max()))
     _snap()
+    if o.check_vdeg:
+        _assert_vdeg(o.rounds, delta, f_, g_, vf, vg)
     live = (g_ != 0).any(axis=1)
     term = np.where((term < 0) & ~live, o.rounds, term)
     not_done = live | (f_[:, 1:] != 0).any(axis=1)
@@ -330,7 +361,11 @@ def run(f: Field, S, pos, w, val, eo: Euclid2Options = Euclid2Options(),
     ev = g.mul(g.mul(evaluate(g, omega, beta), evaluate(g, Psi, beta)), g.pow_alpha(70 * np.where(live, pos, 0)))
     val_bad = ~np.where(live, ev == val, True).all(axis=1)
     forney_bad = ~np.where(live, g.mul(evaluate(g, shd, beta), g.mul(evaluate(g, Psi, beta), g.pow_alpha(70 * np.where(live, pos, 0)))) == 1, True).all(axis=1)
-    # no spurious roots of sigma^ in F* (h_j has none): full check on a subsample
+    # no spurious roots of sigma^ in F* (h_j has none): full check on a subsample.  gu5 (review
+    # P3-5): this class is PROVABLY empty on bm_ok shots -- every root of sigma^ = sigma h_j in F*
+    # is a root of sigma (h_j is a product of irreducible quadratics, so it has no root in
+    # GF(4096)), and sigma is the true locator -- so the 64-shot subsample is a smoke test of the
+    # code, not a sampled bound on a rate.
     spurious = np.zeros(N, bool)
     if root_check:
         k = min(root_check, N)

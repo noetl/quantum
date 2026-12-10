@@ -117,7 +117,9 @@ def bm_reverse(o: GuOptions) -> int:
 
 def normalize() -> int:
     """sigma = Lam / Lam0 in place: readable inverse of Lam0 into a temp (66), then per word
-    tmp = g*x (42) and x erased by MBU (x == Lam0*tmp, bilinear fix-up): 35 words."""
+    tmp = g*x (42) and x erased by MBU (x == Lam0*tmp, bilinear fix-up): 35 words.  gu5 storage
+    convention: word 0 KEEPS Lam_0 (the reverse needs it); sigma_0 = 1 is classical downstream.
+    Gate-built in gu5: 1,536 each way (``GU5``)."""
 
     return PRIM["inv"][0] + mul(T_ERR)
 
@@ -317,6 +319,22 @@ GU4 = dict(
     evaluator_transient=13,
 )
 
+# gu5: storage convention + the remaining builds (``vqcc/dqi_gu_gates.py`` section 6,
+# ``scripts/dqi_gu5_check.py``, kickmix on MS-A2).  MEASURED, shot by shot vs the prototypes:
+# sigma register word 0 holds Lam_0 from BM to BM reverse, sigma^_0 = 1 is classical (zero T,
+# zero Q: review P2-1); the pad is controlled by the PHYSICAL D register (Dreg bits 2..5, NOT bit
+# 6: review P2-2).
+GU5 = dict(
+    normalize=1_536,          # readable inverse 66 + 35 muls, MBU in place; forward == reverse
+    normalize_transient=43,   # inverse handle + scratch word + multiply ancilla (model said 44)
+    pad=2_100,                # the whole pad (5 maps) on Dreg, forward == reverse
+    pad_transient=12,
+    finalize=7_038,           # vg MBU + lam*vf (19) + xinv 66 + P(19) 83 + R(19) 64 muls
+    finalize_rev=7_752,       # + vg recompute (17 muls)
+    finalize_transient=19,    # the xor-inverse (Toeplitz scratch + ancilla: 13)
+    euclid_seed=0,            # sqrt CNOT networks + X gates (f_0 = 1, vg_0 = 1)
+)
+
 
 def P_lower(n: int) -> int:
     """Muls of an out-of-place lower-Toeplitz product mod z^n (streamed middle products)."""
@@ -345,12 +363,16 @@ class Gu2Options:
     scan_positions: int = NPOS - SKIP
     scan_transient: int = GU4["scan_transient"]        # gu4 measured (gu1/gu2/gu3 assumed 2W+zt+1 = 36)
     evaluator_transient: int = GU4["evaluator_transient"]  # gu4 measured (== streamed scratch word + mul ancilla)
+    normalize_transient: int = GU5["normalize_transient"]  # gu5 measured (model 44)
+    finalize_transient: int = GU5["finalize_transient"]    # gu5 measured (model max(13, 20) = 20)
 
 
 def pad_cost() -> int:
-    """sigma^ = sigma * h_j: 5 controlled in-place unit lower-Toeplitz maps by classical H_i (one
-    per bit of j = D >> 2, free), each word sigma_t (t = 1..35) gets ctrl * l_t (l_t linear,
-    formed in a scratch word by CNOTs): 12 Toffoli per word."""
+    """sigma^ = sigma * h_j: 5 controlled in-place unit lower-Toeplitz maps by classical H_i, each
+    word sigma_t (t = 1..35) gets ctrl * l_t (l_t linear, formed in a scratch word by CNOTs): 12
+    Toffoli per word.  The controls are free: j = 17 - nu//2 = (Dreg >> 2) XOR 16 on the physical
+    BM register (Dreg = D + 64 mod 128), i.e. Dreg bits 2..5 and NOT bit 6 (gu5, review P2-2);
+    the H_t * sigma^_0 term is CNOTs from the control (sigma^_0 = 1 classical, review P2-1)."""
 
     return 5 * T_ERR * W
 
@@ -380,10 +402,12 @@ def euclid2_windows(r: int, mslack: int) -> tuple[int, int]:
 
 
 def topmask_round(r: int, mslack: int = 0) -> bool:
-    """Even rounds 2..32 (same rule as ``vqcc.dqi_gu_proto2.topmask_round``)."""
+    """Even rounds 2..32: gu5 (review P3-2) delegates to ``vqcc.dqi_gu_proto2.topmask_round`` so
+    the model, the prototype and the gate build share ONE rule (lazy import: proto2 pulls numpy
+    and the BM batch model)."""
 
-    fw, _ = euclid2_windows(r, mslack)
-    return r % 2 == 0 and r >= 2 and fw >= 1
+    from vqcc.dqi_gu_proto2 import topmask_round as _rule
+    return _rule(r, mslack)
 
 
 def euclid2_round(r: int, o: Gu2Options, reverse: bool = False) -> int:
@@ -417,23 +441,24 @@ def stages2(o: Gu2Options = Gu2Options()) -> list[dict]:
     g1 = GuOptions(bm=o.bm, bm_rev_trick=o.bm_rev_trick)
     rows = [
         ("BM", bm_forward(g1), "exact-measured", "round-4 sf_round x70, unchanged"),
-        ("normalize", normalize(), "exact-from-primitives", "inv + 35 muls (MBU in-place scaling)"),
-        ("pad", pad_cost(), "measured", "5 ctrl Toeplitz maps x 420 (gu3 gate build; j = D>>2 free)"),
+        ("normalize", normalize(), "measured", "inv + 35 muls, MBU in place; word 0 keeps Lam_0 (gu5 gate build)"),
+        ("pad", pad_cost(), "measured", "5 ctrl Toeplitz maps x 420 on Dreg bits 2..5, ~bit 6 (gu5 gate build)"),
         ("evaluator", evaluator(), "measured", "363 muls: 2 R(35) + 69 (streamed; gu4 gate build)"),
         ("euclid", euclid2_rounds(o), "measured" if o.topmask != "off" else "exact-from-primitives",
          "35 rounds, ring %d, select %s, topmask %s, mslack %d (gu3 gate build)" % (
              o.ring, o.select, o.topmask, o.mslack)),
-        ("euclid_final", finalize2(o), "partly measured",
-         "19 + P(19)=%d + R(19)=%d muls (P, R gate-built)%s" % (
-             P_lower(LEN_AB), triangular_muls(LEN_AB), " + inv 66 (erase lam)" if o.erase_lambda else "")),
+        ("euclid_final", finalize2(o), "measured" if o.erase_lambda else "exact-from-primitives",
+         "19 + P(19)=%d + R(19)=%d muls%s (gu5 gate build, whole finalize)" % (
+             P_lower(LEN_AB), triangular_muls(LEN_AB), " + xinv 66 (erase lam)" if o.erase_lambda else "")),
         ("scan", o.scan_positions * o.scan_per_pos, "measured",
          "%d positions x %d (gu4 gate build, full 4,095-position scan)" % (o.scan_positions, o.scan_per_pos)),
-        ("euclid_final_rev", finalize2(o, True), "partly measured", "mirror + 17 muls (vg recompute)"),
+        ("euclid_final_rev", finalize2(o, True), "measured" if o.erase_lambda else "exact-from-primitives",
+         "mirror + 17 muls (vg recompute; gu5 gate build)"),
         ("euclid_rev", euclid2_rounds(o, True), "measured" if o.topmask != "off" else "exact-from-primitives",
          "+%d per round (g0 recompute; gu3 gate build)" % o.rev_extra),
         ("evaluator_rev", evaluator(), "measured", "in-place unit solve (gu4 gate build)"),
         ("pad_rev", pad_cost(), "measured", "inverse of the built map (same 420 x 5)"),
-        ("normalize_rev", normalize(), "exact-from-primitives", "inverse circuit"),
+        ("normalize_rev", normalize(), "measured", "tmp = Lam_0 sigma_i, MBU vs 1/Lam_0 (gu5 gate build)"),
         ("BM_rev", bm_reverse(g1), "measured" if o.bm_rev_trick else "exact-measured",
          "sf_round(rev_trick) x70, gu3 gate build == gu1 formula" if o.bm_rev_trick else "round-4"),
     ]
@@ -456,12 +481,11 @@ def timeline2(o: Gu2Options = Gu2Options()) -> list[dict]:
     phases = [
         ("BM", base, BM_TRANSIENT),
         ("BM_rev (trick)", base, GU3["bm_rev_transient"] if o.bm_rev_trick else BM_TRANSIENT),
-        ("normalize", base, W + PRIM["inv"][1] + PRIM["mul"][1]),
+        ("normalize", base, o.normalize_transient),
         ("pad", base, GU3["pad_transient"]),
         ("evaluator", base, o.evaluator_transient),      # == GU3 toeplitz_transient (13)
         ("euclid", base + ring_extra + eu_regs, eu_trans),
-        ("euclid_final", base + ring_extra + eu_regs + ab_extra,
-         max(W + PRIM["mul"][1], PRIM["xinv"][1] + 1)),
+        ("euclid_final", base + ring_extra + eu_regs + ab_extra, o.finalize_transient),
         ("scan", base + ring_extra + eu_regs + ab_extra, o.scan_transient),
     ]
     return [dict(phase=p, live=l, transient=t, peak=l + t) for p, l, t in phases]
