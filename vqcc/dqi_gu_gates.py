@@ -597,9 +597,12 @@ class Toeplitz:
             return
         bl, b = self.bl, self.b
         L, Xev, Yev = _mp_consts(self.gf, a, b_)
-        hw = list(h[1:a + b_])
+        hw = list(h[1:a + b_])           # gu4: may be shorter (h words beyond it are known zero)
+        L = L[:len(hw)]
         xw = list(x[:a])
         for k in range(a + b_ - 1):
+            if not L[:, k].any():
+                continue                 # hk == 0 identically: the term vanishes
             hk = self._form(hw, L[:, k], False)
             xk = self._form(xw, Xev[:, k], False)
             p = bl.alloc(D)
@@ -626,6 +629,17 @@ class Toeplitz:
         self.lower_apply(h, x[:a], y[:a], a)
         self.lower_apply(h, x[a:n], y[a:n], b_)
         self.middle_product(h[:n], x[:a], y[a:n], a, b_)
+
+    def lower_apply_unit(self, h, X, n: int):
+        """X := (h * X) mod z^n in place, h_0 == 1 (the inverse of ``lower_solve_unit``; gu4
+        evaluator): the high half first, so the cross term still reads the original low half."""
+
+        if n == 1:
+            return
+        a, b_ = (n + 1) // 2, n // 2
+        self.lower_apply_unit(h, X[a:n], b_)
+        self.middle_product(h[:n], X[:a], X[a:n], a, b_)
+        self.lower_apply_unit(h, X[:a], a)
 
     def lower_solve_unit(self, h, X, n: int):
         """X := u with (h * u) mod z^n == X, h_0 == 1, in place."""
@@ -678,5 +692,413 @@ def toeplitz_check(n: int, shots: int, seed: int = 1) -> dict:
         for k, v in exp.items():
             wrong |= o[k] != v
         out[kind] = dict(n=n, muls=tz.muls, toffoli=bt.toffoli, transient=bt.transient,
+                         wrong=int(wrong.sum()), dirty=int(dirty.sum()), phase=int(phase.sum()))
+    return out
+
+
+# ================================================================ 4. Psi scan (gu4)
+#
+# Live at the scan (``scripts/dqi_gu_layout.py``): sigma^ (36 words, sigma^_0 = 1), Omega^ (35
+# words, S_0..S_34), B and A (19 words each, ring 1 / ring 2), c.  Position j (beta = alpha^-j):
+#
+#   e_j = Omega^(beta) Psi(beta) beta^-70   at every root of sigma^,  Psi = B^2 + z A^2.
+#
+# Squaring is GF(2)-linear, so A and B are squared IN PLACE once before the scan (CNOT networks;
+# word i of B then holds Psi_(2i), word i of A holds Psi_(2i+1)) and unsquared after it.  Chien
+# style, every word of degree k holds coeff_k beta^k and advances by the constant alpha^-k per
+# position (gf2_imul: CNOT/SWAP only); after all 4095 positions every word is back (alpha^4095 = 1).
+# Per scanned position (j >= SKIP; the chien_skip fold made M'_j = 0 below it):
+#   1. in-place sums (CNOTs): sig_0 <- sigma^(beta), S_0 <- Omega^(beta), B_0 <- Psi(beta);
+#   2. flag = (sigma^(beta) == 0): zero test, 11 Toffoli, tree of 11 qubits;
+#   3. Xf = flag AND Omega^(beta): 12 Toffoli into 12 fresh qubits;
+#   4. phase (-1)^popcount(m'' & (Xf * Psi(beta))) by ``gf2_phase_by_product`` (CZ network, zero
+#      Toffoli), with m'' the per-shot CLASSICAL mask M'_j pushed through the transpose of the
+#      multiplication by beta^-70 (classical CNOTs on bits): popcount(m & (c z)) == popcount(m'' & z);
+#   5. Xf erased by del_and (measurement + CZ fix-up), tree deleted the same way, sums undone.
+# So 23 Toffoli per position and a 23-qubit transient; sigma^ is evaluated in place in its own
+# live word 0 (no fresh accumulator).
+
+SCAN_POSITIONS = 4095
+SCAN_SKIP = 70
+SCAN_FOLD = 70          # beta^-70 (normal-orientation Euclid: u E + v O = z^35)
+
+
+def _gf2_matrix(fn) -> np.ndarray:
+    """[12, 12] bit matrix of a GF(2)-linear map on words: column a = fn(2^a)."""
+
+    return np.array([[(fn(1 << a) >> b_) & 1 for a in range(D)] for b_ in range(D)], np.uint8)
+
+
+def _linear_ops(mat: np.ndarray) -> list:
+    """Gauss-Jordan of an invertible bit matrix: the ops ("cx", a, b: x_b ^= x_a; "swap", a, b)
+    that, applied in order to x, give mat @ x."""
+
+    M = (np.asarray(mat, np.uint8) & 1).copy()
+    n = M.shape[0]
+    ops = []
+    for c in range(n):
+        piv = next(r for r in range(c, n) if M[r, c])
+        if piv != c:
+            M[[c, piv]] = M[[piv, c]]
+            ops.append(("swap", c, piv))
+        for r in range(n):
+            if r != c and M[r, c]:
+                M[r] ^= M[c]
+                ops.append(("cx", c, r))
+    assert (M == np.eye(n, dtype=np.uint8)).all()
+    return ops[::-1]           # E_k..E_1 mat = I  =>  mat = E_1..E_k: apply E_k first
+
+
+def _apply_ops(b, reg, ops, inverse: bool = False):
+    for kind, a, t in (ops[::-1] if inverse else ops):
+        if kind == "cx":
+            b.cx(reg[a], reg[t])
+        else:
+            b.swap(reg[a], reg[t])
+
+
+class ScanGates:
+    """The gu4 per-position scan body on live words ``sig`` (sigma^, 36), ``om`` (Omega^, 35),
+    ``A``, ``B`` (19 each)."""
+
+    def __init__(self, bl: _Builder, sig, om, A, B):
+        self.bl, self.b, self.field = bl, bl.b, bl.field
+        self.sig, self.om, self.A, self.B = sig, om, A, B
+        f = self.field
+        self.sq_ops = _linear_ops(_gf2_matrix(lambda x: f.square(x)))
+        # (word, degree) of every advanced word: Psi_(2i) in B_i, Psi_(2i+1) in A_i
+        self.words = ([(sig[i], i) for i in range(1, len(sig))] + [(om[k], k) for k in range(1, len(om))] +
+                      [(B[i], 2 * i) for i in range(1, len(B))] + [(A[i], 2 * i + 1) for i in range(len(A))])
+        self.psi = [B[i] for i in range(1, len(B))] + list(A)
+        self.toffoli_bodies = 0
+
+    def square(self, inverse: bool = False):
+        for w in list(self.A) + list(self.B):
+            _apply_ops(self.b, w, self.sq_ops, inverse)
+
+    def advance(self, steps: int = 1):
+        order = SCAN_POSITIONS
+        for w, k in self.words:
+            e = (k * steps) % order
+            if e:
+                self.bl.const_mul(self.field.pow(2, order - e), w)
+
+    def _sums(self):
+        b = self.b
+        for w in self.sig[1:]:
+            b.cx(w, self.sig[0])
+        for w in self.om[1:]:
+            b.cx(w, self.om[0])
+        for w in self.psi:
+            b.cx(w, self.B[0])
+
+    def _fold_mask(self, j: int, mask):
+        """Classical bits m'' with popcount(m'' & z) == popcount(mask & (beta^-70 z))."""
+
+        b, f = self.b, self.field
+        c = f.pow(2, (SCAN_FOLD * j) % SCAN_POSITIONS)          # beta^-70 = alpha^(70 j)
+        C = _gf2_matrix(lambda x: f.mul(c, x))                 # (c z)_row = sum_col C[row, col] z_col
+        m2 = b.alloc_bits(D)
+        b.bit_store(m2, False)
+        for a in range(D):
+            for r in range(D):
+                if C[r, a]:
+                    b.cx(mask[r], m2[a])
+        return m2
+
+    def body(self, j: int, mask):
+        bl, b = self.bl, self.b
+        self._sums()
+        flag, tree = bl.zero_test_compute(self.sig[0])
+        X = self.om[0]
+        Xf = bl.alloc(D)
+        for k in range(D):
+            b.init_and(flag, X[k], Xf[k])
+        m2 = self._fold_mask(j, mask)
+        b.gf2_phase_by_product(Xf, self.B[0], mask=m2, field=self.field)
+        b.free(m2)
+        for k in reversed(range(D)):
+            b.del_and(flag, X[k], Xf[k])
+        b.free(Xf)
+        bl.zero_test_delete(self.sig[0], tree)
+        self._sums()
+
+    def run(self, j0: int, j1: int, mask_of):
+        """Positions j0..j1-1: body (if j >= SCAN_SKIP) then advance.  ``mask_of(j)`` -> classical
+        12-bit register holding M'_j."""
+
+        for j in range(j0, j1):
+            if j >= SCAN_SKIP:
+                self.body(j, mask_of(j))
+            self.advance()
+
+
+def scan_circuit(j0: int = 0, j1: int = SCAN_POSITIONS, square: bool | None = None,
+                 nsig: int = 36, nom: int = 35, nab: int = 19) -> Built:
+    """Standalone scan over positions j0..j1-1 on named registers sig*, om*, A*, B* (+ classical
+    E<j> masks).  ``square`` (default: full scan only) squares A, B in place first and unsquares
+    them at the end; without it the A / B registers are in scan form (already squared)."""
+
+    if square is None:
+        square = (j0, j1) == (0, SCAN_POSITIONS)
+    bl = _Builder(DqiParams(**ROUND4))
+    b = bl.b
+    sig = [b.create_quantum_register(D, name=f"sig{i}") for i in range(nsig)]
+    om = [b.create_quantum_register(D, name=f"om{i}") for i in range(nom)]
+    A = [b.create_quantum_register(D, name=f"A{i}") for i in range(nab)]
+    B = [b.create_quantum_register(D, name=f"B{i}") for i in range(nab)]
+    regs = {f"sig{i}": r for i, r in enumerate(sig)}
+    regs.update({f"om{i}": r for i, r in enumerate(om)})
+    regs.update({f"A{i}": r for i, r in enumerate(A)})
+    regs.update({f"B{i}": r for i, r in enumerate(B)})
+    masks = {j: bl.E[j] for j in range(max(j0, SCAN_SKIP), j1)}      # the builder's E<j> (M'_j)
+    sg = ScanGates(bl, sig, om, A, B)
+    if square:
+        sg.square()
+    sg.run(j0, j1, masks.__getitem__)
+    if square:
+        sg.square(inverse=True)
+    c = b.finish_circuit()
+    named = sum(len(r) for r in regs.values())
+    bt = Built(c, regs, dict(regs), named, int(c.operation_statistics().num_toffoli_like),
+               int(c.num_qubits) - named - sum(len(r) for r in bl.S))
+    bt.masks = masks
+    return bt
+
+
+def scan_shots(n: int, seed: int, probs=None) -> dict:
+    """Prototype (``dqi_gu_proto2``) scan inputs for ``n`` sampled shots, only shots with no
+    failure class: sigma^ [N, 36], Omega^ [N, 35], A, B [N, 19], error positions / values."""
+
+    from vqcc.dqi_decoder_model import Field, Params
+    from vqcc.dqi_gu_proto import GF, highest, polymul_trunc, series_div
+    from vqcc.dqi_gu_proto2 import FAIL_CLASSES, Euclid2Options, euclid2, pad, pad_polys, run
+    from vqcc.dqi_slotfree_batch import forward, sample
+    from vqcc.dqi_slotfree_model import SlotFreeOptions
+
+    f = Field(Params())
+    g = GF(f)
+    rng = np.random.default_rng(seed)
+    if probs is None:
+        probs = np.ones(Params().t + 1) / (Params().t + 1)
+    S, pos, w, val = sample(f, rng, probs, n, with_values=True)
+    fails = run(f, S, pos, w, val, root_check=0)
+    good = ~np.any([fails[k] for k in FAIL_CLASSES], axis=0)
+    S, pos, w, val = S[good], pos[good], w[good], val[good]
+    res = forward(f, S, SlotFreeOptions())
+    lam = res["lam"]
+    sig = g.mul(lam, g.inv(lam[:, 0])[:, None])
+    sh, _ = pad(g, sig, highest(sig), pad_polys(g))
+    omega = polymul_trunc(g, sh, S, 70)[:, :35]
+    E, O = g.sqrt(sh[:, 0::2]), g.sqrt(sh[:, 1::2])
+    eu = euclid2(g, E, O, Euclid2Options())
+    B = g.mul(eu["lam"][:, None], eu["vf"][:, :19])
+    A = series_div(g, polymul_trunc(g, B, O, 19), E, 19)
+    return dict(g=g, S=S, sig=sh, omega=omega, A=A, B=B, pos=pos, val=val, w=w, sampled=n,
+                good=int(good.sum()))
+
+
+def scan_state(d: dict, j: int) -> dict:
+    """Register values of the scan form at position j (before its body): word of degree k holds
+    coeff * alpha^(-j k); A, B squared."""
+
+    g = d["g"]
+    out = {}
+
+    def put(name, arr, degs):
+        for i in range(arr.shape[1]):
+            out[f"{name}{i}"] = g.mul(arr[:, i], g.pow_alpha(np.full(len(arr), -(j * degs[i]) % 4095)))
+
+    put("sig", d["sig"], range(d["sig"].shape[1]))
+    put("om", d["omega"], range(d["omega"].shape[1]))
+    put("B", g.sq(d["B"]), [2 * i for i in range(d["B"].shape[1])])
+    put("A", g.sq(d["A"]), [2 * i + 1 for i in range(d["A"].shape[1])])
+    return out
+
+
+def scan_reference_phase(d: dict, M: dict, j0: int, j1: int) -> np.ndarray:
+    """The verifier's phase over positions j0..j1-1 (j >= SCAN_SKIP): parity of
+    sum_j popcount(e_j & M'_j) with the true error values e."""
+
+    N = d["pos"].shape[0]
+    ph = np.zeros(N, np.int64)
+    for s in range(N):
+        for p_, v in zip(d["pos"][s], d["val"][s]):
+            if p_ >= 0 and max(j0, SCAN_SKIP) <= p_ < j1:
+                ph[s] ^= bin(int(v) & int(M[int(p_)][s])).count("1") & 1
+    return ph.astype(bool)
+
+
+def check_scan(d: dict, j0: int, j1: int, seed: int = 1, corrupt: bool = False, bt: Built | None = None) -> dict:
+    """Run the gate-level scan over j0..j1-1 from the prototype values; check the registers
+    (scan state at j1, or the plain values after a full scan), ancillas, and the phase against
+    the true error values under random per-shot masks.  ``corrupt``: flip one sigma^ bit per shot
+    (negative control: the phase must then disagree on about half the error-bearing shots)."""
+
+    import time
+    t0 = time.time()
+    full = (j0, j1) == (0, SCAN_POSITIONS)
+    if bt is None:
+        bt = scan_circuit(j0, j1)
+    tb = time.time() - t0
+    N = d["sig"].shape[0]
+    rng = np.random.default_rng(seed)
+    M = {j: rng.integers(0, 1 << D, size=N) for j in bt.masks}
+    if full:
+        g = d["g"]
+        inp = {f"sig{i}": d["sig"][:, i] for i in range(36)}
+        inp.update({f"om{i}": d["omega"][:, i] for i in range(35)})
+        inp.update({f"A{i}": d["A"][:, i] for i in range(19)})
+        inp.update({f"B{i}": d["B"][:, i] for i in range(19)})
+        exp = dict(inp)
+    else:
+        inp = scan_state(d, j0)
+        exp = scan_state(d, j1)
+    if corrupt:
+        inp = dict(inp)
+        k = rng.integers(1, 36, size=N)
+        bit = rng.integers(0, D, size=N)
+        for i in range(1, 36):
+            inp[f"sig{i}"] = inp[f"sig{i}"] ^ np.where(k == i, 1 << bit, 0)
+    sim = km.Simulator(batch_size=N, seed=seed, debug_print=False)
+    sim.use_same_registers_as(bt.circuit)
+    for name, reg in bt.regs.items():
+        sim.write_across_shots(reg, _bits(inp[name], len(reg)))
+    for j, reg in bt.masks.items():
+        sim.write_across_shots(reg, _bits(M[j], D))
+    sim.do(bt.circuit)
+    wrong = np.zeros(N, bool)
+    if not corrupt:
+        for name, reg in bt.regs.items():
+            wrong |= _ints(np.asarray(sim.read_across_shots(reg))) != exp[name]
+    named = {q for r in bt.regs.values() for q in r}
+    anc = km.array([km.q(k) for k in range(bt.circuit.num_qubits) if km.q(k) not in named])
+    dirty = np.asarray(sim.read_across_shots(anc)).any(axis=0) if len(anc) else np.zeros(N, bool)
+    phase = np.asarray(sim.read_phase_flipped_across_shots(), dtype=bool)
+    ref = scan_reference_phase(d, M, j0, j1)
+    has_err = np.array([any(max(j0, SCAN_SKIP) <= p_ < j1 for p_ in row if p_ >= 0) for row in d["pos"]])
+    nbody = max(0, j1 - max(j0, SCAN_SKIP))
+    return dict(j0=j0, j1=j1, shots=N, bodies=nbody, toffoli=bt.toffoli,
+                per_position=bt.toffoli / nbody if nbody else None, transient=bt.transient,
+                wrong=int(wrong.sum()), dirty=int(dirty.sum()),
+                phase_mismatch=int((phase != ref).sum()), shots_with_errors_in_window=int(has_err.sum()),
+                ref_phase_ones=int(ref.sum()), corrupt=corrupt, build_s=round(tb, 1),
+                total_s=round(time.time() - t0, 1))
+
+
+# ================================================================ 5. evaluator cross block (gu4)
+
+def evaluator_cross_circuit(n: int = 70, nsig: int = 36) -> Built:
+    """S_hi ^= (sigma^ * S_lo)_hi: the evaluator's off-diagonal block, a middle product of rank
+    n - 1 (a = b = n/2) streamed with ``Toeplitz.middle_product``.  sigma^ words beyond nsig - 1
+    are identically zero, so the linear forms only read h_1..h_(nsig-1)."""
+
+    bl = _Builder(DqiParams(**ROUND4))
+    b = bl.b
+    a = (n + 1) // 2
+    h = [b.create_quantum_register(D, name=f"h{i}") for i in range(nsig)]
+    S = [b.create_quantum_register(D, name=f"s{i}") for i in range(n)]
+    regs = {f"h{i}": r for i, r in enumerate(h)}
+    regs.update({f"s{i}": r for i, r in enumerate(S)})
+    tz = Toeplitz(bl)
+    tz.middle_product(h, S[:a], S[a:], a, n - a)
+    c = b.finish_circuit()
+    named = sum(len(r) for r in regs.values())
+    bt = Built(c, regs, dict(regs), named, int(c.operation_statistics().num_toffoli_like),
+               int(c.num_qubits) - named - sum(len(r) for r in bl.S))
+    bt.muls = tz.muls
+    return bt
+
+
+def check_evaluator_cross(shots: int, seed: int = 1, d: dict | None = None) -> dict:
+    """Forward (S_hi ^= cross) and the same circuit again (its inverse: XOR) vs polymul, on random
+    sigma^ (sigma^_0 = 1, degree <= 35) and random S, plus prototype shots ``d`` if given."""
+
+    from vqcc.dqi_decoder_model import Field, Params
+    from vqcc.dqi_gu_proto import GF, polymul_trunc
+    g = GF(Field(Params()))
+    rng = np.random.default_rng(seed)
+    bt = evaluator_cross_circuit()
+    H = rng.integers(0, 4096, size=(shots, 36))
+    H[:, 0] = 1
+    Sv = rng.integers(0, 4096, size=(shots, 70))
+    if d is not None:
+        H = np.concatenate([H, d["sig"]])
+        Sv = np.concatenate([Sv, d["S"]])
+    N = len(H)
+    lo = np.zeros_like(Sv)
+    lo[:, :35] = Sv[:, :35]
+    want_hi = Sv[:, 35:] ^ polymul_trunc(g, H, lo, 70)[:, 35:]
+    out = dict(shots=N, toffoli=bt.toffoli, muls=bt.muls, transient=bt.transient)
+    inp = {f"h{i}": H[:, i] for i in range(36)}
+    inp.update({f"s{i}": Sv[:, i] for i in range(70)})
+    for name, src, dst_hi in (("fwd", inp, want_hi), ("rev", None, Sv[:, 35:])):
+        if src is None:          # inverse: start from the forward output
+            src = dict(inp)
+            src.update({f"s{35 + j}": want_hi[:, j] for j in range(35)})
+        o, dirty, phase = simulate(bt, src, N, seed)
+        wrong = np.zeros(N, bool)
+        for i in range(36):
+            wrong |= o[f"h{i}"] != H[:, i]
+        for i in range(35):
+            wrong |= o[f"s{i}"] != Sv[:, i]
+            wrong |= o[f"s{35 + i}"] != dst_hi[:, i]
+        out[name] = dict(wrong=int(wrong.sum()), dirty=int(dirty.sum()), phase=int(phase.sum()))
+    return out
+
+
+def evaluator_circuit(reverse: bool = False, n: int = 70, nsig: int = 36) -> Built:
+    """The whole evaluator in place: S := (sigma^ * S) mod z^70 (forward, ``lower_apply_unit``)
+    or its inverse (``lower_solve_unit``); 2 R(35) + 69 = 363 multiplies either way."""
+
+    bl = _Builder(DqiParams(**ROUND4))
+    b = bl.b
+    h = [b.create_quantum_register(D, name=f"h{i}") for i in range(nsig)]
+    S = [b.create_quantum_register(D, name=f"s{i}") for i in range(n)]
+    regs = {f"h{i}": r for i, r in enumerate(h)}
+    regs.update({f"s{i}": r for i, r in enumerate(S)})
+    tz = Toeplitz(bl)
+    (tz.lower_solve_unit if reverse else tz.lower_apply_unit)(h, S, n)
+    c = b.finish_circuit()
+    named = sum(len(r) for r in regs.values())
+    bt = Built(c, regs, dict(regs), named, int(c.operation_statistics().num_toffoli_like),
+               int(c.num_qubits) - named - sum(len(r) for r in bl.S))
+    bt.muls = tz.muls
+    return bt
+
+
+def check_evaluator(shots: int, seed: int = 1, d: dict | None = None) -> dict:
+    """Forward evaluator vs polymul_trunc (random + prototype shots: on those S_35..69 must come out
+    zero and S_0..34 == Omega^), and the reverse circuit from the forward output back to S."""
+
+    from vqcc.dqi_decoder_model import Field, Params
+    from vqcc.dqi_gu_proto import GF, polymul_trunc
+    g = GF(Field(Params()))
+    rng = np.random.default_rng(seed)
+    H = rng.integers(0, 4096, size=(shots, 36))
+    H[:, 0] = 1
+    Sv = rng.integers(0, 4096, size=(shots, 70))
+    nproto = 0
+    if d is not None:
+        H = np.concatenate([H, d["sig"]])
+        Sv = np.concatenate([Sv, d["S"]])
+        nproto = len(d["sig"])
+    N = len(H)
+    Wv = polymul_trunc(g, H, Sv, 70)
+    out = dict(shots=N, proto_shots=nproto)
+    if nproto:
+        out["proto_hi_zero"] = bool((Wv[-nproto:, 35:] == 0).all())
+        out["proto_omega_match"] = bool((Wv[-nproto:, :35] == d["omega"]).all())
+    for name, rev, src, dst in (("fwd", False, Sv, Wv), ("rev", True, Wv, Sv)):
+        bt = evaluator_circuit(reverse=rev)
+        inp = {f"h{i}": H[:, i] for i in range(36)}
+        inp.update({f"s{i}": src[:, i] for i in range(70)})
+        o, dirty, phase = simulate(bt, inp, N, seed)
+        wrong = np.zeros(N, bool)
+        for i in range(36):
+            wrong |= o[f"h{i}"] != H[:, i]
+        for i in range(70):
+            wrong |= o[f"s{i}"] != dst[:, i]
+        out[name] = dict(toffoli=bt.toffoli, muls=bt.muls, transient=bt.transient,
                          wrong=int(wrong.sum()), dirty=int(dirty.sum()), phase=int(phase.sum()))
     return out

@@ -303,6 +303,20 @@ GU3 = dict(
     P19=83 * 42, R19=64 * 42,
 )
 
+# gu4: gate-level builds of the Psi scan and the evaluator (``vqcc/dqi_gu_gates.py`` sections 4-5,
+# ``scripts/dqi_gu_scan_check.py``, kickmix on MS-A2).  MEASURED, checked shot by shot against the
+# prototype: full 4,095-position scan (registers restored, ancillas |0>, phase == verifier phase of
+# the true errors under random per-shot masks); evaluator forward/reverse vs polymul.
+GU4 = dict(
+    scan_per_pos=23,          # zero test 11 + flag AND Omega^(beta) 12; phase is a CZ network
+    scan=92_575,              # 4,025 bodies (j >= 70) x 23: the built full scan's count
+    scan_transient=23,        # zero-test tree 11 + Xf 12; sums in place (sig_0, S_0, B_0): no
+                              # fresh accumulator (gu1 assumed 36)
+    evaluator=15_246,         # 2 R(35) + 69 = 363 muls, in place, forward == reverse
+    evaluator_cross=2_898,    # the 69-point cross block alone (rank-69 middle product)
+    evaluator_transient=13,
+)
+
 
 def P_lower(n: int) -> int:
     """Muls of an out-of-place lower-Toeplitz product mod z^n (streamed middle products)."""
@@ -327,10 +341,10 @@ class Gu2Options:
                                      # one slot short there); "xinv" | "readable" | "off" (= gu2)
     rev_extra: int = GU3["eu_rev_extra"]   # gu2 assumed 42
     erase_lambda: bool = True        # erase lam = 1/c after the finalize (xor inverse 66) to free a word
-    scan_per_pos: int = 23
+    scan_per_pos: int = GU4["scan_per_pos"]   # gu4 measured
     scan_positions: int = NPOS - SKIP
-    scan_transient: int = 2 * W + PRIM["zt"][1] + 1   # gu1's assumption (values in fresh words)
-    evaluator_transient: int = W + PRIM["mul"][1]     # streamed middle product: scratch word + mul ancilla
+    scan_transient: int = GU4["scan_transient"]        # gu4 measured (gu1/gu2/gu3 assumed 2W+zt+1 = 36)
+    evaluator_transient: int = GU4["evaluator_transient"]  # gu4 measured (== streamed scratch word + mul ancilla)
 
 
 def pad_cost() -> int:
@@ -405,19 +419,19 @@ def stages2(o: Gu2Options = Gu2Options()) -> list[dict]:
         ("BM", bm_forward(g1), "exact-measured", "round-4 sf_round x70, unchanged"),
         ("normalize", normalize(), "exact-from-primitives", "inv + 35 muls (MBU in-place scaling)"),
         ("pad", pad_cost(), "measured", "5 ctrl Toeplitz maps x 420 (gu3 gate build; j = D>>2 free)"),
-        ("evaluator", evaluator(), "exact-from-primitives", "363 muls: 2 R(35) + 69 (streamed)"),
+        ("evaluator", evaluator(), "measured", "363 muls: 2 R(35) + 69 (streamed; gu4 gate build)"),
         ("euclid", euclid2_rounds(o), "measured" if o.topmask != "off" else "exact-from-primitives",
          "35 rounds, ring %d, select %s, topmask %s, mslack %d (gu3 gate build)" % (
              o.ring, o.select, o.topmask, o.mslack)),
         ("euclid_final", finalize2(o), "partly measured",
          "19 + P(19)=%d + R(19)=%d muls (P, R gate-built)%s" % (
              P_lower(LEN_AB), triangular_muls(LEN_AB), " + inv 66 (erase lam)" if o.erase_lambda else "")),
-        ("scan", o.scan_positions * o.scan_per_pos, "exact-from-primitives",
-         "%d positions x %d" % (o.scan_positions, o.scan_per_pos)),
+        ("scan", o.scan_positions * o.scan_per_pos, "measured",
+         "%d positions x %d (gu4 gate build, full 4,095-position scan)" % (o.scan_positions, o.scan_per_pos)),
         ("euclid_final_rev", finalize2(o, True), "partly measured", "mirror + 17 muls (vg recompute)"),
         ("euclid_rev", euclid2_rounds(o, True), "measured" if o.topmask != "off" else "exact-from-primitives",
          "+%d per round (g0 recompute; gu3 gate build)" % o.rev_extra),
-        ("evaluator_rev", evaluator(), "exact-from-primitives", "inverse circuit"),
+        ("evaluator_rev", evaluator(), "measured", "in-place unit solve (gu4 gate build)"),
         ("pad_rev", pad_cost(), "measured", "inverse of the built map (same 420 x 5)"),
         ("normalize_rev", normalize(), "exact-from-primitives", "inverse circuit"),
         ("BM_rev", bm_reverse(g1), "measured" if o.bm_rev_trick else "exact-measured",

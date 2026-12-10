@@ -230,3 +230,35 @@ The gate is ≥ 12.2x, which means T ≤ 482,888 at Q 1,855. Still unbuilt:
 - normalize;
 - the scan, whose 36-qubit transient is the Q peak;
 - the finalize's scalar steps.
+
+## gu4: gate-level scan and evaluator (kickmix), measured
+
+Code: `vqcc/dqi_gu_gates.py` sections 4 (`ScanGates`, `scan_circuit`, `check_scan`) and 5
+(`evaluator_cross_circuit`, `evaluator_circuit`, `Toeplitz.lower_apply_unit`),
+`scripts/dqi_gu_scan_check.py` (the MS-A2 run), `tests/test_dqi_gu4.py`.
+
+**Scan body, as built.** Live words: σ̂ (36, σ̂₀ = 1), Ω̂ (S0..S34), B and A (19 each).
+- A and B are squared in place once before the scan (a CNOT network for the Frobenius map) and
+  unsquared after it. Word i of B then holds Ψ₂ᵢ and word i of A holds Ψ₂ᵢ₊₁.
+- Every word of degree k holds coeffₖ·βᵏ and advances by the constant α⁻ᵏ per position
+  (`gf2_imul`, Clifford). After 4,095 positions every word is back at its start value.
+- Per position j ≥ 70:
+  1. In-place CNOT sums: sig₀ ← σ̂(β), S₀ ← Ω̂(β), B₀ ← Ψ(β).
+  2. flag = zero test of sig₀ (11 Toffoli).
+  3. Xf = flag ∧ Ω̂(β) (12 Toffoli).
+  4. `gf2_phase_by_product(Xf, Ψ(β), mask = m″)` is a CZ network with no Toffoli. m″ is the
+     per-shot classical mask M′ⱼ pushed through the transpose of multiplication by β⁻⁷⁰, using
+     classical CNOTs. So the factor β⁻⁷⁰ costs nothing.
+  5. Xf and the tree are erased by `del_and`, and the sums are undone.
+- **23 Toffoli per position, transient 23** (tree 11 + Xf 12). σ̂ is evaluated in place in its own
+  live word 0, so no fresh accumulator is needed. gu1–gu3 assumed a 36-qubit transient.
+
+| item | model | measured (gu4) | check |
+|---|---|---|---|
+| scan, 4,025 bodies | 92,575 | **92,575** (23 per position) | full 4,095-position scan on 65,536 verifier-weight shots: registers restored, ancillas clean, phase equal to the verifier phase of the true errors under random masks. A flipped σ̂ bit gives ≈50% mismatches. |
+| scan transient | 36 (assumed) | **23** | scan peak 1,787 + 23 = 1,810 |
+| evaluator cross block | 69 muls = 2,898 | **2,898**, transient 13 | vs polymul, forward and reverse |
+| evaluator, whole, in place | 363 muls = 15,246 | **15,246** forward and reverse, transient 13 | vs polymul; on prototype shots S35..69 = 0 and S0..34 = Ω̂ |
+
+**Projection** (`summary2()`): T 472,048 (unchanged), **Q 1,819** (the peak is now Euclid; the
+scan is 1,810), so 12.98x at R(3) and 12.95x at R(expected 3.71).

@@ -110,14 +110,14 @@ def phases(o: Gu2Options, ring1, ring2, ab_extra):
         ("BM", {"S": S, "lam": sig, "Bt": Bt, "bm": bm}, BM_TRANSIENT),
         ("normalize", {"S": S, "sigma": sig, "Bt": Bt, "bm": bm}, W + PRIM["inv"][1] + PRIM["mul"][1]),
         ("pad", {"S": S, "sigma^": sig, "Bt": Bt, "bm": bm}, W),
-        ("evaluator", {"Omega^/S_hi=0": S, "sigma^": sig, "Bt": Bt, "bm": bm}, o.evaluator_transient),
+        ("evaluator", {"Omega^/S_hi=0": S, "sigma^": sig, "Bt": Bt, "bm": bm}, o.evaluator_transient),  # gu4 measured 13
         ("euclid", {"Omega^": lo, "ring1(g,vf)": ring1, "ring2(f,vg)": ring2, "sigma^": sig, "Bt": Bt,
                     "bm": bm, "eu": eu}, sel),
         ("euclid_final", {"Omega^": lo, "B(ring1)": ring1, "c+lam+A(ring2)": ring2, "A_extra": ab_extra,
                           "sigma^": sig, "Bt": Bt, "bm": bm, "eu": eu},
          max(W + PRIM["mul"][1], PRIM["xinv"][1] + 1)),
         ("scan", {"Omega^": lo, "B": ring1, "c": ring2[:1], "A": A_words, "sigma^": sig, "Bt": Bt,
-                  "bm": bm, "eu": eu}, o.scan_transient),
+                  "bm": bm, "eu": eu}, o.scan_transient),     # gu4 measured: 23 (sums in place)
         ("BM_rev (trick)", {"S": S, "lam": sig, "Bt": Bt, "bm": bm}, GU3["bm_rev_transient"]),
     ], base
 

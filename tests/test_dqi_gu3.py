@@ -52,7 +52,7 @@ def test_topmask_rule_and_ring_read():
 
 
 def test_model_gu3_numbers():
-    o = Gu2Options()
+    o = Gu2Options(scan_transient=36)            # gu3's snapshot: the scan transient was still assumed
     s = summary2(o)
     st = {x["stage"]: x for x in s["stages"]}
     assert st["BM_rev"]["T"] == GU3["bm_rev_trick"] == bm_reverse(GuOptions(bm_rev_trick=True))
@@ -61,7 +61,7 @@ def test_model_gu3_numbers():
     assert (s["Q"], s["T"]) == (1823, 472_048)
     assert s["T"] <= 482_888                      # the spike gate (Q <= 1,855, R(3))
     assert s["ratio"] >= 12.2
-    gu2 = summary2(Gu2Options(topmask="off", rev_extra=42))
+    gu2 = summary2(Gu2Options(topmask="off", rev_extra=42, scan_transient=36))
     assert gu2["T"] == 469_171 and gu2["Q"] == 1823
     rd = summary2(Gu2Options(topmask="readable"))
     assert rd["Q"] == 1831 and rd["ratio"] < s["ratio"]
