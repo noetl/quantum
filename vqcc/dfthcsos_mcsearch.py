@@ -171,13 +171,16 @@ def lower_bounds(H: float, n: int, m: int, W: int, rows: int | None = None) -> d
     ``S = n + W`` live signals (production: 11 + 77 = 88 = 128 - m).
 
     * ``chained_naive = H / (2S + m)`` (the cpl1 formula: each AND described by two forms over
-      ``S`` signals and an ``m``-bit fan-out).
+      ``S`` signals and an ``m``-bit fan-out).  Sound; the cpl3 gate used this one.
     * ``chained_ref``: smallest ``P`` with ``sum_i [2 (n + min(W, i)) + m - log2 6] - log2 P! +
       (n+1) m >= H``: gate ``i`` (0-based) can only read ``n + min(i, W)`` signals (ramp; the
       constant is WLOG absent), the product depends on the pair ``(u, v)`` only through its 2-dim
       span up to linear terms (>= 6 equivalent pairs), gate order is free up to dependencies
-      (``P!`` upper bound on the relabelings, used generously), the linear part ``(n+1) m`` is
-      free description.  Valid: at most ``2^bits`` distinct functions.
+      (``P!`` relabelings), the linear part ``(n+1) m`` is free description.
+      **Heuristic, not a rigorous LB**: subtracting ``log2 P!`` assumes every function has ``P!``
+      equivalent descriptions, which is the maximum multiplicity, not the minimum (a fully
+      chained circuit has about one valid order), so this value can be too high (~8 % of ``H``
+      at n = 7, ~4 % at full size).  Use ``chained_naive`` where a sound bound is needed.
     * ``twopool_naive = H / (A + B + m)`` with ``A + B = S + 1`` (cpl1 tensor LB, products only;
       ``inf`` if ``A * B < R`` at the balanced split: the class cannot express a generic table),
       plus its cache ``A + B - n - 2``.

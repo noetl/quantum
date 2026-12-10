@@ -267,7 +267,7 @@ def report(paths: list) -> str:
                 rows[key] = r
     insts = sorted({k[0] for k in rows}, key=lambda t: (t.split("_")[0], "rand" in t, t))
     hdr = ("| instance | n | m | W | (a) cpl1 | (b) two-pool lin / desc | (c) pool lin / desc "
-           "| (c) pool+bil | (c) SAT | chained LB naive / ref | two-pool LB | (c)/naive | (c)/ref | (c)/(b) "
+           "| (c) pool+bil | (c) SAT | chained LB naive / ref (heur.) | two-pool LB | (c)/naive | (c)/ref (heur.) | (c)/(b) "
            "| peak live (c) | s |")
     out = [hdr, "|" + "---|" * (hdr.count("|") - 1)]
     for t in insts:

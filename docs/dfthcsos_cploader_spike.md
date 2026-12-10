@@ -103,7 +103,7 @@ NO-GO does not need.
 
 ---
 
-# cpl3 — scale-model gap test: shared-pool / chained GF(2) AND loaders: **NO-GO (near-LB search); side finding: a scalable linear shared-pool loader at 662-703 / 755 per file (pass 10,875)**
+# cpl3 — scale-model gap test: shared-pool / chained GF(2) AND loaders: **NO-GO for this cycle (no near-LB construction); side finding: a scalable linear shared-pool loader at 662-703 / 755 per file (pass 10,875, x 5.5765 = +11.5 % vs the 5.0008x headline)**
 
 Date 2026-12-10. Same branch, local commits only (not pushed). Code: `vqcc/dfthcsos_mcsearch.py`,
 `scripts/dfthcsos_gaptest.py`, `tests/test_dfthcsos_mcsearch.py` (original code; python-sat /
@@ -144,8 +144,12 @@ R` likewise), so it was replaced by m=16. `m = 8J` (J word columns, top 2 bits z
 (controls: `8J` bits/row). `chained_naive = H/(2S+m)` (cpl1 formula, also the shared-pool LB).
 `chained_ref` = smallest P with `sum_i [2(n + min(W, i)) + m - log2 6] - log2 P! + (n+1) m >= H`
 (ramp: AND `i` can only read `n + min(i, W)` signals; product depends on its `(u, v)` pair only up
-to the >= 6 equivalent pairs; gate order; linear part free); it is the bound that matters at small
-scale (at full size: 274 / 323 vs naive 236 / 282). `twopool = H/(A+B+m) + cache`, `A+B = S+1`
+to the >= 6 equivalent pairs; gate order; linear part free). **`chained_ref` is heuristic, not a rigorous LB**: subtracting `log2 P!` assumes every
+function has `P!` equivalent descriptions (the maximum multiplicity, not the minimum; a fully
+chained circuit has about one valid order), so it can be too high (~8 % of H at n = 7, ~4 % at
+full size: 274 / 323 vs naive 236 / 282). A too-high LB flatters (c)/ref, i.e. favours GO, so the
+NO-GO is unaffected. **The gate used the naive LB**, which is sound. `H` is a typical-table
+(empirical-entropy) measure, not this table's Kolmogorov content; random controls behave the same. `twopool = H/(A+B+m) + cache`, `A+B = S+1`
 (`n/a` if `A*B < R`).
 
 ## Methods
@@ -229,8 +233,8 @@ Observations:
   reaches about the two-pool *bound*.
 - Warm-start local search (annealing + gate removal, 11-12 min per instance) removed **zero**
   gates from any linear construction; annealing from random reached only N ~ 118-120 at n=7
-  (i.e. "span all 128 rows"). The condition "F in span(products)" is collective; bit-flip
-  search does not find that structure.
+  (i.e. "span all 128 rows"). This only says the annealer is weak (it cannot even rediscover the
+  linear constructor's 45); it is **not** evidence of a structural barrier.
 - Exhaustive bilinear search of each output's last product gains ~t/S products per output
   (t=18: n=7 45 -> 41, 53 -> 48; n=8 98 -> 92, 114 -> 108; t=22 on n=7 c40: 54 -> 47). Still ~1.8-1.95x the refined LB, and the
   gain shrinks with S (production S=89: ~1.5 %) while its cost is 2^t per output.
@@ -271,17 +275,39 @@ within ~10-15 %). It beats cpl1 (909 / 1,030) by 27 %.
 
 ## Verdict
 Gate: GO iff (c) <= 1.5x the chained LB and clearly below (b) / the two-pool LB, consistently.
-**NO-GO.** (c) is 2.4-3.6x the naive and 1.8-2.3x the refined chained LB on every scale-model
-instance (the lower ends only with the non-scalable bilinear probe), and it sits at, not below,
-the two-pool LB (0.95-1.2x). Exact synthesis shows that
-circuits *at* the counting bound exist for n <= 5 (so the bound is not the problem), but none of
-SAT (dies at n=6), annealing (no gain), or exhaustive bilinear search (gain <= m products, 2^t
-cost) finds them at n >= 6. Closing the remaining ~2x is a joint multi-product bilinear (MQ-type)
-search; at production size (S=88, ~700 products, 70k constraints) no method here scales, and
-none is known to me. Public ~260-290 / 1,220-row numbers therefore either use structure we do not
-see in this table, a search far beyond these, or a non-coherent trick (cpl1 review F4).
+**NO-GO for this cycle: no polynomial construction we have gets within 2x of the chained
+counting LB.** Closing the gap needs a bilinear (MQ-type) solve per product. Exact optima at
+n <= 5 reach the LB, so this is a **construction gap, not evidence that shared-pool / chained
+circuits cannot approach the LB**.
+- (c) is 2.4-3.6x the naive (gate) LB and 1.8-2.3x the heuristic refined LB on every scale-model
+  instance (the lower ends only with the non-scalable bilinear probe); our methods get to about
+  the two-pool bound (0.95-1.2x), not below it.
+- The gap is explained by the constructor: it fixes v at random and solves u, so each AND absorbs
+  ~S constraints, while the naive LB credits 2S + m (the v freedom = bilinear, plus the m-bit
+  fan-out = a rank / factorization freedom). Full size (2·88 + 40)/88 = 2.45, matching the
+  measured 2.5-2.95x.
+- The tools that could target this are exponential: SAT stops at n = 5; the bilinear
+  last-product search is 2^t per output (gain <= m products). Annealing is too weak to count
+  either way (see above).
+- At production size (S = 88, ~700 products, 70k constraints) no method here scales. Public
+  ~260-290 / 1,220-row numbers therefore use structure we do not see, a much stronger
+  (bilinear) construction, or a non-coherent trick (cpl1 review F4).
 
-## Extrapolation (brief's formulas: T = 7,784 + 2 x pass, Q = 431, lambda_eff 47.2722)
+## Extrapolation (T = 7,784 + 2 x pass, Q = 431 exact per `verify.py`, lambda_eff 47.2722)
+**Baseline (corrected, review cpl3 P1-1):** the current headline on main is **5.0008x**:
+T 28,676 = 20,892 angles + 7,784 heuristic, Q 495, lambda_eff 47.2722; geomean **8.9434** with
+invsqrt 11.0899 and dqi 12.8986 (gu decoder, merged as 817ad17 in #74). The earlier text compared
+against the C36 headline 4.8810x (lambda 48.43); that was the wrong baseline.
+
+| case | pass | T | Q | x | vs 5.0008 | geomean |
+|---|---|---|---|---|---|---|
+| headline today (J=13) | 10,446 | 28,676 | 495 | 5.0008 | - | 8.9434 |
+| linear loader, measured | 10,875 (+4.1 %) | 29,534 (+3.0 %) | 431 (-12.9 %) | **5.5765** | **+11.5 %** | 9.274 (+3.7 %) |
+| worst case 15 x 756 | 11,340 | 30,464 | 431 | 5.406 | +8.1 % | 9.179 |
+
+**The pass is worse than today's; the whole gain comes from Q** (495 -> 431). Break-even pass at
+Q = 431 is **12,575** (headroom 15.6 % over 10,875).
+
 - Ratio method, (c)/naive LB x full-size naive LB: 6-bit ~3.1 x 236 = ~730, 8-bit ~2.9 x 282 =
   ~820; with the refined LB: 2.2 x 274 = ~600, 2.15 x 323 = ~690. The measured full-size
   constructor sits between the two (661-703 / 754-756), so we use the measured numbers.
@@ -290,16 +316,15 @@ see in this table, a search far beyond these, or a non-coherent trick (cpl1 revi
   = **9.274**. Brief style 6 x 662 + 9 x 755 = 10,767 -> x = 5.618 (geomean 9.297); worst case
   (all 15 files at 40 live bits, 15 x 756 = 11,340) -> x = 5.406 (geomean 9.179).
 - For reference: gate 450/file -> x = 7.738 (geomean 10.34); 1.5x naive LB -> x = 8.38; cpl1
-  (909 / 1,040) -> x = 4.40; break-even with the current 4.8810x headline (geomean 8.871) at the
-  same Q = 431: pass ~12,980 (at Q = 443, i.e. cpl1's "-64 persistent qubits" from ~507:
-  ~12,520).
+  (909 / 1,040) -> x = 4.40; break-even with the 5.0008x headline (geomean 8.9434) at
+  Q = 431: pass 12,575.
 - Fits 128 qubits (peak live 77 = W exactly; no slack for an extra temp, see risks).
 
 ## Side finding: the linear shared-pool loader clears the score break-even (owner decision)
-It misses the 450 gate and the gap-test GO, but under the brief's own T/Q formulas it projects
-to x ~ 5.58 vs 4.88 today (+14 % dfthcsos, +4.5 % geomean; at Q = 443 still x ~ 5.43), because
-J=5 saves 64+ persistent qubits while its pass (10,875) is only ~4 % above today's J=13 unary
-pass (10,446). It needs no
+It misses the 450 gate and the gap-test GO, but it projects to x = 5.5765 vs 5.0008 today
+(**+11.5 %** dfthcsos, geomean 9.274 = +3.7 %; worst case 15 x 756: x 5.406 = +8.1 %, geomean
+9.179). The pass is 4.1 % worse than today's J=13 unary pass (10,446 -> 10,875, T +3.0 %); **the
+whole gain is from Q** (495 -> 431, -12.9 %). It needs no
 search (polynomial, seconds per file). **Proposed build (~1.5-2 agent-days):**
 1. kickmix emitter (0.5 d): pool ANDs as `and_init` on in-place forms (pivot choice so the two
    forms never share a modified pivot), products as one CCX onto one target with CNOT-conjugated
@@ -309,12 +334,29 @@ search (polynomial, seconds per file). **Proposed build (~1.5-2 agent-days):**
 3. Delta-batch family (0.5 d): 15 files on XOR deltas, family verify, re-derive Q (= 431?) and T
    in the real layout.
 4. Integration + score (0.5 d); then optionally polish (more tries, K and order search: ~1-3 %).
-Risks: (i) Q = 431 / T formula are the brief's; if the real J=5 layout needs more persistent
-qubits the gain shrinks (break-even pass ~12,980 at Q = 431, ~12,520 at Q = 443, vs 10,875:
-15-19 % margin); (ii) zero qubit slack
+Risks: (i) retired: Q = 431 is exact per `verify.py` (heuristic persistent 87 + J·brot +
+max(heuristic temp 304, angles temp 128 - 11 - J·brot = 77)); break-even pass 12,575, headroom
+15.6 %; (ii) zero qubit slack
 (11 + 40 + 77); if any temp is needed, K = 76 costs ~+8 ANDs/file; (iii) delta tables could be
 less compressible than plain slices (6-bit XOR stays 6-bit; expected equal); (iv) in-place forms
 touch selection qubits (restored; cpl1 did the same and passed the verifier).
+
+## Open items (review cpl3, not yet done)
+- **Delta tables (P2-4).** Full-size counts use raw slices `w[:, col:col+5]`; each file must load
+  delta_k = batch_k XOR batch_(k-1) in the column order generate.py emits (also run in reverse).
+  Expect at most a few dozen extra ANDs, bounded by the 15 x 756 worst case. `nonzero_bits`
+  counts `F.any(axis=0)`, not non-constant bits (conservative, mislabelled).
+- **Emitter risks (P2-5).** `verify()` checks the algebra, not emittability: (i) pivot feasibility
+  of the in-place forms (u = v or a constant-only form must become CNOT/X or a counted CCX);
+  (ii) the MBU phase fix must pass `_check_state`; (iii) CCX targets must be word bits, never
+  controls; (iv) `num_qubits` <= 128 with no stray ids, zero slack (11 + 40 + 77). Do "emit one
+  file + official `recover_words_from_circuits`, forward and reverse" first (~1 h de-risk).
+- **J sweep (P3-2).** The angles workspace hides under the heuristic's 304 temps, so smaller J
+  lowers Q and grows the pool: J = 3/4/5/6 -> Q 415/423/431/439, W 93/85/77/69. Rough model puts
+  J = 4 at ~10.5k/pass, Q 423 (~+1-2 % over J = 5). ~30 min count sweep on deltas; also K < W.
+- **Fan-out rank heuristic (P3-3, speculative).** Reuse each v_p across outputs and minimise the
+  per-block rank of the u-coefficients (greedy over the nullspace): polynomial, targets the
+  non-MQ (+m) part of the gap. Follow-up, not needed for the build.
 
 ## Scale-up risk of the near-LB direction (for the record)
 The exact / bilinear methods are exponential (SAT dies at n=6; bilinear probe 2^t per output);
