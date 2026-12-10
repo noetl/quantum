@@ -230,7 +230,7 @@ def timeline(o: GuOptions = GuOptions()) -> list[dict]:
     eu_trans = W + 1 + PRIM["minv"][1] + PRIM["mul"][1]
     phases = [
         ("BM", base, BM_TRANSIENT),
-        ("BM_rev (trick)", base, 12 + PRIM["inv"][1] + 12 + 1 if o.bm_rev_trick else BM_TRANSIENT),
+        ("BM_rev (trick)", base, GU3["bm_rev_transient"] if o.bm_rev_trick else BM_TRANSIENT),
         ("normalize", base, W + PRIM["inv"][1] + PRIM["mul"][1]),
         ("evaluator", base, 1 + PRIM["mul"][1]),
         ("euclid_prep", base + ring_extra + eu_regs, W + PRIM["inv"][1] + PRIM["mul"][1]),
@@ -285,6 +285,24 @@ def summary(o: GuOptions = GuOptions(), R: float = R_TABLE[1]) -> dict:
 RING = 19                  # words per ring (per-shot occupancy max 19 on 2.4e6 shots)
 LEN_AB = 19                # words of A, B
 
+# gu3: gate-level builds (``vqcc/dqi_gu_gates.py``, ``scripts/dqi_gu_gates_check.py``, kickmix on
+# MS-A2).  Every number below is MEASURED from a built circuit (Toffoli-like count, peak qubits
+# beyond the named registers), driven from the classical prototypes shot by shot (registers ==
+# prototype, ancillas |0>, no phase flip).
+GU3 = dict(
+    bm_rev_trick=96_568,      # 70 reverse sf_round(rev_trick=True) rounds, per-round sum == full build
+    bm_rev_transient=55,      # A 12 + inverse 31 + Dl 12 (model said 56)
+    eu_transient=44,          # every Euclid round, both directions (xinv select on masked rounds)
+    eu_transient_readable=56,  # masked rounds with the readable select + masked-M word
+    eu_rev_extra=41,          # reverse round - forward round (w erased by del_and: -1 vs +42)
+    topmask_xinv=91,          # per masked round & direction: 2nd xor-inverse 66 + 2 x 12 + 1
+    topmask_readable=25,      # 2 x 12 (masked M) + 1 (retain bit)
+    pad_map=420,              # one controlled unit-Toeplitz map, 36 words (any H_i)
+    pad_transient=12,
+    toeplitz_transient=13,    # streamed middle-product scratch + multiply ancilla (P(n), R(n))
+    P19=83 * 42, R19=64 * 42,
+)
+
 
 def P_lower(n: int) -> int:
     """Muls of an out-of-place lower-Toeplitz product mod z^n (streamed middle products)."""
@@ -305,6 +323,9 @@ class Gu2Options:
     depth: int = 1                   # push stack (depth 1: 21 overflows / 2.4e6)
     dbits: int = 4                   # signed delta (|delta| <= 3 seen on 2.4e6)
     select: str = "readable"         # "readable": inv 66 + 2 word cswaps (90); "masked": 2 x minv (138)
+    topmask: str = "xinv"            # gu3: even rounds 2..32 mask both top reads (19-word rings are
+                                     # one slot short there); "xinv" | "readable" | "off" (= gu2)
+    rev_extra: int = GU3["eu_rev_extra"]   # gu2 assumed 42
     erase_lambda: bool = True        # erase lam = 1/c after the finalize (xor inverse 66) to free a word
     scan_per_pos: int = 23
     scan_positions: int = NPOS - SKIP
@@ -344,10 +365,21 @@ def euclid2_windows(r: int, mslack: int) -> tuple[int, int]:
     return fw, vfw
 
 
+def topmask_round(r: int, mslack: int = 0) -> bool:
+    """Even rounds 2..32 (same rule as ``vqcc.dqi_gu_proto2.topmask_round``)."""
+
+    fw, _ = euclid2_windows(r, mslack)
+    return r % 2 == 0 and r >= 2 and fw >= 1
+
+
 def euclid2_round(r: int, o: Gu2Options, reverse: bool = False) -> int:
+    """Measured (gu3): forward rounds equal this formula exactly; reverse = forward + 41."""
+
     fw, vfw = euclid2_windows(r, o.mslack)
     t = euclid2_fixed(o) + cs(o.ring) + mul(fw + vfw + 1)
-    return t + (mul() if reverse else 0)            # reverse: g0 = M*f0 recomputed
+    if o.topmask != "off" and topmask_round(r, o.mslack):
+        t += GU3["topmask_" + o.topmask]
+    return t + (o.rev_extra if reverse else 0)      # reverse: g0 = M*f0 recomputed, w via del_and
 
 
 def euclid2_rounds(o: Gu2Options, reverse: bool = False) -> int:
@@ -372,22 +404,24 @@ def stages2(o: Gu2Options = Gu2Options()) -> list[dict]:
     rows = [
         ("BM", bm_forward(g1), "exact-measured", "round-4 sf_round x70, unchanged"),
         ("normalize", normalize(), "exact-from-primitives", "inv + 35 muls (MBU in-place scaling)"),
-        ("pad", pad_cost(), "exact-from-primitives", "5 ctrl Toeplitz maps x 35 words x 12; j = D>>2 free"),
+        ("pad", pad_cost(), "measured", "5 ctrl Toeplitz maps x 420 (gu3 gate build; j = D>>2 free)"),
         ("evaluator", evaluator(), "exact-from-primitives", "363 muls: 2 R(35) + 69 (streamed)"),
-        ("euclid", euclid2_rounds(o), "exact-from-primitives",
-         "35 rounds, ring %d, select %s, mslack %d" % (o.ring, o.select, o.mslack)),
-        ("euclid_final", finalize2(o), "exact-from-primitives",
-         "19 + P(19)=%d + R(19)=%d muls%s" % (P_lower(LEN_AB), triangular_muls(LEN_AB),
-                                               " + inv 66 (erase lam)" if o.erase_lambda else "")),
+        ("euclid", euclid2_rounds(o), "measured" if o.topmask != "off" else "exact-from-primitives",
+         "35 rounds, ring %d, select %s, topmask %s, mslack %d (gu3 gate build)" % (
+             o.ring, o.select, o.topmask, o.mslack)),
+        ("euclid_final", finalize2(o), "partly measured",
+         "19 + P(19)=%d + R(19)=%d muls (P, R gate-built)%s" % (
+             P_lower(LEN_AB), triangular_muls(LEN_AB), " + inv 66 (erase lam)" if o.erase_lambda else "")),
         ("scan", o.scan_positions * o.scan_per_pos, "exact-from-primitives",
          "%d positions x %d" % (o.scan_positions, o.scan_per_pos)),
-        ("euclid_final_rev", finalize2(o, True), "exact-from-primitives", "mirror + 17 muls (vg recompute)"),
-        ("euclid_rev", euclid2_rounds(o, True), "exact-from-primitives", "+42 per round (g0 recompute)"),
+        ("euclid_final_rev", finalize2(o, True), "partly measured", "mirror + 17 muls (vg recompute)"),
+        ("euclid_rev", euclid2_rounds(o, True), "measured" if o.topmask != "off" else "exact-from-primitives",
+         "+%d per round (g0 recompute; gu3 gate build)" % o.rev_extra),
         ("evaluator_rev", evaluator(), "exact-from-primitives", "inverse circuit"),
-        ("pad_rev", pad_cost(), "exact-from-primitives", "inverse circuit"),
+        ("pad_rev", pad_cost(), "measured", "inverse of the built map (same 420 x 5)"),
         ("normalize_rev", normalize(), "exact-from-primitives", "inverse circuit"),
-        ("BM_rev", bm_reverse(g1), "estimate" if o.bm_rev_trick else "exact-measured",
-         "measured rounds, discrepancy recompute -> inv+mul (unbuilt)" if o.bm_rev_trick else "round-4"),
+        ("BM_rev", bm_reverse(g1), "measured" if o.bm_rev_trick else "exact-measured",
+         "sf_round(rev_trick) x70, gu3 gate build == gu1 formula" if o.bm_rev_trick else "round-4"),
     ]
     return [dict(stage=s, T=t, basis=b, note=n) for s, t, b, n in rows]
 
@@ -400,15 +434,17 @@ def timeline2(o: Gu2Options = Gu2Options()) -> list[dict]:
     eu_regs = o.depth * W + o.dbits
     eu_trans = W + PRIM["inv"][1] + 1 + PRIM["mul"][1] if o.select == "readable" else \
         W + 1 + PRIM["minv"][1] + PRIM["mul"][1]
+    if o.select == "readable" and o.topmask != "off":
+        eu_trans = GU3["eu_transient_readable" if o.topmask == "readable" else "eu_transient"]
     # finalize/scan: B (19) + A (19) + c (1) [+ lam] in 2 rings; overflow words beyond the rings
     held = 2 * LEN_AB + 1 + (0 if o.erase_lambda else 1)
     ab_extra = max(0, held - 2 * o.ring) * W
     phases = [
         ("BM", base, BM_TRANSIENT),
-        ("BM_rev (trick)", base, 12 + PRIM["inv"][1] + 12 + 1 if o.bm_rev_trick else BM_TRANSIENT),
+        ("BM_rev (trick)", base, GU3["bm_rev_transient"] if o.bm_rev_trick else BM_TRANSIENT),
         ("normalize", base, W + PRIM["inv"][1] + PRIM["mul"][1]),
-        ("pad", base, W),
-        ("evaluator", base, o.evaluator_transient),
+        ("pad", base, GU3["pad_transient"]),
+        ("evaluator", base, o.evaluator_transient),      # == GU3 toeplitz_transient (13)
         ("euclid", base + ring_extra + eu_regs, eu_trans),
         ("euclid_final", base + ring_extra + eu_regs + ab_extra,
          max(W + PRIM["mul"][1], PRIM["xinv"][1] + 1)),

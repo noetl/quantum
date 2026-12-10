@@ -14,7 +14,9 @@ physical qubits.  The script checks that
    coefficients of a shot may share a slot, and the ring-to-ring swap pairing (ring-1 slot s <->
    ring-2 slot s - r) maps g_e <-> f_e and vf_e <-> vg_e;
 4. at the end of the forward Euclid the slots it frees are zero (g = 0, vg_1..17 erased), and A
-   fits in the freed slots plus the overflow words.
+   fits in the freed slots plus the overflow words;
+5. (gu3) every static-window READ of a ring slot sees only its own polynomial (``ring_read``;
+   needs the even-round top mask, ``vqcc.dqi_gu_proto2.topmask_round``).
 
 It reports the exact peak qubit count (registers + the phase's measured primitive transient).
 The reverse pass applies the same gate sequence backwards on the same map, so it has the same
@@ -36,7 +38,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from vqcc.dqi_decoder_model import Field, Params  # noqa: E402
-from vqcc.dqi_gu_model import (BM_TRANSIENT, PRIM, Gu2Options, NSYN, T_ERR, W,  # noqa: E402
+from vqcc.dqi_gu_model import (BM_TRANSIENT, GU3, PRIM, Gu2Options, NSYN, T_ERR, W,  # noqa: E402
                                base_registers, GuOptions)
 
 LEN_AB = 19
@@ -97,6 +99,8 @@ def phases(o: Gu2Options, ring1, ring2, ab_extra):
     base = S + sig + Bt + bm
     eu = [f"eustack{i}" for i in range(o.depth)] + ["delta"]
     sel = W + PRIM["inv"][1] + 1 + PRIM["mul"][1]       # alpha, inverse handle, w, mul ancilla
+    if o.topmask != "off":                               # gu3: measured on the gate-level round
+        sel = GU3["eu_transient_readable" if o.topmask == "readable" else "eu_transient"]
     lo = S[:T_ERR]
     # finalize / scan roles: ring 1 holds B (19); ring 2 slot 0 = c, slots 1..18 + Y = A
     A_words = ring2[1:] + ab_extra
@@ -114,7 +118,7 @@ def phases(o: Gu2Options, ring1, ring2, ab_extra):
          max(W + PRIM["mul"][1], PRIM["xinv"][1] + 1)),
         ("scan", {"Omega^": lo, "B": ring1, "c": ring2[:1], "A": A_words, "sigma^": sig, "Bt": Bt,
                   "bm": bm, "eu": eu}, o.scan_transient),
-        ("BM_rev (trick)", {"S": S, "lam": sig, "Bt": Bt, "bm": bm}, 12 + PRIM["inv"][1] + 12 + 1),
+        ("BM_rev (trick)", {"S": S, "lam": sig, "Bt": Bt, "bm": bm}, GU3["bm_rev_transient"]),
     ], base
 
 
@@ -155,7 +159,11 @@ def ring_check(o: Gu2Options, shots: int, seed: int):
         if (s1 > 1).any() or (s2 > 1).any():
             errors.append(f"round {r} {stage}: slot collision in {int((s1 > 1).any(1).sum() + (s2 > 1).any(1).sum())} shots")
 
-    eu = euclid2(g, E, O, Euclid2Options(depth=o.depth, dbits=o.dbits, slack=o.mslack, ring=R), hook=place)
+    eu = euclid2(g, E, O, Euclid2Options(depth=o.depth, dbits=o.dbits, slack=o.mslack, ring=R,
+                                         topmask=o.topmask != "off"), hook=place)
+    # gu3: a static-window read must never hit the other polynomial of its ring
+    if eu["ring_read"].any():
+        errors.append(f"static-window read hits the other polynomial in {int(eu['ring_read'].sum())} shots")
     # swap pairing: ring-1 slot of g_e / vf_e minus ring-2 slot of f_e / vg_e == r (mod R), all e, r
     for r in range(o.rounds):
         for e in range(R):

@@ -729,9 +729,18 @@ class _Builder:
             b.iadd((1 << len(dreg)) - 1, target=dreg, control=f)
             b.x(f)
 
-    def sf_round(self, r, lam, bt, dreg, stack, forward: bool):
+    def sf_round(self, r, lam, bt, dreg, stack, forward: bool, rev_trick: bool = False):
         """One slot-free BM round (forward) or its exact inverse (reverse); ``bt`` is the window
-        BEFORE the end-of-round shift.  Register-level model: vqcc.dqi_slotfree_model."""
+        BEFORE the end-of-round shift.  Register-level model: vqcc.dqi_slotfree_model.
+
+        ``rev_trick`` (reverse only, gu3; off by default so every existing circuit is unchanged):
+        when the discrepancy re-convolution costs more than an inverse plus one multiply
+        ((dwin+1) * mul > inv + mul, i.e. from round 2 on), the reverse round erases A = Delta *
+        Lam_0 without recomputing Delta from the syndromes: h = 1/Lam_0 (readable, in place),
+        Dl = A * h (= Delta, one multiply), A erased by MBU against Dl * Lam_0 (bilinear fix-up),
+        Dl erased by MBU against its syndrome convolution (bilinear fix-ups), h deleted.  Needs
+        Lam_0 != 0, which holds on every round (Lam_0 starts at 1 and a replace scales it by
+        1/alpha, alpha != 0)."""
 
         from vqcc.dqi_slotfree_model import dgeom, dwin, swin, uwin
 
@@ -806,6 +815,18 @@ class _Builder:
         b.flip_if_less_than(dreg, DOFF - 1, target=s)
         self.sf_free_zero(s)
         dl = self.alloc(d)
+        if rev_trick and self.sf_rev_trick_pays(len(dpairs)):
+            h, tok = self.inv.init(lam[0], in_place=True, readable=True)
+            self.mul(A, h, dl)  # Dl = A / Lam_0 = Delta
+            bits = b.alloc_bits(d)
+            b.hmr(A, bits)
+            b.gf2_phase_by_product(dl, lam[0], mask=bits, field=self.field)  # A == Dl * Lam_0
+            b.free(bits)
+            b.free(A)
+            self.mbu_sum(dl, dpairs)  # Dl == sum Lam_i S_(r-i); Lam_0 readable while h lives
+            b.free(dl)
+            self.inv.delete(lam[0], tok)
+            return
         self.mul_acc(dpairs, dl)
         bits = b.alloc_bits(d)
         b.hmr(A, bits)
@@ -814,6 +835,14 @@ class _Builder:
         b.free(A)
         self.mbu_sum(dl, dpairs)
         b.free(dl)
+
+    def sf_rev_trick_pays(self, nconv: int) -> bool:
+        """The gu3 reverse trick replaces ``nconv`` discrepancy multiplies by one inverse and one
+        multiply; use it only where that is cheaper (42 * nconv > 66 + 42)."""
+
+        from vqcc.dqi_gu_model import PRIM
+
+        return nconv * PRIM["mul"][0] > PRIM["inv"][0] + PRIM["mul"][0]
 
     # -- in-place Omega ------------------------------------------------------------------
     def rescale(self, sk, c, cinv, tmp):

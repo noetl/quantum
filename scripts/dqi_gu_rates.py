@@ -99,6 +99,8 @@ def main():
     ap.add_argument("--proto", type=int, choices=(1, 2), default=2)
     ap.add_argument("--swap", choices=("ring", "window"), default="ring", help="proto 2 only")
     ap.add_argument("--ring", type=int, default=19, help="proto 2 only: words per ring")
+    ap.add_argument("--topmask", type=int, nargs="+", default=[1],
+                    help="proto 2 only: mask the even-round top reads (gu3; 0 = gu2 as built)")
     args = ap.parse_args()
     _PROBS = weight_probs(Params())
     if args.slack is None:
@@ -107,8 +109,8 @@ def main():
         opts = [proto1.EuclidOptions(depth=d, theta=th, slack=s)
                 for d in args.depth for th in args.theta for s in args.slack]
     else:
-        opts = [proto2.Euclid2Options(depth=d, slack=s, swap=args.swap, ring=args.ring)
-                for d in args.depth for s in args.slack]
+        opts = [proto2.Euclid2Options(depth=d, slack=s, swap=args.swap, ring=args.ring, topmask=bool(tm))
+                for d in args.depth for s in args.slack for tm in args.topmask]
     n = args.shots // args.chunk
     tasks = [(args.seed + i, args.chunk, opts, args.proto) for i in range(n)]
     t0 = time.time()

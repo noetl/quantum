@@ -19,7 +19,9 @@ from vqcc.dqi_gu_model import (CURRENT, NUM, PAPER, R_TABLE, GuOptions, Gu2Optio
                                rate_R, ratio, summary, summary2)
 
 # gu2 failure rate (scripts/dqi_gu_rates.py --proto 2, 2.4e6 shots, depth 1): 66 BM dirty + 21
-# stack overflows = 87 -> 3.71 expected failures per 102,400 verifier shots.
+# stack overflows = 87 -> 3.71 expected failures per 102,400 verifier shots.  gu3 rerun with the
+# new ``ring_read`` class and the even-round top mask (same seeds): unchanged, 87 (the 6 ring_read
+# shots of the 2e6 run are all stack overflows already).
 GU2_EXPECTED = 87 * 102_400 / 2_400_000
 
 # measured failure rates (scripts/dqi_gu_rates.py, 4e5 shots): BM 9 / 4e5 (dirty), Euclid with

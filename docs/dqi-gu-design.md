@@ -172,3 +172,61 @@ only division is by Ê and Ê₀ = 1.
   - finalize: 1,807;
   - scan: 1,787 + 36 = **1,823**, which is the peak with gu1's 36-qubit scan transient;
   - BM reverse: 1,779.
+
+## gu3: gate-level builds (kickmix), measured
+
+Code: `vqcc/dqi_gu_gates.py` (builders and prototype-driven checks), `scripts/dqi_gu_gates_check.py`
+(the MS-A2 run), `tests/test_dqi_gu3.py`. In `vqcc/dqi_circuit.py`, `sf_round(..., rev_trick=True)`
+is opt-in; every existing circuit is unchanged. Each build is driven shot by shot from the classical
+prototypes. The checks are: registers equal the prototype's next or previous state, every ancilla
+is |0>, and no shot has a phase flip. A corrupted input is the negative control.
+
+| item | model (gu2) | measured (gu3) | check |
+|---|---|---|---|
+| BM reverse with the discrepancy trick (70 rounds) | 96,568 (estimate) | **96,568**; transient 55 (model 56) | full 70-round reverse from the final forward state back to the initial state, 8,192 verifier-weight shots: 0 wrong, dirty or phase |
+| Euclid forward, 35 rounds | 39,816 | **41,272** (+1,456 for the top mask) | every round, the 35-round chain and the forward+reverse chain on 39,997 shots: clean |
+| Euclid reverse, 35 rounds | 41,286 (+42/round) | **42,707** (+41/round + mask) | as above |
+| Euclid transient | 45 | **44** | |
+| pad, one controlled map | 420 | **420** for every H_i; transient 12 | 2,048+ shots vs polymul |
+| finalize P(19) / R(19) | 83 / 64 multiplies | **83 / 64** (3,486 / 2,688 T); transient 13 | n = 2, 5, 9, 19 vs polymul / series_div |
+
+**Design bug found by the gate build: ring reads on even rounds.** The 19-word rings hold every
+coefficient: per-shot occupancy is at most 19, as gu2 checked. But the *static* windows read one
+slot too many on even rounds:
+- The g-update reads f_e for e = 1..fw with fw = 17 − r/2. Ring-2 slot fw holds either f_fw or
+  vg_(18−fw); vg's extent reaches r/2 + 1.
+- Likewise ring-1 slot r−1−vfw holds vf_vfw or g_(18−vfw).
+
+Reading the other polynomial's coefficient corrupts g or vg. Without a fix, 7,758 of 2e6 shots
+fail (400 per 102,400). R = 20 removes it, but costs +24 qubits.
+
+**Fix: top mask.** Over 640k even-round updates, the post-swap δ is 0 whenever the top coefficient
+belongs to f or vf, and −2 whenever the slot holds the other polynomial. So on even rounds 2..32,
+both top multiplies are masked by (δ_post ≥ 0):
+- δ is negated before the update on those rounds;
+- the retain bit becomes sign(δ_post) ∧ ¬w, which costs 1 Toffoli;
+- each masked operand c ∧ M costs 12 Toffoli and is erased by measurement.
+
+On masked rounds the readable inverse handle (30 qubits) plus the masked-M word would add 12 qubits
+to the peak. So those rounds instead select with an xor-inverse (19-qubit transient only), at the
+cost of a second xor-inverse to clear it: +91 Toffoli per masked round per direction, and no qubits.
+The alternative (readable + masked word) costs +25 Toffoli but Q 1,831, which gives 12.87x instead
+of 12.92x.
+
+In the prototype, every read that still hits the other polynomial is the new failure class
+`ring_read`. With the mask it is 0 on 4e5 shots. On 2e6 shots it is 6, all of them shots that
+already fail as stack overflows. So any_fail is unchanged: 87 in 2.4e6, or 3.71 expected per
+102,400.
+
+**Projection** (`summary2()`, all Euclid, BM-reverse and pad numbers measured): T **472,048**, Q **1,823**:
+
+| R | ratio | geomean |
+|---|---|---|
+| R(3) | 12.92x | 8.949 |
+| R(expected 3.71) | 12.89x | |
+
+The gate is ≥ 12.2x, which means T ≤ 482,888 at Q 1,855. Still unbuilt:
+- the evaluator's cross block (its streamed unit is the gate-built Toeplitz class);
+- normalize;
+- the scan, whose 36-qubit transient is the Q peak;
+- the finalize's scalar steps.

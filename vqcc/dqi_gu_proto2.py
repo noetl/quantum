@@ -60,6 +60,8 @@ class Euclid2Options:
     swap: str = "ring"         # "ring": swap all R slot pairs of the two rings (no swap window);
                                # "window": gu1-style rem/cof swap windows (checked with slack)
     ring: int = 19             # words per ring (g/vf and f/vg); per-shot occupancy is checked
+    topmask: bool = True       # gu3: on even rounds 2..32 the top f read (e = fw) is masked by
+                               # (post-swap delta >= 0); see ``topmask_round``
 
 
 def windows2(r: int, slack: int) -> dict:
@@ -71,6 +73,21 @@ def windows2(r: int, slack: int) -> dict:
 
     return {"f": min(17, 17 - (r + 1) // 2 + slack), "vf": min(LEN_AB, r // 2 + slack),
             "rem": min(17, 17 - r // 2 + slack), "cof": min(LEN_AB, r // 2 + 1 + slack)}
+
+
+def topmask_round(r: int, slack: int = 0) -> bool:
+    """gu3 (found by the gate-level build): with static windows a ring of 19 words is one slot
+    short on even rounds.  The f window (0..fw, fw = 17 - r/2) and vg's extent (up to r/2 + 1)
+    need 20 slots, so ring-2 slot fw holds either f_fw or vg_(18-fw) (never both: per-shot
+    occupancy <= 19).  Reading it as f_fw adds M * vg_(18-fw) to g_fw (3.9e-3 of shots).  The
+    mirror case: ring-1 slot r-1-vfw (vfw = r/2) holds vf_vfw or g_(18-vfw) (2.1e-3 of shots).
+    Measured on 640k even-round updates: the post-swap delta is 0 whenever f_fw or vf_vfw is
+    nonzero, and -2 whenever the slot holds the other polynomial, so both top multiplies are
+    masked by (post-swap delta >= 0) (``vqcc.dqi_gu_gates``: 2 x 12 Toffoli for the masked M,
+    1 for the retain bit).  Any read that still hits the other polynomial is ``ring_read``."""
+
+    fw = min(17, 17 - (r + 1) // 2 + slack)
+    return r % 2 == 0 and r >= 2 and fw >= 1
 
 
 def trace(g: GF, a: np.ndarray) -> np.ndarray:
@@ -122,10 +139,12 @@ def pad(g: GF, sig: np.ndarray, nu: np.ndarray, H: list[np.ndarray]) -> tuple[np
 
 
 def euclid2(g: GF, E: np.ndarray, O: np.ndarray, o: Euclid2Options, rec: dict | None = None,
-            hook=None) -> dict:
+            hook=None, snap: list | None = None) -> dict:
     """Normal-orientation divsteps on (E, O), N rounds, every round shifts.  ``hook(r, stage,
     f, g, vf, vg)`` (optional) sees the state after the swap ("swap"), after the update
-    ("update") and after the shift ("shift") of every round."""
+    ("update") and after the shift ("shift") of every round.  ``snap`` (optional list) receives
+    the full register state ``dict(f, g, vf, vg, delta, stack)`` at the start of every round and
+    after the last one (``rounds + 1`` entries; the gate-level round checks of gu3 use it)."""
 
     Ns = E.shape[0]
     W = 40
@@ -140,14 +159,21 @@ def euclid2(g: GF, E: np.ndarray, O: np.ndarray, o: Euclid2Options, rec: dict | 
     lo, hi = -(1 << (o.dbits - 1)), (1 << (o.dbits - 1)) - 1
     stack = np.zeros((Ns, o.depth), np.int64)
     bad = {k: np.zeros(Ns, bool) for k in
-           ("inv_fail", "g0_mbu", "alpha_mbu", "w_mbu", "dwrap", "win_exceed", "ring_overlap")}
+           ("inv_fail", "g0_mbu", "alpha_mbu", "w_mbu", "dwrap", "win_exceed", "ring_overlap",
+            "ring_read")}
     nzpush = np.zeros(Ns, np.int64)
     term = np.full(Ns, -1)
     ext = {k: np.full(o.rounds, -1) for k in
            ("f", "vf", "rem", "cof", "ring1", "ring2", "cross", "g_after", "vf_after", "f_after",
                      "vg_after")}
     dmax = 0
+    def _snap():
+        if snap is not None:
+            snap.append(dict(f=f_.copy(), g=g_.copy(), vf=vf.copy(), vg=vg.copy(),
+                             delta=delta.copy(), stack=stack.copy()))
+
     for r in range(o.rounds):
+        _snap()
         live = (g_ != 0).any(axis=1)
         term = np.where((term < 0) & ~live, r, term)
         alpha = g.mul(g_[:, 0], vg[:, 0])
@@ -172,6 +198,28 @@ def euclid2(g: GF, E: np.ndarray, O: np.ndarray, o: Euclid2Options, rec: dict | 
         if hook is not None:
             hook(r, "swap", f_, g_, vf, vg)
         nz = M != 0
+        # static-window reads on the rings (ring 2 slot e = f_e or vg_(R-1-e); ring 1 slot
+        # r-1-e = vf_e or g_(R-1-e)): a read slot must not hold the other polynomial
+        R_ = o.ring
+        rr = np.zeros(Ns, bool)
+        masked = o.topmask and topmask_round(r, o.slack)
+        for e in range(1, wd["f"] + 1):
+            other = vg[:, R_ - 1 - e] if 0 <= R_ - 1 - e < W else 0
+            if masked and e == wd["f"]:
+                use = delta >= 0
+                rr |= ~use & (f_[:, e] != 0)                 # masked away a real f_fw
+                rr |= use & (f_[:, e] == 0) & (other != 0)
+            else:
+                rr |= (f_[:, e] == 0) & (other != 0)
+        for e in range(0, wd["vf"] + 1):
+            other = g_[:, R_ - 1 - e] if 0 <= R_ - 1 - e < W else 0
+            if masked and e == wd["vf"]:
+                use = delta >= 0
+                rr |= ~use & (vf[:, e] != 0)
+                rr |= use & (vf[:, e] == 0) & (other != 0)
+            else:
+                rr |= (vf[:, e] == 0) & (other != 0)
+        bad["ring_read"] |= nz & rr
         hf, hvf = highest(f_), highest(vf)
         ext["f"][r] = max(ext["f"][r], int(np.where(nz, hf, -1).max()))
         ext["vf"][r] = max(ext["vf"][r], int(np.where(nz, hvf, -1).max()))
@@ -212,6 +260,7 @@ def euclid2(g: GF, E: np.ndarray, O: np.ndarray, o: Euclid2Options, rec: dict | 
         bad["ring_overlap"] |= (hg + 1 + hvf + 1 > o.ring) | (hf + 1 + hvg + 1 > o.ring)
         ext["ring1"][r] = max(ext["ring1"][r], int((hg + 1 + hvf + 1).max()))
         ext["ring2"][r] = max(ext["ring2"][r], int((hf + 1 + hvg + 1).max()))
+    _snap()
     live = (g_ != 0).any(axis=1)
     term = np.where((term < 0) & ~live, o.rounds, term)
     not_done = live | (f_[:, 1:] != 0).any(axis=1)
@@ -295,6 +344,7 @@ def run(f: Field, S, pos, w, val, eo: Euclid2Options = Euclid2Options(),
                pad_bad=gate & pad_bad, upper_nonzero=gate & ~upper_zero,
                eu_not_done=gate & eu["not_done"], stack_overflow=gate & eu["stack_overflow"],
                win_exceed=gate & eu["win_exceed"], ring_overlap=gate & eu["ring_overlap"],
+               ring_read=gate & eu["ring_read"],
                dwrap=gate & eu["dwrap"],
                inv_fail=gate & eu["inv_fail"], g0_mbu=gate & eu["g0_mbu"],
                alpha_mbu=gate & eu["alpha_mbu"], w_mbu=gate & eu["w_mbu"],
@@ -306,7 +356,7 @@ def run(f: Field, S, pos, w, val, eo: Euclid2Options = Euclid2Options(),
 
 
 FAIL_CLASSES = ("bm_dirty", "bm_wrong", "pad_bad", "upper_nonzero", "eu_not_done", "stack_overflow",
-                "win_exceed", "ring_overlap", "dwrap", "inv_fail", "g0_mbu", "alpha_mbu", "w_mbu", "lam_bad",
+                "win_exceed", "ring_overlap", "ring_read", "dwrap", "inv_fail", "g0_mbu", "alpha_mbu", "w_mbu", "lam_bad",
                 "vg_bad", "ug_bad", "deg_bad", "vscale_bad", "recon_bad", "bez_bad", "val_bad",
                 "forney_bad", "spurious_root")
 
