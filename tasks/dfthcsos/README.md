@@ -19,7 +19,7 @@ error_2 <= 20 mHa`, `Lambda > 49.0`, `E_gap > 3.914898`.
 ## Headline result: 5.0008x: C36 + lambda_eff refit (G94)
 
 **Local result (official verifier on MS-A2, 2026-12-07); merged in PR #72 (main `f186fd7`) and submitted
-as Kaggle submission 12 (ref 59539864, public 8.63976).** The C=36 table of the previous
+as Kaggle submission 12 (ref 59539864, public 8.63976) and again in submission 13 (ref 59641366, public 8.96197).** The C=36 table of the previous
 headline with its weights `W`, identity offsets `H2_I` and one-body words refitted to lower
 lambda_eff; the two-body angle words, the shape (13,129,36), brot 8 and so the circuits' cost are
 unchanged. `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2` all PASS with identical

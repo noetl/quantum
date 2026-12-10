@@ -86,7 +86,7 @@ still decides. No score from a later pass is claimed here.
    aggregate residual stays open until a leaderboard return or the hosted
    metric is available.
 6. Submissions follow the owner's standing approval and its conditions (see
-   `HANDOVER.md`). Submission status: the account has 20 submissions (best 21.37712, Kaggle). The 8 October submissions were made by Dimitri outside this repo; the 12 December submissions are this repo's original-generator circuits, listed under "Kaggle submissions" in <https://github.com/noetl/quantum/wiki/Status>. The Track A and Track B packages have not been submitted.
+   `HANDOVER.md`). Submission status: the account has 21 submissions (best 21.37712, Kaggle). The 8 October submissions were made by Dimitri outside this repo; the 13 December submissions are this repo's original-generator circuits, listed under "Kaggle submissions" in <https://github.com/noetl/quantum/wiki/Status>. The Track A and Track B packages have not been submitted.
 
 ## What is already settled, so it is not next
 
