@@ -245,24 +245,31 @@ def _shared_step(res: dict, leaves: list, b: int, num_addresses: int, rng, tries
             coef[rng.integers(space.shape[0])] = 1
         cands.append((coef @ space) & 1)
     for beta in cands:
-        xs = []
+        # R + beta c^T = R (I + x c^T) with R x = beta loses one rank iff c.x = 1 and c is in
+        # the row space of R (c orthogonal to ker R); otherwise the rank is unchanged
+        blocks = []
         for h in leaves:
             r = res[h]
             v = r.shape[0]
             x = solve(r, beta[:v])
-            xs.append(x)
-        a_rows = np.array([x for x in xs if x is not None and x.any()], dtype=np.uint8)
-        if a_rows.shape[0] == 0:
+            if x is None or not x.any():
+                continue
+            ker = nullspace(r)
+            rows = np.concatenate([x[None, :], ker], axis=0) if ker.size else x[None, :]
+            rhs = np.zeros(rows.shape[0], dtype=np.uint8)
+            rhs[0] = 1
+            blocks.append((rows, rhs))
+        if not blocks:
             continue
-        c = solve(a_rows, np.ones(a_rows.shape[0], dtype=np.uint8))
-        if c is None:
-            # greedy: satisfy a maximal prefix
-            keep = []
-            for i in range(a_rows.shape[0]):
-                trial = solve(a_rows[keep + [i]], np.ones(len(keep) + 1, dtype=np.uint8))
-                if trial is not None:
-                    keep.append(i)
-                    c = trial
+        c = None
+        acc_rows = np.zeros((0, m), dtype=np.uint8)
+        acc_rhs = np.zeros(0, dtype=np.uint8)
+        for rows, rhs in blocks:  # greedy: satisfy as many leaves as possible
+            t_rows = np.concatenate([acc_rows, rows], axis=0)
+            t_rhs = np.concatenate([acc_rhs, rhs])
+            trial = solve(t_rows, t_rhs)
+            if trial is not None:
+                acc_rows, acc_rhs, c = t_rows, t_rhs, trial
         if c is None or not c.any():
             continue
         gain = 0
@@ -277,7 +284,8 @@ def _shared_step(res: dict, leaves: list, b: int, num_addresses: int, rng, tries
 
 
 def plan(table, brot: int, b: int, sel_bits: int | None = None, *, share: bool = True,
-         seed: int = 0, max_share_depth: int | None = None) -> CpPlan:
+         seed: int = 0, max_share_depth: int | None = None, tries: int = 4, passes: int = 1,
+         order: str = "top") -> CpPlan:
     """Plan the cached-product loader of ``table`` (``(L, J)`` words of ``brot`` bits)."""
 
     bits = table_bits(table, brot)
@@ -297,15 +305,19 @@ def plan(table, brot: int, b: int, sel_bits: int | None = None, *, share: bool =
     shared_terms = 0
     if share:
         top = a if max_share_depth is None else min(a, max_share_depth)
-        for d in range(0, top + 1):
-            for pfx in range(1 << d):
+        depths = list(range(0, top + 1))
+        if order == "bottom":
+            depths = depths[::-1]
+        sweep = [(d, pfx) for _ in range(passes) for d in depths for pfx in range(1 << d)]
+        for d, pfx in sweep:
+            if True:
                 leaves = _leaves(d, pfx, a, b, num_addresses)
                 if not leaves:
                     continue
                 ctl = _node_has_ctl(d, pfx, a, b, num_addresses)
                 terms = []
                 while True:
-                    step = _shared_step(res, leaves, b, num_addresses, rng)
+                    step = _shared_step(res, leaves, b, num_addresses, rng, tries)
                     if step is None:
                         break
                     beta, c, gain, is_one = step
@@ -319,7 +331,7 @@ def plan(table, brot: int, b: int, sel_bits: int | None = None, *, share: bool =
                     shared_cost += cost
                     shared_terms += 1
                 if terms:
-                    p.node_terms[(d, pfx)] = terms
+                    p.node_terms.setdefault((d, pfx), []).extend(terms)
     leaf_cost = 0
     for h, r in res.items():
         G, C = cr_decompose(r)
