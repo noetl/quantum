@@ -39,6 +39,8 @@ PRIM = {
     "cmp6": (5, 5), "cmp6c": (6, 6), "cinc6": (7, 5),
     "cmp7": (6, 6), "cmp7c": (7, 7), "cinc7": (8, 6),
     "cswap": (12, 0),           # controlled swap of a 12-bit word
+    # gu2 (tests/test_dqi_gu2.py, kickmix): controlled / plain increment of the 4-bit delta
+    "cinc4": (5, 3), "inc4": (2, 3),
 }
 BM_FWD_MEASURED = 146_372      # round-4 sf_round, 70 rounds, kickmix count (== formula below)
 BM_REV_MEASURED = 146_302
@@ -251,7 +253,8 @@ def rate_R(failures: int, shots: int = 102_400) -> float:
     return math.log(2) / -math.log(0.5 + 2 * math.sqrt(eps))
 
 
-R_TABLE = {0: 1.19126, 1: 1.19673, 2: 1.20139, 5: 1.21311, 7: 1.21985, 10: 1.2290}
+R_TABLE = {0: 1.19126, 1: 1.19673, 2: 1.20139, 3: 1.205584, 4: 1.209464, 5: 1.21311, 6: 1.21664,
+           7: 1.21985, 10: 1.2290}
 
 
 def ratio(Q: int, T: float, R: float) -> float:
@@ -269,3 +272,154 @@ def summary(o: GuOptions = GuOptions(), R: float = R_TABLE[1]) -> dict:
     r = ratio(Q, T, R)
     return dict(Q=Q, T=T, R=R, ratio=r, geomean=geomean(r), stages=st, timeline=timeline(o),
                 breakeven_T_at_Q=NUM / (CURRENT["R"] * CURRENT["Q"] ** 2 * CURRENT["T"]))
+
+
+# ================================================================ gu2 design
+#
+# Padded normal-orientation Euclid (``vqcc/dqi_gu_proto2.py``, ``docs/dqi-gu-design.md`` "gu2").
+# Basis labels:  ``exact-measured``          the stage itself was built and counted with kickmix;
+#                ``exact-from-primitives``   exact count of kickmix-measured primitives for a fully
+#                                            specified gate sequence (not yet built as one circuit);
+#                ``estimate``                some step is a design estimate (named in the note).
+
+RING = 19                  # words per ring (per-shot occupancy max 19 on 2.4e6 shots)
+LEN_AB = 19                # words of A, B
+
+
+def P_lower(n: int) -> int:
+    """Muls of an out-of-place lower-Toeplitz product mod z^n (streamed middle products)."""
+
+    if n <= 1:
+        return n
+    a, b = (n + 1) // 2, n // 2
+    return P_lower(a) + P_lower(b) + n - 1
+
+
+@dataclasses.dataclass(frozen=True)
+class Gu2Options:
+    bm: SlotFreeOptions = SlotFreeOptions()
+    bm_rev_trick: bool = True
+    rounds: int = 35
+    mslack: int = 0                  # mul windows (f, vf) over the generic extents
+    ring: int = RING
+    depth: int = 1                   # push stack (depth 1: 21 overflows / 2.4e6)
+    dbits: int = 4                   # signed delta (|delta| <= 3 seen on 2.4e6)
+    select: str = "readable"         # "readable": inv 66 + 2 word cswaps (90); "masked": 2 x minv (138)
+    erase_lambda: bool = True        # erase lam = 1/c after the finalize (xor inverse 66) to free a word
+    scan_per_pos: int = 23
+    scan_positions: int = NPOS - SKIP
+    scan_transient: int = 2 * W + PRIM["zt"][1] + 1   # gu1's assumption (values in fresh words)
+    evaluator_transient: int = W + PRIM["mul"][1]     # streamed middle product: scratch word + mul ancilla
+
+
+def pad_cost() -> int:
+    """sigma^ = sigma * h_j: 5 controlled in-place unit lower-Toeplitz maps by classical H_i (one
+    per bit of j = D >> 2, free), each word sigma_t (t = 1..35) gets ctrl * l_t (l_t linear,
+    formed in a scratch word by CNOTs): 12 Toffoli per word."""
+
+    return 5 * T_ERR * W
+
+
+def select_cost(o: Gu2Options) -> int:
+    if o.select == "readable":
+        return PRIM["inv"][0] + 2 * cs()           # 90
+    return 2 * PRIM["minv"][0]                     # 138
+
+
+def euclid2_fixed(o: Gu2Options) -> int:
+    """alpha = g0*vg0 (mul); zero test of alpha (11) and w = nz & ~s (1 AND; tree MBU-deleted);
+    M = w ? 1/alpha : alpha (select); delta: controlled negate (CNOTs + cinc) and +1 (inc);
+    push (cswap per stack entry); w erased against (vf0 != 0) (zero test 11); alpha erased by MBU
+    (alpha == f0*vf0, bilinear) or pushed; g0 erased by MBU (g0 == M*f0)."""
+
+    b = o.dbits
+    cinc = PRIM["cinc%d" % b][0] if "cinc%d" % b in PRIM else b + 1
+    inc = PRIM["inc%d" % b][0] if "inc%d" % b in PRIM else b - 1
+    return (mul() + PRIM["zt"][0] + 1 + select_cost(o) + cinc + inc + cs(o.depth) + PRIM["zt"][0])
+
+
+def euclid2_windows(r: int, mslack: int) -> tuple[int, int]:
+    fw = min(17, 17 - (r + 1) // 2 + mslack)        # g ^= M f over e = 1..fw (e = 0 by MBU)
+    vfw = min(LEN_AB - 1, r // 2 + mslack)          # vg ^= M vf over e = 0..vfw
+    return fw, vfw
+
+
+def euclid2_round(r: int, o: Gu2Options, reverse: bool = False) -> int:
+    fw, vfw = euclid2_windows(r, o.mslack)
+    t = euclid2_fixed(o) + cs(o.ring) + mul(fw + vfw + 1)
+    return t + (mul() if reverse else 0)            # reverse: g0 = M*f0 recomputed
+
+
+def euclid2_rounds(o: Gu2Options, reverse: bool = False) -> int:
+    return sum(euclid2_round(r, o, reverse) for r in range(o.rounds))
+
+
+def finalize2(o: Gu2Options, reverse: bool = False) -> int:
+    """vg_i = lam*E_i (i = 1..17) erased by MBU (Clifford fix-up vs sigma^; reverse: 17 muls);
+    B = lam*vf (19 muls, MBU erase of vf vs c); lam erased (xor inverse 66, optional);
+    A = B*O mod z^19 (P(19) streamed) then solved in place by E (R(19), unit since E0 = 1)."""
+
+    t = mul(LEN_AB) + mul(P_lower(LEN_AB)) + mul(triangular_muls(LEN_AB))
+    if o.erase_lambda:
+        t += PRIM["inv"][0]
+    if reverse:
+        t += mul(HALF - 1)
+    return t
+
+
+def stages2(o: Gu2Options = Gu2Options()) -> list[dict]:
+    g1 = GuOptions(bm=o.bm, bm_rev_trick=o.bm_rev_trick)
+    rows = [
+        ("BM", bm_forward(g1), "exact-measured", "round-4 sf_round x70, unchanged"),
+        ("normalize", normalize(), "exact-from-primitives", "inv + 35 muls (MBU in-place scaling)"),
+        ("pad", pad_cost(), "exact-from-primitives", "5 ctrl Toeplitz maps x 35 words x 12; j = D>>2 free"),
+        ("evaluator", evaluator(), "exact-from-primitives", "363 muls: 2 R(35) + 69 (streamed)"),
+        ("euclid", euclid2_rounds(o), "exact-from-primitives",
+         "35 rounds, ring %d, select %s, mslack %d" % (o.ring, o.select, o.mslack)),
+        ("euclid_final", finalize2(o), "exact-from-primitives",
+         "19 + P(19)=%d + R(19)=%d muls%s" % (P_lower(LEN_AB), triangular_muls(LEN_AB),
+                                               " + inv 66 (erase lam)" if o.erase_lambda else "")),
+        ("scan", o.scan_positions * o.scan_per_pos, "exact-from-primitives",
+         "%d positions x %d" % (o.scan_positions, o.scan_per_pos)),
+        ("euclid_final_rev", finalize2(o, True), "exact-from-primitives", "mirror + 17 muls (vg recompute)"),
+        ("euclid_rev", euclid2_rounds(o, True), "exact-from-primitives", "+42 per round (g0 recompute)"),
+        ("evaluator_rev", evaluator(), "exact-from-primitives", "inverse circuit"),
+        ("pad_rev", pad_cost(), "exact-from-primitives", "inverse circuit"),
+        ("normalize_rev", normalize(), "exact-from-primitives", "inverse circuit"),
+        ("BM_rev", bm_reverse(g1), "estimate" if o.bm_rev_trick else "exact-measured",
+         "measured rounds, discrepancy recompute -> inv+mul (unbuilt)" if o.bm_rev_trick else "round-4"),
+    ]
+    return [dict(stage=s, T=t, basis=b, note=n) for s, t, b, n in rows]
+
+
+def timeline2(o: Gu2Options = Gu2Options()) -> list[dict]:
+    """Peak qubits per phase (``scripts/dqi_gu_layout.py`` assigns every word and checks it)."""
+
+    base = sum(base_registers(GuOptions(bm=o.bm)).values())
+    ring_extra = max(0, 2 * o.ring - T_ERR) * W
+    eu_regs = o.depth * W + o.dbits
+    eu_trans = W + PRIM["inv"][1] + 1 + PRIM["mul"][1] if o.select == "readable" else \
+        W + 1 + PRIM["minv"][1] + PRIM["mul"][1]
+    # finalize/scan: B (19) + A (19) + c (1) [+ lam] in 2 rings; overflow words beyond the rings
+    held = 2 * LEN_AB + 1 + (0 if o.erase_lambda else 1)
+    ab_extra = max(0, held - 2 * o.ring) * W
+    phases = [
+        ("BM", base, BM_TRANSIENT),
+        ("BM_rev (trick)", base, 12 + PRIM["inv"][1] + 12 + 1 if o.bm_rev_trick else BM_TRANSIENT),
+        ("normalize", base, W + PRIM["inv"][1] + PRIM["mul"][1]),
+        ("pad", base, W),
+        ("evaluator", base, o.evaluator_transient),
+        ("euclid", base + ring_extra + eu_regs, eu_trans),
+        ("euclid_final", base + ring_extra + eu_regs + ab_extra,
+         max(W + PRIM["mul"][1], PRIM["xinv"][1] + 1)),
+        ("scan", base + ring_extra + eu_regs + ab_extra, o.scan_transient),
+    ]
+    return [dict(phase=p, live=l, transient=t, peak=l + t) for p, l, t in phases]
+
+
+def summary2(o: Gu2Options = Gu2Options(), R: float = 1.2055843) -> dict:
+    st = stages2(o)
+    T = sum(s["T"] for s in st)
+    Q = max(p["peak"] for p in timeline2(o))
+    r = ratio(Q, T, R)
+    return dict(Q=Q, T=T, R=R, ratio=r, geomean=geomean(r), stages=st, timeline=timeline2(o))

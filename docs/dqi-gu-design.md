@@ -88,3 +88,87 @@ The cofactor freeze after termination costs nothing. After termination α = 0 an
 - The reverse Euclid round's extra cost (+42) is an estimate.
 - The Euclid prep adder (10 Toffoli) is an estimate.
 - The ring layout is a design claim. The prototype checks the per-round data extents, not a physical ring simulation.
+
+## gu2: padded normal-orientation Euclid (replaces gu1's (d) and its finalize)
+
+Code: `vqcc/dqi_gu_proto2.py` (classical prototype, every erasure identity checked),
+`vqcc/dqi_gu_model.py` (`Gu2Options`, `stages2`, `timeline2`, `summary2`),
+`scripts/dqi_gu_layout.py` (word-level register map, checked on prototype data),
+`scripts/dqi_gu_rates.py --proto 2` (failure rates), `tests/test_dqi_gu2.py`.
+
+**Why gu1 needed a finalize.** gu1 ran divsteps on reversed halves `rev_m(F)`, `rev_m(G)` so that
+the Bezout identity had no power of z.  The data-dependent reversal cost barrels and a normalize
+on the way in. On the way out it cost:
+- a rotation back;
+- the second cofactor via a product and a division by an arbitrary F, which needs a
+  normalization when ν is odd;
+- scaling.
+
+That came to about 17.5k Toffoli per direction.
+
+**Normal orientation, fixed shift count.** Run the low-end divsteps directly on (E, O). E₀ = 1
+because σ₀ = 1. Use N = 35 rounds that all shift. The result is `uE + vO = z^35 c`, and
+`Ψ = v² + z u²` satisfies `Ψ(β) = β^70 c² / σ'(β)` at every root β. The factor β^-70 is a fixed
+per-position constant, so it folds into the scan's trace constant ν_j for free. This needs no
+reversal, rotation or freeze.
+
+**Padding.** The catch is that when ν ≤ 33 (88% of shots) the static-N cofactors have
+valuation 34−ν and degree 35−⌊ν/2⌋. That is up to 26, too wide for a static frame. So pad first:
+`σ̂ = σ·h_j`, with `j = 17 − ⌊ν/2⌋ = D >> 2` (the BM D register ends at 70 − 2ν, so the
+control bits are free). Here `h_j = Π_{bits i of j} H_i`, and H_i is the product of 2^i distinct
+irreducible quadratics `(z²+z+b)/b` with Tr b = 1.
+- h_j has no root in GF(4096). It is squarefree and coprime to σ.
+- So σ̂ has exactly σ's roots in F*, its degree is in {34, 35}, σ̂₀ = 1 and gcd(Ê, Ô) = 1.
+- The evaluator with σ̂ gives `Ω̂ = h_j Ω` of degree ≤ 34, so S_hi is still zero. Forney then
+  gives `e = Ω̂(β)/σ̂'(β)`.
+- Cost: five controlled in-place unit lower-Toeplitz maps with classical H_i, at 12 Toffoli per
+  word over 35 words: 2,100 per direction.
+
+**Round** (35 static rounds; termination at round 34 or 35 for every shot on 2.4e6). Steps:
+1. A ring-wide swap of (f, vf) ↔ (g, vg): 19 word cswaps.
+   - The two rings pair slot s ↔ s−r, consistently for g/f and vf/vg, so no swap windows are
+     needed.
+   - This removes all 764 slack-0 swap-window failures that the gu1-style window check showed.
+2. α = g₀·vg₀ (multiply).
+3. Zero test, and w = nz ∧ ¬s.
+4. Select M = w ? 1/α : α with a readable inverse plus two word cswaps (90).
+   - This is built and simulated at gate level: 66 + 12 + 42 + 12 = 132 Toffoli, including one
+     use.
+   - It is clean on all 4096 × 2 inputs with no phase garbage.
+5. Update g ^= M·f over e = 1..17−⌈r/2⌉; g₀ is erased by MBU.
+6. Update vg ^= M·vf over e = 0..⌊r/2⌋. Slack 0 gave 0 violations on 2.4e6 shots.
+7. Push, or erase α by MBU (α = f₀vf₀).
+8. Update δ: cinc4 + inc4 = 7, measured. δ is 4 bits; |δ| ≤ 3 was seen.
+9. Erase w against vf₀ ≠ 0: zero test, 11.
+
+The fixed part is 174, plus 228 for the swap, plus 17–18 multiplies. The reverse round adds 42
+to recompute g₀.
+
+**Finalize** (all per direction):
+1. Erase the garbage `vg = λÊ` (λ = vg₀ = 1/c by the determinant z^35) by MBU against σ̂. In the
+   reverse direction this costs 17 multiplies.
+2. Compute B = λ·vf: 19 multiplies, with vf erased by MBU against c.
+3. Erase λ with an xor inverse: 66.
+4. Compute A = B·Ô mod z^19 with a streamed product, P(19) = 83, then solve in place by Ê with a
+   unit triangular solve, R(19) = 64.
+   - Each off-diagonal block is a middle product with a rank-(a+b−1) evaluation decomposition.
+   - It is streamed one rank-1 term at a time with one scratch word.
+   - `lower_apply` and `lower_solve_unit` are the reference and count the multiplies.
+5. The result is `AÊ + BÔ = z^35` exactly, with deg A, B ≤ 18.
+
+This costs 7,038 forward and 7,752 in reverse. No odd-degree normalization remains, because the
+only division is by Ê and Ê₀ = 1.
+
+**Registers** (`scripts/dqi_gu_layout.py`):
+- Ring 1 (g ascending, vf descending) is S35..S53.
+- Ring 2 (f, vg) is S54..S69 plus 3 extra words.
+- In the scan:
+  - ring 1 holds B;
+  - ring 2 holds c in slot 0 and A in slots 1..18, plus 1 extra word.
+- Every nonzero coefficient of every round was placed in its slot on 3,000 uniform-weight shots,
+  with no collision; the maximum per-shot occupancy is 19 on 2.4e6 shots.
+- Peaks by phase:
+  - Euclid: 1,775 + 45 = 1,820;
+  - finalize: 1,807;
+  - scan: 1,787 + 36 = **1,823**, which is the peak with gu1's 36-qubit scan transient;
+  - BM reverse: 1,779.
