@@ -118,7 +118,17 @@ Default (approximate) circuit sha256
 submission 3 (ref 59381997, public score 5.80839; see "Submission status" below).
 `DqiParams(**ROUND3B)` rebuilds round 3b.  Round 4 is merged (PR #49).
 
-dqi Chien skip, **new dqi headline 11.6289x** (2026-12-07, merged in PR #66 (main `a5edbc7`), the default on main; submitted
+dqi Gu-style decoder, **12.8986x** (gu6 + gu7; the default dqi circuit, `DqiParams()` / `generate.py`,
+since gu7; Kaggle submission: pending; `DqiParams(**CHIEN_SKIP)` = `generate.py --decoder pmjb`
+rebuilds the previous circuit below): BM, normalize, pad, evaluator,
+35-round Euclid, finalize, Psi scan and the reverses in one circuit (`vqcc/dqi_gu_circuit.py`).
+Official verifier, MS-A2, `official_full: true`, `generate.py` with default flags, circuit sha256
+`470d95193701b7acffed8047a047bc58a89e38cd6437a25ed34466a2357ad92a`, Q 1,819, T 472,048, value errors
+5 / 4 / 1, phase 0, worst salt `""` 1,894,741,770,382.49; portfolio salts (`""`, `noetl-salt-1..4`)
+worst of 5: 12.8986x (salt `""`, 1,894,741,770,382.49; all 5 PASS, value errors 5 / 2 / 2 / 1 / 4, phase 0).  Expected geomean with invsqrt 11.0899x and dfthcsos 5.0008x: 8.9434x
+(local calculation).  Details: `tasks/dqi/README.md` "Gu-style decoder".
+
+dqi Chien skip, **dqi headline on main 11.6289x** (2026-12-07, merged in PR #66 (main `a5edbc7`), the default until gu7; submitted
 as Kaggle submission 10 (ref 59506528, public 8.46512)): `chien_skip=70` folds 70 fixed positions into a syndrome phase and omits
 their Chien bodies.  Official verifier, MS-A2, `official_full: true`, `generate.py` with default flags, circuit
 sha256 `36ea019f1174e0db0be016a11a33d52a6edf8c19d3702bddfa338bd9a5456719`, Q 1,048, T 1,598,949:
@@ -138,7 +148,7 @@ Previous: round 6 11.5883x, `DqiParams(**ROUND6)` byte-identical.  Geomean with 
 Round 6 (merged in PR #62 (main `c7660c9`), submitted as Kaggle submission 8 (ref 59414237, public 8.29796) and again in submission 9 (ref 59417397, public 8.46819)): peak-qubit shave of pmjb (`DqiParams(pmjb_rev=6, pmjb_qcap=1048)`, the default on main until PR #66, now `DqiParams(**ROUND6)`; same decoding outcome as round 5 on every measured shot: on the 4 x 10^6 round-5 rate shots exactly the same 7 dirty and 11 clean-wrong rows and equal values on every clean row (`dqi_pmjb_decoder_rates.py --compare`); the two value assumptions (c-in-B, leftover word) are probed in the model, derived only partly, and a violating row is a value error (tested on constructed inputs), see tasks/dqi/README.md "Round 6: equivalence with round 5"): fused / lean streamed inverses, c held in the constant-1 word of the cv transform, early merge of 1/Gamma, decision bits live only where used, the leftover cv word released during dn/inv/div, MBU in-place scaling in the continuants, and low-qubit controlled products / inverses above the water level 1,048. Local official run on MS-A2 (`official_full: true`, 3 salts): Q 1,048, T 1,604,549, 0 value errors, phase errors 1 / 0 / 0 (the round-5 approximation), worst-salt score 2,108,979,079,781.58, **11.5883x** (round 5: 10.6517x). Circuit sha256 `371bc5725a716078b442552b0c8fecad200d0e9c48cfb90bd734e113b2c5ec2f`; `DqiParams(**ROUND5)` rebuilds round 5 byte-identically. Geometric mean with invsqrt 11.0899x and dfthcsos 14_Lm5 4.4257x: **8.2853x** (local calculation = cbrt(11.0899 x 11.5883 x 4.4257); merged in PR #62 (main `c7660c9`), submitted as Kaggle submission 8 (ref 59414237, public 8.29796)); with dfthcsos 13_Lm5_pol 4.7037x: **8.4553x** on main `78ac785` (merged in PR #64, submitted as Kaggle submission 9 (ref 59417397, public 8.46819)). Main `a5edbc7` (Chien skip 11.6289x): **8.4652x** local, Kaggle submission 10 (ref 59506528, public 8.46512).
 
 Round 5 ([PR #53](https://github.com/noetl/quantum/pull/53), merged; main `4eb05c6`): packed J-fraction decoder with block-Moebius
-chunks (`DqiParams(decoder="pmjb")`, now the full-instance default; `vqcc/dqi_pmjb_model.py`,
+chunks (`DqiParams(decoder="pmjb")`, the full-instance default until gu7; `vqcc/dqi_pmjb_model.py`,
 `vqcc/dqi_pmjb_circuit.py`): the syndrome tape is turned into its J-fraction in place (m = 5
 levels per series inversion, cap-1 lookahead for zero pivots, one chunk growth per shot), then
 in-place continuants give Lambda / Omega in the tape registers, Chien is unchanged, and both

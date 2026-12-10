@@ -12,17 +12,30 @@ shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures 
 
 ## Result (official verifier, MS-A2, `official_full: true`, salts `""`, `noetl-s1`, `noetl-s2`)
 
-| | reference | round 2 | round 3a | round 3b (main 806d75f) | round 4 (main, PR #49) | round 5 (main, PR #53) | round 6 (main `c7660c9`, PR #62; previous) | **Chien skip (default; main `a5edbc7`, PR #66)** |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Q | 1,893 | 2,730 | 2,720 | 2,676 | 1,770 | 1,084 | 1,048 | **1,048** |
-| T (mean Toffoli per shot) | 5,725,109.13 | 916,412 | 728,147 | 637,226 | 676,398 | 1,631,621 | 1,604,549 (static: no data-dependent gate) | **1,598,949** (static) |
-| value / phase failures per 102,400 shots, salts `""` / `noetl-s1` / `noetl-s2` | | 0 / 0 | 0 / 0 | 0 / 0 | 2 / 5 / 2 value, 0 phase | 0 value; 0 / 1 / 0 phase | 0 value; 1 / 0 / 0 phase (classified) | **1 / 0 / 0 value; 0 phase** (model-dirty rows) |
-| score, worst salt | 24,439,466,758,900 | 8,136,222,006,454.6 | 6,417,466,368,792.71 | 5,435,912,212,891.75 | 2,570,675,845,609.32 | 2,294,428,734,636.88 | 2,108,979,079,781.58 (`""`; `noetl-s1` and `noetl-s2`: 2,099,337,571,212.57) | **2,101,618,579,823.79** (`""`; `noetl-s1` and `noetl-s2`: 2,092,010,720,864.72) |
-| ratio | 1.0 | 3.0038x | 3.8083x | 4.4959x | 9.5070x | 10.6517x | 11.5883x | **11.6289x** |
+| | reference | round 2 | round 3a | round 3b (main 806d75f) | round 4 (main, PR #49) | round 5 (main, PR #53) | round 6 (main `c7660c9`, PR #62; previous) | Chien skip (main `a5edbc7`, PR #66; Kaggle submissions 10-12) | **Gu-style (the default dqi circuit since gu7; Kaggle submission: pending)** |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Q | 1,893 | 2,730 | 2,720 | 2,676 | 1,770 | 1,084 | 1,048 | 1,048 | **1,819** |
+| T (mean Toffoli per shot) | 5,725,109.13 | 916,412 | 728,147 | 637,226 | 676,398 | 1,631,621 | 1,604,549 (static: no data-dependent gate) | 1,598,949 (static) | **472,048** (static) |
+| value / phase failures per 102,400 shots, salts `""` / `noetl-s1` / `noetl-s2` | | 0 / 0 | 0 / 0 | 0 / 0 | 2 / 5 / 2 value, 0 phase | 0 value; 0 / 1 / 0 phase | 0 value; 1 / 0 / 0 phase (classified) | 1 / 0 / 0 value; 0 phase (model-dirty rows) | **5 / 4 / 1 value; 0 phase** (classified decoder approximations) |
+| score, worst salt | 24,439,466,758,900 | 8,136,222,006,454.6 | 6,417,466,368,792.71 | 5,435,912,212,891.75 | 2,570,675,845,609.32 | 2,294,428,734,636.88 | 2,108,979,079,781.58 (`""`; `noetl-s1` and `noetl-s2`: 2,099,337,571,212.57) | 2,101,618,579,823.79 (`""`; `noetl-s1` and `noetl-s2`: 2,092,010,720,864.72) | **1,894,741,770,382.49** (`""`; `noetl-s1` 1,889,054,657,775.42, `noetl-s2` 1,869,167,763,155.34) |
+| ratio | 1.0 | 3.0038x | 3.8083x | 4.4959x | 9.5070x | 10.6517x | 11.5883x | 11.6289x | **12.8986x** |
 
-**Current default** `dqi.kmb` sha256 `36ea019f1174e0db0be016a11a33d52a6edf8c19d3702bddfa338bd9a5456719`
+**Current default** (since gu7; Kaggle submission: pending): the Gu-style decoder, the default
+dqi circuit.  `python tasks/dqi/generate.py` with no decoder flag (= `DqiParams()`, whose
+`decoder="auto"` resolves to `"gu"` on the full instance; `DqiParams(**GU)`) builds `dqi.kmb`
+sha256 `470d95193701b7acffed8047a047bc58a89e38cd6437a25ed34466a2357ad92a` (63,142,798
+operations), Q 1,819, T 472,048.  The official verifier at 3 salts (MS-A2, `official_full: true`)
+gives 5 / 4 / 1 value and 0 phase errors, worst salt 1,894,741,770,382.49 = **12.8986x** (expected
+geomean 8.9434 with invsqrt 11.0899x and dfthcsos 5.0008x); at the portfolio salts (`""`,
+`noetl-salt-1..4`, `vqcc/portfolio.py`) the worst of 5 is 12.8986x (salt `""`, 1,894,741,770,382.49; all 5 PASS, value errors 5 / 2 / 2 / 1 / 4, phase 0).  See "Gu-style decoder"
+below.  Under `decoder="auto"`, a BM option still selects the BM decoder and a pmjb option
+(`--pmjb-m / --pmjb-rev / --pmjb-qcap`), `chien_skip` other than None / 70 or a non-auto
+arithmetic option selects pmjb.
+
+**Previous default** `dqi.kmb` sha256 `36ea019f1174e0db0be016a11a33d52a6edf8c19d3702bddfa338bd9a5456719`
 (62,091,389 operations), **11.6289x**: round 6 with `chien_skip=70`, see "Chien skip" below for
-the per-salt record.  Merged in PR #66 (main `a5edbc7`), submitted as Kaggle submission 10 (ref 59506528, public 8.46512) and again in submission 11 (ref 59534734, main `de477b2`, public 8.57023) and submission 12 (ref 59539864, main `f186fd7`, public 8.63976).  Previous: round 6, `DqiParams(**ROUND6)` (`generate.py --chien-skip 0`).
+the per-salt record.  Now `DqiParams(**CHIEN_SKIP)` (`generate.py --decoder pmjb`; the preset pins
+`decoder="pmjb"` since gu7, as do `ROUND5` and `ROUND6`).  Merged in PR #66 (main `a5edbc7`), submitted as Kaggle submission 10 (ref 59506528, public 8.46512) and again in submission 11 (ref 59534734, main `de477b2`, public 8.57023) and submission 12 (ref 59539864, main `f186fd7`, public 8.63976).  Before: round 6, `DqiParams(**ROUND6)` (`generate.py --chien-skip 0`).
 
 Round 6 `dqi.kmb` sha256 `371bc5725a716078b442552b0c8fecad200d0e9c48cfb90bd734e113b2c5ec2f`
 (57,068,264 operations; `official_full: true`, MS-A2, 2026-12-05, then the default `DqiParams()` =
@@ -83,9 +96,12 @@ built, not a proof of absolute provenance.
 
 ## Parameter and provenance notes
 
-Decoder options (`DqiParams`, `tasks/dqi/generate.py`): `decoder="auto"` builds pmjb on the full
-instance unless a BM-only option (`BM_ONLY`: `bm`, `bm_bound`, `omega_inverse`, `bm_depth`,
-`bm_dslack`, `bm_sslack`, `bm_dbits`) has a non-default value, which selects the BM decoder;
+Decoder options (`DqiParams`, `tasks/dqi/generate.py`): `decoder="auto"` (`decoder_impl`) builds
+the BM decoder off the full instance or when a BM-only option (`BM_ONLY`: `bm`, `bm_bound`,
+`omega_inverse`, `bm_depth`, `bm_dslack`, `bm_sslack`, `bm_dbits`) has a non-default value; on the
+full instance it builds pmjb when a pmjb-only option (`PMJB_ONLY`) has a non-default value,
+`chien_skip` is not None / 70 or an arithmetic option (`inverse`, `multiplier`, `chien`,
+`inverse_gf64`, `inverse_streamed`) is not "auto", and gu (the default since gu7) otherwise;
 `decoder="pmjb"` with a BM-only option, a non-default `pmjb_m` with a decoder that resolves to BM
 (the default 5 cannot be told apart from "not given"), a non-default slot-free-only option
 (`bm_depth`, `bm_dslack`, `bm_sslack`, `bm_dbits`) with `bm="bennett"`, and an unsupported `pmjb_m`
@@ -359,7 +375,8 @@ CNOTs on classical bits; the `E` registers are not modified.  No Toffoli, no qub
   (at `""`: a value error here, a phase error in round 6).
 
 **Measured** (official verifier, MS-A2, `official_full: true`, 2026-12-07,
-`tasks/dqi/generate.py` with default flags; 102,400 shots per salt):
+`tasks/dqi/generate.py` with the default flags at the time (= `--decoder pmjb` since gu7); 102,400
+shots per salt):
 
 | salt | status | value / phase errors | Q | T | R | score | ratio | circuit sha256 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -456,7 +473,7 @@ the circuit is unchanged):
   non-promise tapes, so the c = 0 case is not derived.
 * `left`: the leftover cv word is 0 or 1.  **Not derived**.
 
-Measured (`scripts/dqi_pmjb_decoder_rates.py --compare`, which runs `DqiParams()`'s programs and
+Measured (`scripts/dqi_pmjb_decoder_rates.py --compare`, which runs `DqiParams(decoder="pmjb")`'s programs (`DqiParams()`'s before gu7) and
 `DqiParams(**ROUND5)`'s on the same shots and compares each row; MS-A2, nice, 366 s):
 
 | seed (10^6 verifier-distributed shots each) | round 5: dirty / clean-wrong | round 6: dirty / clean-wrong | rows dirty or wrong in only one | clean rows with different values | probe `cB` / `left` failures |
@@ -796,6 +813,58 @@ Peak is now in stage B/D (2,631 + 87 inverse + 12 `tmp` = 2,730; Chien alone is 
   ambiguous (3 keys map to both `f=0` and `f=1`), so the reverse pass cannot recover `f` from `L`
   and the slot.  Equivalent exact form: `f_r = (L_r != L_{r-1})`, which needs the L history
   (more than the 70 bits it would replace).
+
+## Gu-style decoder (the default since gu7; `--decoder gu`)
+
+The decoder of `docs/dqi-gu-design.md` (gu1..gu6) chained into one circuit,
+`vqcc/dqi_gu_circuit.py`:
+- BM (round-4 slot-free), normalize, pad, evaluator, Euclid seed, 35 Euclid rounds, finalize and
+  the 4,095-position Psi scan;
+- then the reverses, ending with the BM reverse with the gu3 reverse trick.
+
+It is the default since gu7 (`DqiParams()` / `generate.py` with no decoder flag; gu6 made it
+opt-in).  Every preset builds byte-identically (`ROUND4`, `ROUND5`, `ROUND6`, `CHIEN_SKIP`; the
+pmjb presets pin `decoder="pmjb"`; `tests/test_dqi_gu6.py`, `tests/test_dqi_chien_skip.py`).
+`--decoder gu` is refused together with BM, pmjb or arithmetic flags.
+
+**Measured:** Q 1,819 (the Euclid peak), T 472,048 static.  Every block equals the cost model
+(`vqcc/dqi_gu_model.py`), and the build asserts the register lifetimes at each block boundary.
+
+**End to end on all shots** (`scripts/dqi_gu6_check.py e2e`, 512,000 verifier-weighted shots):
+- 15 value / 0 phase failures, i.e. 3.00 per 102,400 (model 3.71);
+- every failure is a classified decoder approximation (slot-free BM dirty, Euclid push-stack
+  overflow).
+
+**Official, 3 salts** (`DATA=... scripts/dqi_gu_verify.sh WORK_DIR`; MS-A2, 112 s wall):
+
+| salt | value / phase | score | ratio |
+|---|---|---|---|
+| `""` | 5 / 0 | 1,894,741,770,382.49 | **12.8986x** |
+| `noetl-s1` | 4 / 0 | 1,889,054,657,775.42 | 12.9374x |
+| `noetl-s2` | 1 / 0 | 1,869,167,763,155.34 | 13.0751x |
+
+The circuit sha256 is `470d95193701b7acffed8047a047bc58a89e38cd6437a25ed34466a2357ad92a`
+(63,142,798 operations).  It is not committed (`submissions/` is git-ignored) and not submitted.
+gu7 rebuilt it with the default flags (`generate.py`, no `--decoder`; `scripts/dqi_gu_verify.sh`
+without `DECODER`) and reproduced these numbers and this sha exactly.  Portfolio salts (`""`,
+`noetl-salt-1..4`): all 5 PASS, worst of 5 **12.8986x**
+(MS-A2, 2026-12-10 UTC, `official_full: true`, same sha):
+
+| salt | value / phase | score | ratio |
+|---|---|---|---|
+| `""` | 5 / 0 | 1,894,741,770,382.49 | **12.8986x** |
+| `noetl-salt-1` | 2 / 0 | 1,876,440,818,073.26 | 13.0244x |
+| `noetl-salt-2` | 2 / 0 | 1,876,440,818,073.26 | 13.0244x |
+| `noetl-salt-3` | 1 / 0 | 1,869,167,763,155.34 | 13.0751x |
+| `noetl-salt-4` | 4 / 0 | 1,889,054,657,775.42 | 12.9374x |
+
+The e2e check also has a value-side negative control since gu7 (`e2e --s-corrupt`: one flipped
+syndrome bit per shot; 4,096 shots, seed 6: 551 value and 1,812 phase failures, so both sides of
+the check fire).
+
+The gu test modules (`tests/test_dqi_gu*.py`) are pytest-style; under plain `unittest` (the CI
+job installs `requirements-baseline.txt`, no pytest) they skip as a whole, so CI does not run
+them.  Run them with `pytest -k dqi` where the kickmix build is (MS-A2).
 
 ## Next ideas (not done)
 

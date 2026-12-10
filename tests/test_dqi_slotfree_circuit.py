@@ -227,13 +227,14 @@ class SlotFreeFullInstance(unittest.TestCase):
 
     def test_default_is_slotfree_depth1(self):
         """Round 4 (``ROUND4``): the BM family's default is the slot-free BM, depth 1.  Since
-        round 5 the full-instance default decoder is pmjb (tests/test_dqi_pmjb.py)."""
+        round 5 the full-instance default decoder was pmjb (tests/test_dqi_pmjb.py), since gu7 it is
+        gu (tests/test_dqi_gu6.py)."""
         from vqcc.dqi_circuit import ROUND4
 
         p = DqiParams(**ROUND4)
         self.assertEqual((p.decoder_impl, p.bm_impl, p.bm_depth, p.bm_dslack, p.bm_sslack,
                           p.bm_dbits), ("bm", "slotfree", 1, 1, 0, 7))
-        self.assertEqual(DqiParams().decoder_impl, "pmjb")
+        self.assertEqual(DqiParams().decoder_impl, "gu")
         self.assertEqual(DqiParams(m=15, n=6, degree=4).decoder_impl, "bm")
 
     def test_forward_cost_and_peak(self):

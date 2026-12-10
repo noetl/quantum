@@ -378,7 +378,10 @@ class PmjbParams(unittest.TestCase):
     def test_auto(self):
         from vqcc.dqi_circuit import BM_ONLY, DqiParams
 
-        self.assertEqual(DqiParams().decoder_impl, "pmjb")
+        self.assertEqual(DqiParams().decoder_impl, "gu")             # the default since gu7
+        for kw in (dict(pmjb_m=4), dict(pmjb_rev=5, pmjb_qcap=None), dict(pmjb_qcap=None),
+                   dict(chien_skip=0), dict(inverse="kickmix")):       # pmjb options keep pmjb
+            self.assertEqual(DqiParams(**kw).decoder_impl, "pmjb", kw)
         for k, v in (("bm", "slotfree"), ("bm", "bennett"), ("bm_depth", 2), ("bm_depth", None),
                      ("bm_dbits", None), ("bm_dslack", None), ("bm_sslack", 1),
                      ("bm_bound", "full"), ("omega_inverse", "copy")):
@@ -394,7 +397,7 @@ class PmjbParams(unittest.TestCase):
         v = DqiParams(pmjb_m=4).variant()
         self.assertEqual((v["decoder"], v["pmjb_m"], v["pmjb_rev"], v["pmjb_qcap"]),
                          ("pmjb", 4, 6, DEFAULT_QCAP))
-        self.assertEqual(DqiParams().pmjb_qcap, DEFAULT_QCAP)
+        self.assertEqual(DqiParams(decoder="pmjb").pmjb_qcap, DEFAULT_QCAP)
         from vqcc.dqi_circuit import ROUND5
         v = DqiParams(**ROUND5).variant()
         self.assertEqual((v["pmjb_rev"], v["pmjb_qcap"]), (5, None))
@@ -610,7 +613,8 @@ class RatesScript(unittest.TestCase):
     """scripts/dqi_pmjb_decoder_rates.py: the per-row checks and the interval arithmetic."""
 
     def test_row_checks_on_a_small_run(self):
-        """The script measures ``DqiParams()``'s programs (round 6 + the qcap rewrite)."""
+        """The script measures ``DqiParams(decoder="pmjb")``'s programs (round 6 + the qcap
+        rewrite)."""
         import dqi_pmjb_decoder_rates as R
         R.init(5, shot_weight_probs())
         self.assertEqual(R._G["variants"], [(6, DEFAULT_QCAP)])
@@ -739,9 +743,9 @@ class PmjbCircuit(unittest.TestCase):
     def test_model_peak_equals_emitted_peak(self):
         from vqcc.dqi_circuit import DqiParams, build_dqi_circuit
         c = self.c
-        j = build_dqi_circuit(DqiParams(), stop_after="j_forward").num_qubits
+        j = build_dqi_circuit(DqiParams(decoder="pmjb"), stop_after="j_forward").num_qubits
         self.assertEqual(j, cost(c["PJ"])[1])
-        jc = build_dqi_circuit(DqiParams(), stop_after="continuants").num_qubits
+        jc = build_dqi_circuit(DqiParams(decoder="pmjb"), stop_after="continuants").num_qubits
         self.assertEqual(jc, cost(concat(c["PJ"], c["PC"]))[1])
         self.assertEqual(self.circuit.num_qubits, max(j, jc))
 

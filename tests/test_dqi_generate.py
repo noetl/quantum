@@ -124,8 +124,9 @@ class DecoderOptionTests(unittest.TestCase):
         m = self.module
         return m.params_from_args(m.build_parser().parse_args(list(argv)))
 
-    def test_default_is_pmjb_without_bm_fields(self):
-        p = self.params()
+    def test_default_is_gu_and_pmjb_has_no_bm_fields(self):
+        self.assertEqual(self.params().decoder_impl, "gu")           # the default since gu7
+        p = self.params("--decoder", "pmjb")
         self.assertEqual(p.decoder_impl, "pmjb")
         v = p.variant()
         self.assertEqual((v["decoder"], v["pmjb_m"]), ("pmjb", 5))
