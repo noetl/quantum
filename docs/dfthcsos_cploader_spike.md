@@ -100,3 +100,231 @@ circuits (counting LB ~260-325 for J=5): a joint low-rank GF(2) tensor decomposi
 needs a new search method. Review cpl1 proposes a scale-model gap test (128-256 rows, SAT/flip-graph)
 before any full-scale attempt. Not verified here: the family-level (delta-batch XOR) verify, which a
 NO-GO does not need.
+
+---
+
+# cpl3 — scale-model gap test: shared-pool / chained GF(2) AND loaders: **NO-GO (near-LB search); side finding: a scalable linear shared-pool loader at 662-703 / 755 per file (pass 10,875)**
+
+Date 2026-12-10. Same branch, local commits only (not pushed). Code: `vqcc/dfthcsos_mcsearch.py`,
+`scripts/dfthcsos_gaptest.py`, `tests/test_dfthcsos_mcsearch.py` (original code; python-sat /
+CaDiCaL 1.9.5 used as a library). Runs on MS-A2 in `~/scratch/cpl3` (`nice -n 10`, <= 16 cores,
+own venv); G94 table read in place, untouched. No circuits or table data in the repository.
+
+## Question
+On random-looking real data, do shared-pool / chained AND circuits get close to the chained
+counting LB `H/(2S+m)`, or only to the two-pool LB `H/(A+B+m)`?
+
+## Model (precise)
+A loader for a table `F` (`R` rows, `m` output bits) is an AND circuit:
+- signals `s_0 = 1`, `s_1..s_n` = address bits, `s_{n+1+i}` = output of AND `i` (circuit order);
+- AND `i` computes `(u_i . s)(v_i . s)`: two GF(2) affine forms over the signals live at that
+  time (built in place by CNOTs on one of their signals, undone afterwards: free). 1 AND = 1 Toffoli;
+- every output bit is an affine form over *all* signals: an AND output is XOR-ed into the
+  targets at creation (CNOT fan-out, free);
+- width: an AND output read by a later AND occupies one ancilla from creation to its last read;
+  an output read by nobody goes straight into a target (one CCX, CNOT-conjugated fan-out, no
+  ancilla). `peak_live` = max ancillas held at once; budget `peak_live <= W`, `W` = spare qubits.
+- **chained**: forms may read any live earlier AND output. **shared-pool (non-chained)**: `K <= W`
+  pool ANDs first (forms over 1, x and earlier pool ANDs; all kept live), then product ANDs
+  whose forms read only 1, x and the pool, and that nobody reads. **two-pool**: pool A over the
+  high address bits only, pool B over the low bits only, products `(form over 1, x_hi, A) AND
+  (form over 1, x_lo, B)`, `|A| + |B| <= W` (cpl1's tensor class, with data-chosen pools).
+Uncompute is HMR + conditioned CZ (free), as in cpl1.
+
+**Scaling.** Production: 128 = 11 select + 40 targets + 77 spare, i.e. `W/m = 77/40`, `S = n + W
+= 88`. Scale models keep `W = round(1.925 m)`: (n=7, m=8, W=15, S=22) and (n=8, m=16, W=31,
+S=39) keep `R/S^2` production-like (0.26 / 0.17 vs 0.23); (n=7, m=16, W=31) is an extra point.
+n=8 with m=8 (W=15, `R/S^2` = 0.48) is mis-scaled: non-chained quadratic forms over 23 signals
+*cannot* express a generic 256-row table there (the linear constructor saturates; two-pool `A*B <
+R` likewise), so it was replaced by m=16. `m = 8J` (J word columns, top 2 bits zero in the
+"6-bit" columns 0-30). Sub-instances: real consecutive row blocks (`row0` in the tag) of columns
+3, 12 (6-bit) and 40, 55 (8-bit), plus uniform-random controls of the same shape.
+
+**Bounds** (`lower_bounds`). `H` = rows x per-column empirical entropy over the *full* column
+(controls: `8J` bits/row). `chained_naive = H/(2S+m)` (cpl1 formula, also the shared-pool LB).
+`chained_ref` = smallest P with `sum_i [2(n + min(W, i)) + m - log2 6] - log2 P! + (n+1) m >= H`
+(ramp: AND `i` can only read `n + min(i, W)` signals; product depends on its `(u, v)` pair only up
+to the >= 6 equivalent pairs; gate order; linear part free); it is the bound that matters at small
+scale (at full size: 274 / 323 vs naive 236 / 282). `twopool = H/(A+B+m) + cache`, `A+B = S+1`
+(`n/a` if `A*B < R`).
+
+## Methods
+(a) cpl1 planner (`plan(..., sel_bits=n)`, best `b` with ancilla <= W, checked by the exact basis
+simulator of `tests/test_dfthcsos_cploader.py`). (b) two-pool: linear constructor with monomial
+caches on each side (split varied), then warm-start local search. (c) shared pool / chained:
+- **SAT exact synthesis** (chained, no width cap, forms WLOG without constant): ascending P;
+  optimum *proven* when P-1 is UNSAT. Tractable for n <= 5 only.
+- **SAT as a heuristic** (`sat_descend`, n=6): from the linear count downward, 600 s per P.
+- **Simulated annealing** over read masks + output matrix (objective: wrong row-bits), from
+  random (chained) and warm-started from the linear construction with gate-removal descent.
+- **Linear constructor** (`linear_construct`): random chained pool of `K <= W` ANDs; for each
+  output in turn, products with a random v-form and the u-form *solved exactly* (GF(2)), adding
+  products until the output lies in the span; every earlier product is a free span vector for
+  later outputs (fan-out). About `S` unknowns per AND; polynomial, scales to full size.
+- **Bilinear last product** (`bilinear_t`): the last product of each output is found by an
+  exhaustive search of v over a random t-dim subspace (2^t linear solves), so it absorbs ~S+t
+  constraints instead of S. A probe of what bilinear search buys; it does not scale (2^t per output).
+Every reported circuit is re-verified on all rows by an independent numpy simulator (`verify`:
+outputs == table, AND count, peak live).
+
+## Results
+
+### Tiny scale: SAT exact optima vs the bounds (chained, all within the width budget)
+`opt` = proven (P-1 UNSAT); `best` = first SAT after a 900 s time-out at P-1. `lin` = linear
+constructor (best of 300). Instances are low-bit slices of one word (`mb` bits).
+
+| n | m | W | instances | SAT (opt / best) | chained LB naive | chained LB ref | opt / ref | lin | lin / opt |
+|---|---|---|---|---|---|---|---|---|---|
+| 4 | 2 | 4 | c3, c40 r0, c40 r512, rand | 4, 3, 3, 4 (opt) | 1.3-1.8 | 2-3 | 1.0-2.0 | 5 | 1.25-1.7 |
+| 4 | 3 | 6 | same | 4, 4, 4, 4 (opt) | 1.6-2.1 | 3-4 | 1.0-1.33 | 6 | 1.5 |
+| 4 | 4 | 8 | same | 5, 5, 4, 5 (opt) | 1.7-2.3 | 3-4 | 1.0-1.67 | 7 | 1.4-1.75 |
+| 5 | 2 | 4 | same | 5, 5, 5, 5 (opt; UNSAT at 4 in 200-370 s) | 2.4-3.2 | 4-5 | 1.0-1.25 | 9-11 | 1.8-2.2 |
+| 5 | 3 | 6 | same | 7, 7, 6, 6 (best; 5/6 timed out) | 2.9-3.8 | 5-6 | 1.0-1.4 | 12-13 | ~1.7-2.2 |
+| 6 | 4 | 8 | c40, c3, rand | SAT-descent: P=21 found once (peak live 19 > W), P=21 timed out twice, P=18 timed out | 5.9-8.0 | 9-12 | — | 22-24 | — |
+
+So the refined counting bound is essentially **attained** by exact optima at n <= 5 (opt = ref
+in 9 of 16 proven cases, opt <= 1.25 ref in 12 of 16, max 2.0 on the low bits of 6-bit column 3,
+whose entropy is below the bit count; real data behaves like random), while the scalable constructor is already 1.25-2.2x
+above the optimum and the ratio grows with n. Exact synthesis stops at n=5: at n=6 SAT cannot
+even improve on the constructor within 600 s per P (and the one circuit it found violates W).
+
+### Scale models (n = 7, 8): heuristics vs bounds
+(a) cpl1 planner; (b) two-pool linear / after warm-start descent; (c) shared pool linear / after
+descent, and with the bilinear last product (t = 18); LBs as above. Every circuit verified on all
+rows; (c) peak live <= W everywhere (cpl1 ancilla 13 / 27-28 <= W). Budget 700 s per (instance,
+method) for (b)/(c), 240 s for (c)+bil, 1 seed.
+
+| instance | n | m | W | (a) cpl1 | (b) two-pool lin / desc | (c) pool lin / desc | (c) pool+bil | (c) SAT | chained LB naive / ref | two-pool LB | (c)/naive | (c)/ref | (c)/(b) | peak live (c) | s |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| n7_J1_c12_r896 | 7 | 8 | 15 | 65 | 78 / 78 | 45 / 45 | 41 | — | 14.4 / 20 | 38.2 | 2.84 | 2.05 | 0.53 | 15 | 1642 |
+| n7_J1_c3_r0 | 7 | 8 | 15 | 64 | 78 / 78 | 45 / 45 | 41 | — | 14.6 / 21 | 38.5 | 2.81 | 1.95 | 0.53 | 15 | 1642 |
+| n7_J1_c3_r1280 | 7 | 8 | 15 | 66 | 81 / 81 | 49 / 49 | 42 | — | 14.6 / 21 | 38.5 | 2.88 | 2.00 | 0.52 | 15 | 1643 |
+| n7_J1_c3_r640 | 7 | 8 | 15 | 64 | 78 / 78 | 45 / 45 | 41 | — | 14.6 / 21 | 38.5 | 2.81 | 1.95 | 0.53 | 15 | 1641 |
+| n7_J1_c40_r0 | 7 | 8 | 15 | 79 | 90 / 90 | 53 / 53 | 48 | — | 18.9 / 26 | 45.6 | 2.55 | 1.85 | 0.53 | 15 | 1642 |
+| n7_J1_c40_r1280 | 7 | 8 | 15 | 78 | 89 / 89 | 52 / 52 | 48 | — | 18.9 / 26 | 45.6 | 2.55 | 1.85 | 0.54 | 15 | 1642 |
+| n7_J1_c40_r640 | 7 | 8 | 15 | 78 | 89 / 89 | 53 / 53 | 48 | — | 18.9 / 26 | 45.6 | 2.55 | 1.85 | 0.54 | 15 | 1643 |
+| n7_J1_c55_r896 | 7 | 8 | 15 | 71 | 84 / 84 | 49 / 49 | 45 | — | 16.6 / 23 | 41.9 | 2.70 | 1.96 | 0.54 | 15 | 1642 |
+| n7_J2_c3_r0 | 7 | 16 | 31 | 76 | 102 / 102 | 59 / 59 | 55 | — | 16.5 / 28 | 57.6 | 3.33 | 1.96 | 0.54 | 31 | 1644 |
+| n7_J2_c40_r512 | 7 | 16 | 31 | 88 | 109 / 109 | 65 / 65 | 61 | — | 19.7 / 32 | 62.9 | 3.10 | 1.91 | 0.56 | 31 | 1643 |
+| n7_J2_c55_r1280 | 7 | 16 | 31 | 86 | 109 / 109 | 65 / 65 | 61 | — | 20.0 / 32 | 63.4 | 3.06 | 1.91 | 0.56 | 31 | 1643 |
+| n7_J1_rand1 | 7 | 8 | 15 | 78 | 89 / 89 | 53 / 53 | 48 | — | 19.7 / 27 | 47.0 | 2.44 | 1.78 | 0.54 | 15 | 1642 |
+| n7_J1_rand2 | 7 | 8 | 15 | 76 | 89 / 89 | 53 / 53 | 48 | — | 19.7 / 27 | 47.0 | 2.44 | 1.78 | 0.54 | 15 | 1642 |
+| n7_J2_rand1 | 7 | 16 | 31 | 90 | 110 / 110 | 67 / 67 | 63 | — | 22.3 / 34 | 67.2 | 2.83 | 1.85 | 0.57 | 31 | 1644 |
+| n8_J2_c3_r0 | 8 | 16 | 31 | 128 | 152 / 152 | 98 / 98 | 92 | — | 32.3 / 45 | 84.3 | 2.85 | 2.04 | 0.61 | 31 | 1646 |
+| n8_J2_c3_r1024 | 8 | 16 | 31 | 128 | 152 / 152 | 97 / 97 | 92 | — | 32.3 / 45 | 84.3 | 2.85 | 2.04 | 0.61 | 31 | 1648 |
+| n8_J2_c40_r0 | 8 | 16 | 31 | 153 | 174 / 174 | 114 / 114 | 108 | — | 38.5 / 52 | 94.6 | 2.81 | 2.08 | 0.62 | 31 | 1648 |
+| n8_J2_c40_r1024 | 8 | 16 | 31 | 151 | 174 / 174 | 114 / 114 | 108 | — | 38.5 / 52 | 94.6 | 2.81 | 2.08 | 0.62 | 31 | 1649 |
+| n8_J2_c55_r512 | 8 | 16 | 31 | 151 | 172 / 172 | 114 / 114 | 108 | — | 39.1 / 52 | 95.6 | 2.76 | 2.08 | 0.63 | 31 | 1652 |
+| n8_J2_rand1 | 8 | 16 | 31 | 156 | 176 / 176 | 114 / 114 | 108 | — | 43.6 / 57 | 103.1 | 2.48 | 1.89 | 0.61 | 31 | 1650 |
+| n8_J2_rand2 | 8 | 16 | 31 | 159 | 176 / 176 | 114 / 114 | 108 | — | 43.6 / 57 | 103.1 | 2.48 | 1.89 | 0.61 | 31 | 1649 |
+
+(`s` = summed wall-clock seconds of all methods on that instance; tags: n, J words, column, first row.)
+
+Observations:
+- **(c) never approaches the chained LB**: linear 2.6-3.6x the naive and 1.96-2.33x the refined
+  LB; with the bilinear probe 2.4-3.3x / 1.78-2.08x; uniformly across blocks, column types, n, m. It lands **at ~0.95-1.2x the two-pool LB** (e.g.
+  45-53 vs 38.5-45.6 at n=7, m=8; 97-114 vs 84-96 at n=8, m=16): shared pool beats every
+  two-pool *construction* we have ((c)/(b) = 0.58-0.66, and below cpl1 by 25-35%), but only
+  reaches about the two-pool *bound*.
+- Warm-start local search (annealing + gate removal, 11-12 min per instance) removed **zero**
+  gates from any linear construction; annealing from random reached only N ~ 118-120 at n=7
+  (i.e. "span all 128 rows"). The condition "F in span(products)" is collective; bit-flip
+  search does not find that structure.
+- Exhaustive bilinear search of each output's last product gains ~t/S products per output
+  (t=18: n=7 45 -> 41, 53 -> 48; n=8 98 -> 92, 114 -> 108; t=22 on n=7 c40: 54 -> 47). Still ~1.8-1.95x the refined LB, and the
+  gain shrinks with S (production S=89: ~1.5 %) while its cost is 2^t per output.
+- Random controls behave like the real 8-bit columns (n=7: 53 vs 52-53; n=8: 114 vs 114).
+  The 6-bit columns are cheaper only through their 2 constant bits (m_eff = 6).
+
+### Full size: the linear shared-pool constructor on the real J=5 files
+1,753 rows x 40 bits, W = 77 (11 + 40 + 77 = 128 qubits), random chained pool K = 77, best of 6
+random constructions (~5-10 s each), verified exactly on all 1,753 rows, peak live 77:
+
+| cols (file) | non-constant bits | ANDs (pool 77 + products) | chained LB naive / ref | two-pool LB | / naive | / ref | / two-pool |
+|---|---|---|---|---|---|---|---|
+| 0-4 | 33 | 662 (77 + 585) | 236.1 / 274 | 471.3 | 2.80 | 2.42 | 1.40 |
+| 5-9 | 33 | 662 (77 + 585) | 237.6 / 275 | 473.8 | 2.79 | 2.41 | 1.40 |
+| 10-14 | 33 | 661 (77 + 584) | 238.0 / 276 | 474.5 | 2.78 | 2.39 | 1.39 |
+| 15-19 | 36 | 703 (77 + 626) | 238.4 / 276 | 475.2 | 2.95 | 2.55 | 1.48 |
+| 20-24 | 36 | 702 (77 + 625) | 238.5 / 276 | 475.3 | 2.94 | 2.54 | 1.48 |
+| 25-29 | 35 | 690 (77 + 613) | 236.4 / 274 | 471.8 | 2.92 | 2.52 | 1.46 |
+| 30-34 | 40 | 756 (77 + 679) | 275.8 / 316 | 537.8 | 2.74 | 2.39 | 1.41 |
+| 35-39 | 40 | 754 (77 + 677) | 292.6 / 333 | 565.9 | 2.58 | 2.26 | 1.33 |
+| 40-44 | 40 | 755 (77 + 678) | 292.1 / 333 | 565.0 | 2.58 | 2.27 | 1.34 |
+| 45-49 | 40 | 755 (77 + 678) | 292.6 / 333 | 565.9 | 2.58 | 2.27 | 1.33 |
+| 50-54 | 40 | 755 (77 + 678) | 298.5 / 340 | 575.8 | 2.53 | 2.22 | 1.31 |
+| 55-59 | 40 | 755 (77 + 678) | 284.7 / 325 | 552.7 | 2.65 | 2.32 | 1.37 |
+| 60-64 | 40 | 755 (77 + 678) | 302.0 / 343 | 581.7 | 2.50 | 2.20 | 1.30 |
+| 65-69 | 40 | 755 (77 + 678) | 292.7 / 334 | 566.2 | 2.58 | 2.26 | 1.33 |
+| 70-74 | 40 | 755 (77 + 678) | 293.5 / 334 | 567.5 | 2.57 | 2.26 | 1.33 |
+| (31-35, cpl1's file) | 40 | 755 (77 + 678) | 282.3 / 323 | 548.7 | 2.67 | 2.34 | 1.38 |
+| **15 files** | | **10,875** | 4,049.5 / 4,642 | | 2.69 | 2.34 | |
+
+The count is essentially **data-independent**: it is fixed by the number of non-constant output
+bits (33 -> 661-662, 35 -> 690, 36 -> 702-703, 40 -> 754-756), because the constructor only
+uses generic linear algebra. The "6-bit" files carry 33-36 live bits (bit 6 is sometimes set).
+
+i.e. ~2.5-2.95x the naive chained LB, ~2.2-2.55x the refined LB and ~1.3-1.5x the two-pool LB:
+the same ratios as the scale models (the small-scale ratio predicts the full-size count to
+within ~10-15 %). It beats cpl1 (909 / 1,030) by 27 %.
+
+## Verdict
+Gate: GO iff (c) <= 1.5x the chained LB and clearly below (b) / the two-pool LB, consistently.
+**NO-GO.** (c) is 2.4-3.6x the naive and 1.8-2.3x the refined chained LB on every scale-model
+instance (the lower ends only with the non-scalable bilinear probe), and it sits at, not below,
+the two-pool LB (0.95-1.2x). Exact synthesis shows that
+circuits *at* the counting bound exist for n <= 5 (so the bound is not the problem), but none of
+SAT (dies at n=6), annealing (no gain), or exhaustive bilinear search (gain <= m products, 2^t
+cost) finds them at n >= 6. Closing the remaining ~2x is a joint multi-product bilinear (MQ-type)
+search; at production size (S=88, ~700 products, 70k constraints) no method here scales, and
+none is known to me. Public ~260-290 / 1,220-row numbers therefore either use structure we do not
+see in this table, a search far beyond these, or a non-coherent trick (cpl1 review F4).
+
+## Extrapolation (brief's formulas: T = 7,784 + 2 x pass, Q = 431, lambda_eff 47.2722)
+- Ratio method, (c)/naive LB x full-size naive LB: 6-bit ~3.1 x 236 = ~730, 8-bit ~2.9 x 282 =
+  ~820; with the refined LB: 2.2 x 274 = ~600, 2.15 x 323 = ~690. The measured full-size
+  constructor sits between the two (661-703 / 754-756), so we use the measured numbers.
+- Exact 15-file pass (plain J=5 slices) = **10,875** -> T = 29,534, dfthcsos multiplier
+  x = 3,355,599,588.3155 / (47.2722 x T x 431) = **5.577**, geomean = cbrt(11.0899 x 12.8986 x x)
+  = **9.274**. Brief style 6 x 662 + 9 x 755 = 10,767 -> x = 5.618 (geomean 9.297); worst case
+  (all 15 files at 40 live bits, 15 x 756 = 11,340) -> x = 5.406 (geomean 9.179).
+- For reference: gate 450/file -> x = 7.738 (geomean 10.34); 1.5x naive LB -> x = 8.38; cpl1
+  (909 / 1,040) -> x = 4.40; break-even with the current 4.8810x headline (geomean 8.871) at the
+  same Q = 431: pass ~12,980 (at Q = 443, i.e. cpl1's "-64 persistent qubits" from ~507:
+  ~12,520).
+- Fits 128 qubits (peak live 77 = W exactly; no slack for an extra temp, see risks).
+
+## Side finding: the linear shared-pool loader clears the score break-even (owner decision)
+It misses the 450 gate and the gap-test GO, but under the brief's own T/Q formulas it projects
+to x ~ 5.58 vs 4.88 today (+14 % dfthcsos, +4.5 % geomean; at Q = 443 still x ~ 5.43), because
+J=5 saves 64+ persistent qubits while its pass (10,875) is only ~4 % above today's J=13 unary
+pass (10,446). It needs no
+search (polynomial, seconds per file). **Proposed build (~1.5-2 agent-days):**
+1. kickmix emitter (0.5 d): pool ANDs as `and_init` on in-place forms (pivot choice so the two
+   forms never share a modified pivot), products as one CCX onto one target with CNOT-conjugated
+   fan-out, pool uncompute HMR + conditioned CZ in reverse order; exact basis-sim tests.
+2. Official per-file verifier (0.25 d): `recover_words_from_circuits`, cols 0-4 and 31-35;
+   Toffolis/pass must equal the AND count.
+3. Delta-batch family (0.5 d): 15 files on XOR deltas, family verify, re-derive Q (= 431?) and T
+   in the real layout.
+4. Integration + score (0.5 d); then optionally polish (more tries, K and order search: ~1-3 %).
+Risks: (i) Q = 431 / T formula are the brief's; if the real J=5 layout needs more persistent
+qubits the gain shrinks (break-even pass ~12,980 at Q = 431, ~12,520 at Q = 443, vs 10,875:
+15-19 % margin); (ii) zero qubit slack
+(11 + 40 + 77); if any temp is needed, K = 76 costs ~+8 ANDs/file; (iii) delta tables could be
+less compressible than plain slices (6-bit XOR stays 6-bit; expected equal); (iv) in-place forms
+touch selection qubits (restored; cpl1 did the same and passed the verifier).
+
+## Scale-up risk of the near-LB direction (for the record)
+The exact / bilinear methods are exponential (SAT dies at n=6; bilinear probe 2^t per output);
+local search shows no gain even at n=7. A full-size 1,753 x 40 instance has ~700 ANDs and 70k
+GF(2) constraints; even verifying a candidate needs a 1,753-dim span check per output (cheap),
+but finding near-LB circuits would need a new idea, not more compute.
+
+## Reproduce (MS-A2, `~/scratch/cpl3`, own venv with numpy, numba, python-sat)
+    python scripts/dfthcsos_gaptest.py TABLE.npz --suite sat  --methods sat --budget 300 --workers 8 --out sat.jsonl
+    python scripts/dfthcsos_gaptest.py TABLE.npz --suite sat5 --methods sat --budget 900 --workers 3 --out sat5.jsonl
+    python scripts/dfthcsos_gaptest.py TABLE.npz --suite main --methods cpl1 pool twopool --budget 700 --workers 12 --out main.jsonl
+    python scripts/dfthcsos_gaptest.py TABLE.npz --suite main --methods poolbil --budget 240 --workers 10 --out poolbil.jsonl
+    python scripts/dfthcsos_gaptest.py TABLE.npz --suite satdesc --methods satdesc --budget 600 --workers 1 --out satdesc.jsonl
+    python scripts/dfthcsos_gaptest.py --report main.jsonl poolbil.jsonl
