@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import kickmix as km  # noqa: E402
 
-from vqcc.dqi_circuit import DqiParams, _Builder  # noqa: E402
+from vqcc.dqi_circuit import CHIEN_SKIP, DqiParams, _Builder  # noqa: E402
 from vqcc.dqi_decoder_model import Field, Params  # noqa: E402
 from vqcc.dqi_pmj_model import GF  # noqa: E402
 from vqcc.dqi_pmjb_circuit import Emitter  # noqa: E402
@@ -82,7 +82,7 @@ def main():
     W_model, ex = run_tape(gf, P, S)
     for full in (False, True):
         t0 = time.time()
-        B = _Builder(DqiParams())
+        B = _Builder(DqiParams(**CHIEN_SKIP))
         em = Emitter(B, {tape(i): B.S[i] for i in range(n)})
         em.run(P)
         if full:

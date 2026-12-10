@@ -5,8 +5,8 @@ the programs the circuit emits) on verifier-distributed shots (dqi rounds 5 and 
     nice -n 10 python scripts/dqi_pmjb_decoder_rates.py --shots 1000000 --procs 8 \
         --seeds 20261204,20261205 --json ~/scratch/vqcc-runs/dqi4/pmjb-decoder-rates.json
 
-The programs follow ``DqiParams()`` (the default circuit: round 6, ``pmjb_rev=6`` with the
-``pmjb_qcap`` rewrite); ``--round5`` measures ``DqiParams(**ROUND5)``.  ``--compare`` runs
+The programs follow ``DqiParams(decoder="pmjb")`` (the pmjb circuit of Kaggle submissions
+10-12: round 6, ``pmjb_rev=6`` with the ``pmjb_qcap`` rewrite); ``--round5`` measures ``DqiParams(**ROUND5)``.  ``--compare`` runs
 both on the same shots and reports the rows where their outcome (dirty / wrong / ok)
 differs, plus the round-6 model probes (``Prog.probe``: the c-in-B and leftover-word
 assumptions), split by the round-5 outcome of the row.
@@ -61,9 +61,9 @@ _G: dict = {}
 
 
 def variant(round5=False):
-    """(rev, qcap) of ``DqiParams()`` (or ``DqiParams(**ROUND5)``)."""
+    """(rev, qcap) of ``DqiParams(decoder="pmjb")`` (or ``DqiParams(**ROUND5)``)."""
     from vqcc.dqi_circuit import ROUND5, DqiParams
-    d = DqiParams(decoder="pmjb", **(ROUND5 if round5 else {}))
+    d = DqiParams(**(ROUND5 if round5 else dict(decoder="pmjb")))     # ROUND5 pins pmjb
     return d.pmjb_rev, d.pmjb_qcap
 
 
@@ -76,7 +76,7 @@ def programs(gf, n, m, rev, qcap):
 
 
 def init(m, probs, round5=False, compare=False):
-    """Build the measured programs: ``DqiParams()``'s (``round5``: ROUND5's); ``compare``: the
+    """Build the measured programs: ``DqiParams(decoder="pmjb")``'s (``round5``: ROUND5's); ``compare``: the
     default's first, then ROUND5's as the reference."""
     p = Params()
     f = Field(p)

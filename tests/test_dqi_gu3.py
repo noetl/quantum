@@ -1,8 +1,14 @@
 """gu3: gate-level builds of the gu2 decoder pieces (BM reverse trick, Euclid round, pad map,
 streamed Toeplitz), checked against the classical prototypes; the updated cost model."""
 
+import unittest
+
+try:  # pytest-style module; plain unittest (CI installs requirements-baseline.txt: no pytest)
+    import pytest  # skips the whole module, as tests/test_dfthcsos_gpu.py does
+except ImportError:  # pragma: no cover - depends on the environment
+    raise unittest.SkipTest("pytest-style tests: run them with pytest (MS-A2, kickmix build)")
+
 import numpy as np
-import pytest
 
 from vqcc.dqi_decoder_model import Field, Params
 from vqcc.dqi_gu_model import (GU3, P_lower, Gu2Options, bm_reverse, euclid2_round, GuOptions,

@@ -72,11 +72,13 @@ class DqiParams:
     bm_dslack: int | None = 1
     bm_sslack: int | None = 0
     bm_dbits: int | None = 7  # D register width; None = exact (7 wraps only for <= 3 errors)
-    # decoder family: "auto" (= "pmjb" on the full instance m 4095 / n 70 / degree 12 when ``bm``
-    # is "auto", else "bm") | "pmjb": round 5 packed J-fraction with block-Moebius chunks
+    # decoder family: "auto" (= "gu" on the full instance m 4095 / n 70 / degree 12 with every BM
+    # and pmjb option at its default, chien_skip None or 70 and the arithmetic options "auto";
+    # "pmjb" on the full instance when only pmjb / chien_skip / arithmetic options are set; else
+    # "bm") | "pmjb": round 5 packed J-fraction with block-Moebius chunks
     # (vqcc/dqi_pmjb_model.py, vqcc/dqi_pmjb_circuit.py; full instance only) | "bm": the
     # Berlekamp-Massey family selected by ``bm`` (round 4 = ``DqiParams(**ROUND4)``) | "gu"
-    # (opt-in, gu6): the Gu-style decoder (round-4 BM, normalize, pad, evaluator, Euclid,
+    # (gu6; the default since gu7): the Gu-style decoder (round-4 BM, normalize, pad, evaluator, Euclid,
     # finalize, Psi scan and the reverses chained in one circuit; vqcc/dqi_gu_circuit.py; full
     # instance only, chien_skip 70, BM options at their defaults)
     decoder: str = "auto"
@@ -93,8 +95,8 @@ class DqiParams:
     # omit the Chien body at positions 0..chien_skip-1 (<= n): their mask words are folded into
     # a phase on the syndrome and into the other masks by classical-bit CNOTs and Z gates only
     # (vqcc/dqi_chien_skip.py).  Saves one body (80 Toffoli) per position.  None (default) = auto
-    # (``chien_skip_impl``): 70 on the pmjb rev-6 circuit, 0 elsewhere (small instances, the BM
-    # decoders, ``ROUND5``); ``DqiParams(**ROUND6)`` = 0.  Compared with 0: same qubit values on
+    # (``chien_skip_impl``): 70 on the gu and the pmjb rev-6 circuits, 0 elsewhere (small
+    # instances, the BM decoders, ``ROUND5``); ``DqiParams(**ROUND6)`` = 0.  Compared with 0: same qubit values on
     # every input, same phase on every correctly decoded one, and on inputs the decoder already
     # gets wrong a different phase whose failure probability is not higher
     chien_skip: int | None = None
@@ -103,7 +105,8 @@ class DqiParams:
         """Reject option combinations that would be silently ignored: a BM-only option (see
         ``BM_ONLY``) with ``decoder="pmjb"``, a non-default ``pmjb_m`` with a decoder that resolves
         to "bm" (the default 5 cannot be told apart from "not given"), slot-free-only options
-        (``SLOTFREE_ONLY``) with ``bm="bennett"``, an unsupported ``pmjb_m``.  With ``decoder="auto"`` a BM-only option selects the BM family."""
+        (``SLOTFREE_ONLY``) with ``bm="bennett"``, an unsupported ``pmjb_m``.  With ``decoder="auto"`` a BM-only option selects the BM family, and a pmjb-only option, a ``chien_skip`` other
+        than None / 70 or a non-auto arithmetic option selects pmjb (else gu)."""
 
         if self.decoder not in ("auto", "bm", "pmjb", "gu"):
             raise ValueError(f"unknown decoder {self.decoder!r}")
@@ -122,8 +125,7 @@ class DqiParams:
             if self.chien_skip not in (None, GU_CHIEN_SKIP):
                 raise ValueError(f"decoder='gu' scans from position {GU_CHIEN_SKIP} "
                                  f"(chien_skip={GU_CHIEN_SKIP}), got {self.chien_skip!r}")
-            if (self.inverse, self.multiplier, self.chien, self.inverse_gf64,
-                    self.inverse_streamed) != ("auto",) * 5:
+            if not self.gu_compatible():
                 raise ValueError("decoder='gu' is built with the default arithmetic options "
                                  "(inverse / multiplier / chien / inverse_gf64 / inverse_streamed)")
         if self.decoder_impl == "pmjb":
@@ -148,7 +150,7 @@ class DqiParams:
             for k, v in PMJB_ONLY.items():
                 if getattr(self, k) != v:
                     raise ValueError(f"{k}={getattr(self, k)!r} is a pmjb option, but the decoder "
-                                     "resolves to 'bm'")
+                                     f"resolves to {self.decoder_impl!r}")
         if self.bm == "bennett":
             sf = [k for k in SLOTFREE_ONLY if getattr(self, k) != BM_ONLY[k]]
             if sf:
@@ -163,8 +165,26 @@ class DqiParams:
     def decoder_impl(self) -> str:
         if self.decoder == "auto":
             full = (self.m, self.n, self.degree) == (4095, 70, 12)
-            return "pmjb" if full and not self.bm_options_set() else "bm"
+            if not full or self.bm_options_set():
+                return "bm"
+            if self.pmjb_options_set() or not self.gu_compatible():
+                return "pmjb"
+            return "gu"
         return self.decoder
+
+    def pmjb_options_set(self) -> list[str]:
+        """The pmjb-only options (``PMJB_ONLY``) given a non-default value."""
+
+        return [k for k, v in PMJB_ONLY.items() if getattr(self, k) != v]
+
+    def gu_compatible(self) -> bool:
+        """True when the options are ones ``decoder="gu"`` accepts: ``chien_skip`` None or 70 and
+        the arithmetic options (inverse / multiplier / chien / inverse_gf64 / inverse_streamed)
+        at "auto".  Under ``decoder="auto"`` anything else keeps the pmjb decoder."""
+
+        return (self.chien_skip in (None, GU_CHIEN_SKIP)
+                and (self.inverse, self.multiplier, self.chien, self.inverse_gf64,
+                     self.inverse_streamed) == ("auto",) * 5)
 
     @property
     def chien_skip_impl(self) -> int:
@@ -330,15 +350,19 @@ ROUND3B = dict(bm="bennett")
 
 # round 4 default (slot-free BM, depth-1 push stack): Q 1,770, T 676,398
 ROUND4 = dict(decoder="bm")
-ROUND5 = dict(pmjb_rev=5, pmjb_qcap=None)
+ROUND5 = dict(decoder="pmjb", pmjb_rev=5, pmjb_qcap=None)
 """``DqiParams(**ROUND5)``: round 5 pmjb (main 06b0f90: Q 1,084, T 1,631,621, sha bb243cfa...),
 rebuilt byte-identically."""
-ROUND6 = dict(chien_skip=0)
+ROUND6 = dict(decoder="pmjb", chien_skip=0)
 """``DqiParams(**ROUND6)``: round 6 (main c7660c9: Q 1,048, T 1,604,549, sha 371bc572...),
 rebuilt byte-identically."""
-CHIEN_SKIP = dict(chien_skip=70)
+CHIEN_SKIP = dict(decoder="pmjb", chien_skip=70)
 """``DqiParams(**CHIEN_SKIP)``: round 6 without the Chien body at positions 0..69 (Q 1,048,
-T 1,598,949, sha 36ea019f...), what ``DqiParams()`` builds."""
+T 1,598,949, sha 36ea019f...), what ``DqiParams()`` built before gu7 (main ``a5edbc7`` ..
+``f186fd7``, Kaggle submissions 10-12)."""
+GU = dict(decoder="gu")
+"""``DqiParams(**GU)``: the chained Gu-style decoder (gu6, Q 1,819, T 472,048, sha 470d9519...),
+what ``DqiParams()`` builds since gu7."""
 SLOTFREE_EXACT = dict(bm="slotfree", bm_depth=None, bm_dslack=None, bm_sslack=None, bm_dbits=None)
 """``DqiParams(**SLOTFREE_EXACT)``: the slot-free BM with no approximation (stack depth t - 1 =
 34, full windows, 8-bit D): exact for every promised input (Q 2,167, T 790,214 for n = 70;

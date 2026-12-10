@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Official 3-salt check of the opt-in Gu-style dqi decoder (gu6, DqiParams(decoder="gu")): build
-# it with tasks/dqi/generate.py --decoder gu, verify it with the OFFICIAL verifier and kickmix.so at
+# Official 3-salt check of the Gu-style dqi decoder (gu6, DqiParams(decoder="gu"); the default
+# since gu7): build it with tasks/dqi/generate.py (no decoder flag = the default; DECODER=gu adds
+# --decoder gu), verify it with the OFFICIAL verifier and kickmix.so at
 # the salts "", noetl-s1, noetl-s2 (102,400 shots each), and report score / ratio / Q / T / value
 # and phase failures per salt.  x86-64 Linux with the official kickmix only (MS-A2).  Nothing is
 # submitted; generate.py writes the circuit only if every salt passes.
@@ -11,7 +12,8 @@
 # (WORK_DIR/dqi_gu.kmb, ~620 MB), its report (dqi_gu.report.json) and the log (generate.log) go
 # there.  Environment: PYTHON (default python), NICE (default 10), MAX_WORKERS (verifier worker
 # processes, default 4; each needs a few GB), THREADS (BLAS threads, default 2), SALTS (default
-# ",noetl-s1,noetl-s2"), EXPECTED_Q (1819), EXPECTED_T (472048), GATE_RATIO (12.2).
+# ",noetl-s1,noetl-s2"; the portfolio salts: ",noetl-salt-1,noetl-salt-2,noetl-salt-3,noetl-salt-4"),
+# DECODER (default empty: generate.py's default decoder; else passed as --decoder), EXPECTED_Q (1819), EXPECTED_T (472048), GATE_RATIO (12.2).
 # Exit: 0 every salt passed with Q / T as expected and the worst ratio >= GATE_RATIO; 1 the run
 # failed or a check differs; 2 usage.
 set -euo pipefail
@@ -41,13 +43,15 @@ REPORT=$WORK/dqi_gu.report.json
 THREADS=${THREADS:-2}
 PYTHON=${PYTHON:-python}
 SALTS=${SALTS-,noetl-s1,noetl-s2}
+DECODER_ARGS=()
+[ -z "${DECODER:-}" ] || DECODER_ARGS=(--decoder "$DECODER")
 export OMP_NUM_THREADS=$THREADS OPENBLAS_NUM_THREADS=$THREADS MKL_NUM_THREADS=$THREADS
 export VQCC_DATA_DIR=$DATA PYTHONPATH=$DATA/kickmix:$ROOT PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 
 cd "$ROOT"
-echo "generate --decoder gu + official verifier, salts \"$SALTS\", max-workers ${MAX_WORKERS:-4} (log: $WORK/generate.log)"
+echo "generate ${DECODER_ARGS[*]:-(default decoder)} + official verifier, salts \"$SALTS\", max-workers ${MAX_WORKERS:-4} (log: $WORK/generate.log)"
 start=$(date +%s)
-if ! nice -n "${NICE:-10}" "$PYTHON" tasks/dqi/generate.py --decoder gu --kickmix official \
+if ! nice -n "${NICE:-10}" "$PYTHON" tasks/dqi/generate.py ${DECODER_ARGS[@]+"${DECODER_ARGS[@]}"} --kickmix official \
     --salts "$SALTS" --max-workers "${MAX_WORKERS:-4}" --data-dir "$DATA" --out "$OUT" \
     2>&1 | tee "$WORK/generate.log"; then
   echo "FAIL: generate.py did not succeed (see $WORK/generate.log)" >&2

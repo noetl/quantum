@@ -18,7 +18,9 @@ VQCC_DATA_DIR is set (loaded at run time, never stored), else uniform over 0..35
 * ``e2e``: the FULL circuit on ALL shots (no prototype filter) with the verifier's contract:
   S restored, every other qubit |0> (value error), else phase == (-1)^sum popcount(e_j & M_j)
   under uniform random masks (phase error).  Every failing shot is classified with the
-  prototype's failure classes (``vqcc.dqi_gu_proto2.FAIL_CLASSES``).
+  prototype's failure classes (``vqcc.dqi_gu_proto2.FAIL_CLASSES``).  Negative controls:
+  ``--negative-control`` scores the phase against independent masks (phase side live);
+  ``--s-corrupt`` flips one syndrome bit per shot before the run (value side live).
 """
 
 from __future__ import annotations
@@ -247,7 +249,7 @@ _E2E: dict = {}
 
 
 def e2e_batch(task):
-    start, stop, seed, negative = task
+    start, stop, seed, negative, s_corrupt = task
     c, S_regs, E_regs = _E2E["c"], _E2E["S"], _E2E["E"]
     P = _E2E["P"]
     N = stop - start
@@ -263,6 +265,13 @@ def e2e_batch(task):
                        counting_operations=True)
     sim.use_same_registers_as(c)
     Sb = P["S"][start:stop]
+    if s_corrupt:
+        # value-side negative control (review P3-4): one random syndrome word gets one flipped
+        # bit, so the input breaks the promise; the restore check is against the WRITTEN S, so
+        # a failure here is the decoder leaving junk / a dirty S, not the corruption itself
+        Sb = Sb.copy()
+        crng = np.random.default_rng([seed, start, 2])
+        Sb[np.arange(N), crng.integers(0, Sb.shape[1], size=N)] ^= 1 << crng.integers(0, 12, size=N)
     for i, reg in enumerate(S_regs):
         sim.write_across_shots(reg, _bits(Sb[:, i]))
     for j, reg in enumerate(E_regs):
@@ -293,7 +302,7 @@ def e2e(args) -> dict:
                 anc=km.array([km.q(k) for k in range(c.num_qubits) if km.q(k) not in S_set]))
     tb = time.time() - t0
     log(f"e2e: built Q {c.num_qubits} T {c.operation_statistics().num_toffoli_like} ({tb:.0f}s); simulating ...")
-    tasks = [(s, min(s + args.batch, args.shots), args.seed, args.negative_control)
+    tasks = [(s, min(s + args.batch, args.shots), args.seed, args.negative_control, args.s_corrupt)
              for s in range(0, args.shots, args.batch)]
     N = args.shots
     val_err = np.zeros(N, bool)
@@ -317,6 +326,7 @@ def e2e(args) -> dict:
                for k in FAIL_CLASSES if fails[k].any()}
     unexplained = np.flatnonzero(fail & ~pred)
     return dict(shots=N, weights=wsrc, seed=args.seed, negative_control=args.negative_control,
+                s_corrupt=args.s_corrupt,
                 shots_with_errors=int((P["w"] > 0).sum()), Q=int(c.num_qubits),
                 T_static=int(c.operation_statistics().num_toffoli_like),
                 T_mean_per_shot=tof / N, value_errors=int(val_err.sum()), phase_errors=int(ph_err.sum()),
@@ -344,6 +354,11 @@ def main():
     ap.add_argument("--negative-control", action="store_true",
                     help="e2e: score the phase against independent masks (about half of the "
                          "error-bearing shots must then fail)")
+    ap.add_argument("--s-corrupt", action="store_true",
+                    help="e2e value-side negative control: flip one bit of one syndrome word per "
+                         "shot before the run (a non-promised input): the value check must then "
+                         "fire on a sizeable share of shots (4,096 shots, seed 6: 551 value, "
+                         "1,812 phase failures)")
     args = ap.parse_args()
     if args.mode == "build":
         t0 = time.time()

@@ -1,7 +1,14 @@
-"""gu6: the Gu-style decoder chained into one opt-in circuit (``DqiParams(decoder="gu")``,
-vqcc/dqi_gu_circuit.py): options, the default circuits unchanged, Q / T of the chain, register
+"""gu6: the Gu-style decoder chained into one circuit (``DqiParams(decoder="gu")``, the default
+since gu7; vqcc/dqi_gu_circuit.py): options, the preset circuits unchanged, Q / T of the chain, register
 lifetimes at the block boundaries (allocation count, the Dreg / Bt guard, simulated registers vs
 the prototype), and the gu5 review P3 fixes."""
+
+import unittest
+
+try:  # pytest-style module; plain unittest (CI installs requirements-baseline.txt: no pytest)
+    import pytest  # skips the whole module, as tests/test_dfthcsos_gpu.py does
+except ImportError:  # pragma: no cover - depends on the environment
+    raise unittest.SkipTest("pytest-style tests: run them with pytest (MS-A2, kickmix build)")
 
 import hashlib
 import importlib.util
@@ -11,7 +18,6 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 from vqcc.dqi_circuit import ROUND4, DqiParams
 
@@ -26,7 +32,8 @@ except ImportError:  # pragma: no cover
 
 needs_km = pytest.mark.skipif(G is None, reason="kickmix not installed")
 
-DEFAULT_SHA = "36ea019f1174e0db0be016a11a33d52a6edf8c19d3702bddfa338bd9a5456719"  # main a5edbc7
+PMJB_SHA = "36ea019f1174e0db0be016a11a33d52a6edf8c19d3702bddfa338bd9a5456719"  # CHIEN_SKIP, main a5edbc7
+GU_SHA = "470d95193701b7acffed8047a047bc58a89e38cd6437a25ed34466a2357ad92a"    # gu6 official run
 ROUND4_SHA = "21c6b04dc314e3bff960ea7966e8b1db1aa2e00fa4ef597fa6a957205c592db1"   # PR #49
 GU_Q, GU_T = 1819, 472_048
 
@@ -56,8 +63,15 @@ def test_gu_params_and_validation():
     assert p.decoder_impl == "gu" and p.chien_skip_impl == 70
     v = p.variant()
     assert (v["decoder"], v["bm"], v["bm_depth"], v["bm_dbits"], v["euclid_ring"]) == ("gu", "slotfree", 1, 7, 19)
-    assert DqiParams().decoder_impl == "pmjb"                    # the default is untouched
+    assert DqiParams().decoder_impl == "gu"                      # the default since gu7
+    assert DqiParams().variant() == v == DqiParams(chien_skip=70).variant()
     assert DqiParams(chien_skip=70, decoder="gu") == DqiParams(decoder="gu", chien_skip=70)
+    for kw in (dict(pmjb_m=7), dict(pmjb_rev=5, pmjb_qcap=None), dict(chien_skip=0),
+               dict(inverse="kickmix")):                         # auto + pmjb options: pmjb
+        assert DqiParams(**kw).decoder_impl == "pmjb", kw
+    assert DqiParams(bm_depth=2).decoder_impl == "bm"
+    with pytest.raises(ValueError, match="resolves to 'gu'"):    # review P3-3
+        DqiParams(decoder="gu", pmjb_rev=5)
     for bad in (dict(bm_depth=2), dict(bm="bennett"), dict(chien_skip=0), dict(m=63, n=6, degree=6),
                 dict(pmjb_m=7), dict(inverse="kickmix"), dict(multiplier="kickmix")):
         with pytest.raises(ValueError):
@@ -79,18 +93,24 @@ def test_generate_decoder_gu_flag():
             gen.params_from_args(parse(argv))
     with pytest.raises(ValueError):
         gen.params_from_args(parse(["--decoder", "gu", "--chien-skip", "0"]))
-    assert gen.params_from_args(parse([])) == DqiParams()       # default unchanged
+    d = gen.params_from_args(parse([]))                         # no flag: gu (gu7 default)
+    assert d == DqiParams() and d.variant() == p.variant()
+    assert gen.params_from_args(parse(["--decoder", "auto"])).decoder_impl == "gu"
+    assert gen.params_from_args(parse(["--pmjb-m", "5"])).decoder_impl == "pmjb"
+    assert gen.params_from_args(parse(["--pmjb-rev", "6"])).decoder_impl == "pmjb"
 
 
 # ------------------------------------------------------------------ circuits (kickmix)
 
 @needs_km
-def test_default_and_round4_bytes_unchanged():
-    """The opt-in decoder changes no existing circuit: the default writes the officially verified
-    .kmb (11.6289x) and ROUND4 the round-4 one, byte for byte."""
+def test_default_and_preset_bytes():
+    """gu7: the default writes the officially verified gu .kmb (12.8986x); the CHIEN_SKIP preset
+    (pinned to pmjb) still writes the .kmb of Kaggle submissions 10-12 (11.6289x) and ROUND4 the
+    round-4 one, byte for byte."""
 
-    from vqcc.dqi_circuit import build_dqi_circuit
-    assert _sha(build_dqi_circuit(DqiParams())) == DEFAULT_SHA
+    from vqcc.dqi_circuit import CHIEN_SKIP, build_dqi_circuit
+    assert _sha(build_dqi_circuit(DqiParams())) == GU_SHA
+    assert _sha(build_dqi_circuit(DqiParams(**CHIEN_SKIP))) == PMJB_SHA
     assert _sha(build_dqi_circuit(DqiParams(**ROUND4))) == ROUND4_SHA
 
 
@@ -126,6 +146,9 @@ def test_guard_negative_control():
     g.x(km.array(list(q)[1:]))
     with pytest.raises(AssertionError, match="Dreg"):
         g.cx(list(q)[1], list(q)[0])
+    with pytest.raises(AssertionError, match="Dreg"):       # review P3-1: nested lists too
+        g._check("x", [[list(q)[1]], [km.array([list(q)[0]])]])
+    g._check("x", [[list(q)[1]], (list(q)[2],)])
 
 
 @needs_km

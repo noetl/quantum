@@ -1,8 +1,14 @@
 """gu4: gate-level Psi scan (full 4,095 positions) and evaluator (cross block + whole in-place
 evaluator), checked against the gu2 prototype; the updated cost model and projection."""
 
+import unittest
+
+try:  # pytest-style module; plain unittest (CI installs requirements-baseline.txt: no pytest)
+    import pytest  # skips the whole module, as tests/test_dfthcsos_gpu.py does
+except ImportError:  # pragma: no cover - depends on the environment
+    raise unittest.SkipTest("pytest-style tests: run them with pytest (MS-A2, kickmix build)")
+
 import numpy as np
-import pytest
 
 from vqcc.dqi_gu_model import GU4, NUM, Gu2Options, evaluator, summary2, timeline2
 

@@ -1,12 +1,18 @@
 """gu2 (padded normal-orientation Euclid): prototype identities, streamed Toeplitz counts, the
 gate-level inverse-select, measured delta primitives, cost model and register layout."""
 
+import unittest
+
+try:  # pytest-style module; plain unittest (CI installs requirements-baseline.txt: no pytest)
+    import pytest  # skips the whole module, as tests/test_dfthcsos_gpu.py does
+except ImportError:  # pragma: no cover - depends on the environment
+    raise unittest.SkipTest("pytest-style tests: run them with pytest (MS-A2, kickmix build)")
+
 import importlib.util
 import sys
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 from vqcc.dqi_decoder_model import Field, Params
 from vqcc.dqi_gu_model import (PRIM, Gu2Options, P_lower, R_TABLE, finalize2, rate_R, stages2,

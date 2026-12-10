@@ -1,7 +1,13 @@
 """Gu-style decoder: cost model invariants and a small functional run of the prototype."""
 
+import unittest
+
+try:  # pytest-style module; plain unittest (CI installs requirements-baseline.txt: no pytest)
+    import pytest  # skips the whole module, as tests/test_dfthcsos_gpu.py does
+except ImportError:  # pragma: no cover - depends on the environment
+    raise unittest.SkipTest("pytest-style tests: run them with pytest (MS-A2, kickmix build)")
+
 import numpy as np
-import pytest
 
 from vqcc.dqi_decoder_model import Field, Params
 from vqcc.dqi_gu_model import (BM_FWD_MEASURED, PAPER, GuOptions, R_TABLE, bm_forward, bm_reverse,

@@ -1,7 +1,8 @@
-"""gu6: the whole Gu-style decoder chained into ONE circuit (opt-in: ``DqiParams(decoder="gu")``,
-``tasks/dqi/generate.py --decoder gu``).  Every block is the gate build that gu3..gu5 checked on
-its own (``vqcc.dqi_gu_gates``); this module only wires them on one register map and asserts the
-register lifetimes at the block boundaries.  Defaults and every existing circuit are untouched.
+"""gu6: the whole Gu-style decoder chained into ONE circuit (``DqiParams(decoder="gu")``; the
+default ``DqiParams()`` / ``tasks/dqi/generate.py`` since gu7).  Every block is the gate build that
+gu3..gu5 checked on its own (``vqcc.dqi_gu_gates``); this module only wires them on one register
+map and asserts the register lifetimes at the block boundaries.  Every preset circuit (ROUND4,
+ROUND5, ROUND6, CHIEN_SKIP) is untouched.
 
 Order (forward, then the exact reverses):
 
@@ -19,8 +20,8 @@ Order (forward, then the exact reverses):
      BM reverse with the gu3 ``rev_trick``.
 
 Register map (``scripts/dqi_gu_layout.py``): S (70 words, input), Lam/sigma (36), Bt (36), BM
-stack (1), Dreg (7 bits) live from BM to BM reverse; X (3 words), Y (1), Euclid stack (1), delta (4
-bits) live from the seed to the seed reverse; Y (1 word, A_18) from the finalize to the finalize
+stack (1), Dreg (7 bits) live from BM to BM reverse; X (3 words), Euclid stack (1), delta (4 bits)
+live from the seed to the seed reverse; Y (1 word, A_18) from the finalize to the finalize
 reverse only, so the Euclid rounds run on 1,775 live qubits + their 44 transient = 1,819.  Everything is allocated with ``alloc`` (the
 verifier allows no register but S and E).
 
@@ -66,20 +67,27 @@ class _Guard:
 
         return call
 
-    def _check(self, op, a):
-        if isinstance(a, (int, bool, str, float)) or a is None:
+    def _check(self, op, a, depth=0):
+        """Raise if ``a`` is, or contains at any nesting depth, a frozen qubit (review P3-1: a
+        list of words is checked word by word, not skipped)."""
+
+        if isinstance(a, (int, bool, str, float, bytes)) or a is None:
             return
+        try:
+            hit = self._frozen.get(a)
+        except TypeError:                # unhashable: a container, look inside
+            hit = None
+        if hit is not None:
+            raise AssertionError(f"gu lifetime: {op} touches {hit} while it must be idle")
         try:
             items = list(a)
         except TypeError:
-            items = [a]
+            return                       # a hashable non-iterable that is not frozen
+        if len(items) == 1 and items[0] is a:
+            return                       # a single qubit that iterates to itself
+        assert depth < 16, f"gu lifetime guard: {op} argument nested too deeply"
         for q in items:
-            try:
-                hit = self._frozen.get(q)
-            except TypeError:
-                continue
-            if hit is not None:
-                raise AssertionError(f"gu lifetime: {op} touches {hit} while it must be idle")
+            self._check(op, q, depth + 1)
 
 
 class GuChain:

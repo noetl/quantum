@@ -29,6 +29,7 @@ of the full circuit has ~42M lines; the raw ``.kmb`` sha256 is always recorded).
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import os
 import sys
@@ -86,8 +87,10 @@ def pmjb_flags_given(args) -> list[str]:
 
 
 def params_from_args(args):
-    """``DqiParams`` for the parsed options.  Any BM flag (``bm_flags_given``) builds the BM
-    decoder (``decoder="bm"``), never pmjb with the flag ignored.  Raises ``ValueError`` on a
+    """``DqiParams`` for the parsed options.  No decoder flag builds the default, the Gu-style
+    decoder (gu7).  Any BM flag (``bm_flags_given``) builds the BM decoder (``decoder="bm"``),
+    never pmjb with the flag ignored; any pmjb flag (``pmjb_flags_given``) with ``--decoder auto``
+    builds pmjb, and so does ``--chien-skip`` other than 70 or ``--inverse`` other than auto.  Raises ``ValueError`` on a
     conflict or an unsupported value (e.g. ``--pmjb-m 0``)."""
 
     from vqcc.dqi_circuit import SLOTFREE_EXACT, DqiParams
@@ -105,10 +108,13 @@ def params_from_args(args):
         raise ValueError("--bm-depth / --bm-dbits take an integer or 'exact'") from None
     if args.bm_exact:
         bm_kw = dict(SLOTFREE_EXACT)
+    pm = pmjb_flags_given(args)
     if bm_flags_given(args):
         bm_kw["decoder"] = "bm"
     elif args.decoder != "auto":
         bm_kw["decoder"] = args.decoder
+    elif pm and (args.m, args.n, args.degree) == (4095, 70, 12):
+        bm_kw["decoder"] = "pmjb"              # pmjb flags with auto: pmjb, even at default values
     if args.pmjb_m is not None:
         bm_kw["pmjb_m"] = args.pmjb_m
     rev = getattr(args, "pmjb_rev", None)
@@ -122,14 +128,16 @@ def params_from_args(args):
             bm_kw["pmjb_qcap"] = None if qcap == "none" else int(qcap)
         except ValueError:
             raise ValueError("--pmjb-qcap takes an integer or 'none'") from None
-    pm = pmjb_flags_given(args)
     skip = getattr(args, "chien_skip", None)
     if skip is not None:
         bm_kw["chien_skip"] = skip
     params = DqiParams(m=args.m, n=args.n, degree=args.degree, inverse=args.inverse, **bm_kw)
+    if params.decoder == "auto" and params.decoder_impl == "pmjb":
+        # options that keep pmjb under auto: name it, so the presets compare equal (ROUND5 / ROUND6)
+        params = dataclasses.replace(params, decoder="pmjb")
     if pm and params.decoder_impl != "pmjb":
-        raise ValueError(f"{', '.join(pm)} given, but the decoder resolves to 'bm' (pmjb is the "
-                         "full instance only)")
+        raise ValueError(f"{', '.join(pm)} given, but the decoder resolves to "
+                         f"{params.decoder_impl!r} (pmjb is the full instance only)")
     return params
 
 
@@ -150,8 +158,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="BM family (DqiParams.bm); any BM flag (--bm other than auto, "
                          "--bm-depth, --bm-dbits, --bm-exact) builds the BM decoder")
     ap.add_argument("--decoder", choices=("auto", "bm", "pmjb", "gu"), default="auto",
-                    help="decoder family (DqiParams.decoder); auto = the current default; gu = "
-                         "the opt-in Gu-style decoder (vqcc/dqi_gu_circuit.py; no BM or pmjb flags)")
+                    help="decoder family (DqiParams.decoder); auto = the default: gu (the "
+                         "Gu-style decoder, vqcc/dqi_gu_circuit.py) without BM / pmjb flags, pmjb "
+                         "with pmjb flags or --chien-skip other than 70, bm with BM flags; "
+                         "pmjb = Kaggle submissions 10-12 with --chien-skip 70")
     ap.add_argument("--pmjb-m", type=int, default=None,
                     help="pmjb block size (DqiParams.pmjb_m; n = 70: 2..7, 9, 11..13, 17..22)")
     ap.add_argument("--pmjb-rev", type=int, choices=(5, 6), default=None,
@@ -161,7 +171,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="pmjb water level (DqiParams.pmjb_qcap, rev 6; default 1048; 'none')")
     ap.add_argument("--chien-skip", type=int, default=None,
                     help="omit the Chien body at this many positions (DqiParams.chien_skip; "
-                         "default 70 on the pmjb rev-6 circuit, else 0; 0 = round 6, "
+                         "default 70 on the gu and pmjb rev-6 circuits, else 0; 0 = round 6, "
                          "DqiParams(**ROUND6))")
     ap.add_argument("--bm-depth", default=None,
                     help="slot-free push-stack depth (DqiParams.bm_depth; 'exact' = t - 1, the "

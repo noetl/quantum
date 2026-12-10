@@ -136,7 +136,7 @@ class SmallInstances(unittest.TestCase):
         """B3: the report records every option as used (round 3b defaults, ROUND2, ROUND3A)."""
         v = DqiParams(**ROUND3B).variant()
         self.assertEqual(DqiParams(decoder="bm").variant()["bm"], "slotfree")
-        self.assertNotIn("bm", DqiParams().variant())          # pmjb: no BM option reported
+        self.assertNotIn("bm", DqiParams(decoder="pmjb").variant())  # pmjb: no BM option reported
         self.assertEqual({k: v[k] for k in ("inverse", "inverse_gf64", "multiplier", "chien",
                                             "omega_inverse", "bm_bound")},
                          {"inverse": "codex", "inverse_gf64": "rank15", "multiplier": "mul42",

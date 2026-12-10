@@ -118,7 +118,17 @@ Default (approximate) circuit sha256
 submission 3 (ref 59381997, public score 5.80839; see "Submission status" below).
 `DqiParams(**ROUND3B)` rebuilds round 3b.  Round 4 is merged (PR #49).
 
-dqi Chien skip, **new dqi headline 11.6289x** (2026-12-07, merged in PR #66 (main `a5edbc7`), the default on main; submitted
+dqi Gu-style decoder, **12.8986x** (gu6 + gu7, branch `feat/dqi-gu-costmodel-wt`, NOT merged, NOT
+submitted; the default `DqiParams()` / `generate.py` on that branch since gu7, `DqiParams(**CHIEN_SKIP)`
+= `generate.py --decoder pmjb` rebuilds the main circuit below): BM, normalize, pad, evaluator,
+35-round Euclid, finalize, Psi scan and the reverses in one circuit (`vqcc/dqi_gu_circuit.py`).
+Official verifier, MS-A2, `official_full: true`, `generate.py` with default flags, circuit sha256
+`470d95193701b7acffed8047a047bc58a89e38cd6437a25ed34466a2357ad92a`, Q 1,819, T 472,048, value errors
+5 / 4 / 1, phase 0, worst salt `""` 1,894,741,770,382.49; portfolio salts (`""`, `noetl-salt-1..4`)
+worst of 5: 12.8986x (salt `""`, 1,894,741,770,382.49; all 5 PASS, value errors 5 / 2 / 2 / 1 / 4, phase 0).  Geomean with invsqrt 11.0899x and dfthcsos 5.0008x: 8.9434x (local
+calculation).  Details: `tasks/dqi/README.md` "Gu-style decoder".
+
+dqi Chien skip, **dqi headline on main 11.6289x** (2026-12-07, merged in PR #66 (main `a5edbc7`), the default on main; submitted
 as Kaggle submission 10 (ref 59506528, public 8.46512)): `chien_skip=70` folds 70 fixed positions into a syndrome phase and omits
 their Chien bodies.  Official verifier, MS-A2, `official_full: true`, `generate.py` with default flags, circuit
 sha256 `36ea019f1174e0db0be016a11a33d52a6edf8c19d3702bddfa338bd9a5456719`, Q 1,048, T 1,598,949:

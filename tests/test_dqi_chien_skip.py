@@ -169,13 +169,12 @@ class FullInstance(unittest.TestCase):
             self.assertEqual(circuit.num_qubits, Q)
         self.assertNotIn("Z_POW", str(self.skip.operation_statistics()))
 
-    def test_round6_preset_and_default_bytes(self):
-        """``DqiParams(**ROUND6)`` writes the round-6 .kmb (main c7660c9) byte for byte; the
-        default writes the officially verified chien_skip=70 one."""
-        from vqcc.dqi_circuit import DqiParams, build_dqi_circuit
-        default = build_dqi_circuit(DqiParams())
+    def test_round6_and_chien_skip_preset_bytes(self):
+        """``DqiParams(**ROUND6)`` writes the round-6 .kmb (main c7660c9) byte for byte, and
+        ``DqiParams(**CHIEN_SKIP)`` (pinned to pmjb since gu7 made gu the default) the officially
+        verified chien_skip=70 one of Kaggle submissions 10-12."""
         with tempfile.TemporaryDirectory() as tmp:
-            for circuit, want in ((self.base, ROUND6_SHA), (default, SKIP_SHA)):
+            for circuit, want in ((self.base, ROUND6_SHA), (self.skip, SKIP_SHA)):
                 path = os.path.join(tmp, "c.kmb")
                 circuit.to_file(path, format="kmb")
                 h = hashlib.sha256()
@@ -271,6 +270,10 @@ class Options(unittest.TestCase):
         self.assertEqual(DqiParams().chien_skip_impl, 70)
         self.assertEqual(DqiParams().variant()["chien_skip"], 70)
         self.assertEqual(DqiParams(**CHIEN_SKIP).chien_skip_impl, 70)
+        for preset in (CHIEN_SKIP, ROUND5, ROUND6):          # gu7: the presets pin pmjb
+            self.assertEqual(DqiParams(**preset).decoder_impl, "pmjb", preset)
+        self.assertEqual(DqiParams(**CHIEN_SKIP).variant(),
+                         dict(DqiParams(decoder="pmjb").variant()))
         self.assertEqual(DqiParams(**ROUND6).variant()["chien_skip"], 0)
         for kw in (ROUND4, ROUND5, dict(m=15, n=4, degree=4), dict(m=4095, n=4, degree=12)):
             self.assertEqual(DqiParams(**kw).chien_skip_impl, 0, kw)
@@ -290,10 +293,16 @@ class Options(unittest.TestCase):
         parse = gen.build_parser().parse_args
         from vqcc.dqi_circuit import ROUND5, ROUND6, DqiParams
         params = lambda *argv: gen.params_from_args(parse(list(argv)))
+        from vqcc.dqi_circuit import CHIEN_SKIP
         self.assertEqual(params(), DqiParams())
+        self.assertEqual(params().decoder_impl, "gu")                # the default since gu7
         self.assertEqual(params().chien_skip_impl, 70)
         self.assertEqual(params("--chien-skip", "0"), DqiParams(**ROUND6))
         self.assertEqual(params("--chien-skip", "70").chien_skip_impl, 70)
+        self.assertEqual(params("--decoder", "pmjb"), DqiParams(decoder="pmjb"))
+        self.assertEqual(params("--decoder", "pmjb", "--chien-skip", "70"),
+                         DqiParams(**CHIEN_SKIP))
+        self.assertEqual(params("--pmjb-m", "5"), DqiParams(decoder="pmjb", pmjb_m=5))
         self.assertEqual(params("--pmjb-rev", "5"), DqiParams(**ROUND5))
         self.assertEqual(params("--pmjb-rev", "5").chien_skip_impl, 0)
         with self.assertRaises(ValueError):
