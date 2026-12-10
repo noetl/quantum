@@ -75,7 +75,10 @@ class DqiParams:
     # decoder family: "auto" (= "pmjb" on the full instance m 4095 / n 70 / degree 12 when ``bm``
     # is "auto", else "bm") | "pmjb": round 5 packed J-fraction with block-Moebius chunks
     # (vqcc/dqi_pmjb_model.py, vqcc/dqi_pmjb_circuit.py; full instance only) | "bm": the
-    # Berlekamp-Massey family selected by ``bm`` (round 4 = ``DqiParams(**ROUND4)``)
+    # Berlekamp-Massey family selected by ``bm`` (round 4 = ``DqiParams(**ROUND4)``) | "gu"
+    # (opt-in, gu6): the Gu-style decoder (round-4 BM, normalize, pad, evaluator, Euclid,
+    # finalize, Psi scan and the reverses chained in one circuit; vqcc/dqi_gu_circuit.py; full
+    # instance only, chien_skip 70, BM options at their defaults)
     decoder: str = "auto"
     # block size of the pmjb J stage (pmjb only; n = 70: 2..7, 9, 11..13, 17..22, see
     # ``vqcc.dqi_pmjb_model.check_block_size``)
@@ -102,12 +105,27 @@ class DqiParams:
         to "bm" (the default 5 cannot be told apart from "not given"), slot-free-only options
         (``SLOTFREE_ONLY``) with ``bm="bennett"``, an unsupported ``pmjb_m``.  With ``decoder="auto"`` a BM-only option selects the BM family."""
 
-        if self.decoder not in ("auto", "bm", "pmjb"):
+        if self.decoder not in ("auto", "bm", "pmjb", "gu"):
             raise ValueError(f"unknown decoder {self.decoder!r}")
         k = self.chien_skip
         if k is not None and (isinstance(k, bool) or not isinstance(k, int)
                               or not 0 <= k <= min(self.n, self.m)):
             raise ValueError(f"chien_skip must be an int in 0..min(n, m), got {k!r}")
+        if self.decoder_impl == "gu":
+            if (self.m, self.n, self.degree) != (4095, 70, 12):
+                raise ValueError("decoder='gu' is built for the full instance only "
+                                 "(m 4095, n 70, degree 12)")
+            used = self.bm_options_set()
+            if used:
+                raise ValueError(f"decoder='gu' uses the round-4 slot-free BM as is; it does not "
+                                 f"take the BM options {used}")
+            if self.chien_skip not in (None, GU_CHIEN_SKIP):
+                raise ValueError(f"decoder='gu' scans from position {GU_CHIEN_SKIP} "
+                                 f"(chien_skip={GU_CHIEN_SKIP}), got {self.chien_skip!r}")
+            if (self.inverse, self.multiplier, self.chien, self.inverse_gf64,
+                    self.inverse_streamed) != ("auto",) * 5:
+                raise ValueError("decoder='gu' is built with the default arithmetic options "
+                                 "(inverse / multiplier / chien / inverse_gf64 / inverse_streamed)")
         if self.decoder_impl == "pmjb":
             if (self.m, self.n, self.degree) != (4095, 70, 12):
                 raise ValueError("decoder='pmjb' is built for the full instance only "
@@ -151,6 +169,8 @@ class DqiParams:
     @property
     def chien_skip_impl(self) -> int:
         if self.chien_skip is None:
+            if self.decoder_impl == "gu":
+                return GU_CHIEN_SKIP
             return self.n if self.decoder_impl == "pmjb" and self.pmjb_rev == 6 else 0
         return self.chien_skip
 
@@ -250,6 +270,13 @@ class DqiParams:
                "inverse_streamed": self.inverse_streamed_impl if codex else None,
                "multiplier": self.mul_impl, "chien": self.chien_impl,
                "chien_skip": self.chien_skip_impl}
+        if self.decoder_impl == "gu":
+            o = self.slotfree_options
+            out.update({"bm": "slotfree", "bm_depth": o.depth, "bm_dslack": self.bm_dslack,
+                        "bm_sslack": self.bm_sslack, "bm_dbits": self.bm_dbits,
+                        "bm_rev_trick": True, "euclid_ring": 19, "euclid_rounds": 35,
+                        "euclid_depth": 1, "euclid_dbits": 4, "euclid_topmask": "xinv"})
+            return out
         if self.decoder_impl == "pmjb":
             out["pmjb_m"] = self.pmjb_m
             out["pmjb_rev"] = self.pmjb_rev
@@ -280,6 +307,7 @@ BM_ONLY = dict(bm="auto", bm_bound="auto", omega_inverse="auto", bm_depth=1, bm_
 decoder under ``decoder="auto"`` and is rejected with ``decoder="pmjb"``."""
 SLOTFREE_ONLY = ("bm_depth", "bm_dslack", "bm_sslack", "bm_dbits")
 """BM options only the slot-free BM reads; rejected with ``bm="bennett"``."""
+GU_CHIEN_SKIP = 70  # the gu scan's first body (vqcc.dqi_gu_gates.SCAN_SKIP)
 BM_FREE_PMJB_M = 5  # the pmjb_m default; any other value needs a decoder that resolves to pmjb
 PMJB_ONLY = dict(pmjb_m=BM_FREE_PMJB_M, pmjb_rev=6, pmjb_qcap=1048)
 """The pmjb-only options with their defaults; any other value is rejected when the decoder
@@ -389,6 +417,7 @@ class _Builder:
         self.E = [b.create_classical_register(d, name=f"E{j}") for j in range(p.m)]
         self.peak = 0
         self.skip = None  # vqcc.dqi_chien_skip.Emitter when chien_skip > 0
+        self.gu_audit = False  # decoder="gu": lifetime guard (vqcc.dqi_gu_circuit), tests only
 
     # -- helpers -----------------------------------------------------------------
     def alloc(self, count: int):
@@ -522,6 +551,10 @@ class _Builder:
             f = Field(Params(m=self.p.m, n=self.p.n, degree=self.p.degree))
             with self.b.mark("chien_skip"):
                 self.skip = Emitter(self.b, f, self.p.chien_skip_impl, self.E, self.S)
+        if self.p.decoder_impl == "gu":
+            from vqcc.dqi_gu_circuit import build_gu
+
+            return build_gu(self, audit=self.gu_audit)
         if self.p.decoder_impl == "pmjb":
             from vqcc.dqi_pmjb_circuit import build_pmjb
 
@@ -999,10 +1032,14 @@ class _Builder:
 
 
 def build_dqi_circuit(params: DqiParams | None = None, hook: Callable | None = None,
-                      stop_after: str | None = None) -> km.Circuit:
-    """Build the circuit; ``stop_after`` (a stage name) returns a partial circuit for accounting."""
+                      stop_after: str | None = None, gu_audit: bool = False) -> km.Circuit:
+    """Build the circuit; ``stop_after`` (a stage name) returns a partial circuit for accounting.
+    ``gu_audit`` (``decoder="gu"`` only): build with the lifetime guard of vqcc/dqi_gu_circuit.py
+    (same circuit, slower build)."""
 
-    return _Builder(params or DqiParams(), hook, stop_after).build()
+    bl = _Builder(params or DqiParams(), hook, stop_after)
+    bl.gu_audit = gu_audit
+    return bl.build()
 
 
 def canonical_fingerprint(circuit: km.Circuit) -> str:

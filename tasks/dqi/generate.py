@@ -65,15 +65,16 @@ def option_conflict(args) -> str | None:
     BM selection would otherwise be silently ignored."""
 
     bm = bm_flags_given(args)
-    if bm and args.decoder == "pmjb":
-        return f"{', '.join(bm)} configure the BM decoder; they cannot be combined with --decoder pmjb"
+    if bm and args.decoder in ("pmjb", "gu"):
+        return (f"{', '.join(bm)} configure the BM decoder; they cannot be combined with "
+                f"--decoder {args.decoder}")
     if args.bm == "bennett" and (args.bm_depth is not None or args.bm_dbits is not None
                                  or args.bm_exact):
         return "--bm-depth / --bm-dbits / --bm-exact configure the slot-free BM; not --bm bennett"
     pm = pmjb_flags_given(args)
-    if pm and (bm or args.decoder == "bm"):
+    if pm and (bm or args.decoder in ("bm", "gu")):
         return (f"{', '.join(pm)} configure the pmjb decoder; they cannot be combined with "
-                "--decoder bm or BM flags")
+                f"--decoder {args.decoder if args.decoder != 'auto' else 'bm'} or BM flags")
     return None
 
 
@@ -148,8 +149,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--bm", choices=("auto", "bennett", "slotfree"), default="auto",
                     help="BM family (DqiParams.bm); any BM flag (--bm other than auto, "
                          "--bm-depth, --bm-dbits, --bm-exact) builds the BM decoder")
-    ap.add_argument("--decoder", choices=("auto", "bm", "pmjb"), default="auto",
-                    help="decoder family (DqiParams.decoder); auto = the current default")
+    ap.add_argument("--decoder", choices=("auto", "bm", "pmjb", "gu"), default="auto",
+                    help="decoder family (DqiParams.decoder); auto = the current default; gu = "
+                         "the opt-in Gu-style decoder (vqcc/dqi_gu_circuit.py; no BM or pmjb flags)")
     ap.add_argument("--pmjb-m", type=int, default=None,
                     help="pmjb block size (DqiParams.pmjb_m; n = 70: 2..7, 9, 11..13, 17..22)")
     ap.add_argument("--pmjb-rev", type=int, choices=(5, 6), default=None,

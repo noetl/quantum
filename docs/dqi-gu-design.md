@@ -355,3 +355,83 @@ before and after every swap on every shot (`Euclid2Options.check_vdeg`, on by de
 - **P3-5:** `spurious_root` is provably empty on `bm_ok` shots. h_j has no root in GF(4096), so
   σ̂'s roots in F* are σ's. Its 64-shot subsample is therefore a code smoke test, not a sampled
   rate.
+
+## gu6: the whole decoder chained in one opt-in circuit (official verifier, measured)
+
+`DqiParams(decoder="gu")` (`tasks/dqi/generate.py --decoder gu`) builds the decoder as one circuit
+(`vqcc/dqi_gu_circuit.py`): chien_skip fold of positions 0..69, BM (round-4 slot-free), normalize,
+pad, evaluator, seed, 35 Euclid rounds, finalize, the 4,095-position scan, then finalize, Euclid,
+seed, evaluator, pad and normalize reversed, and the BM reverse with `rev_trick`.  Nothing else
+changed: the default (`DqiParams()`, sha `36ea019f...`) and `DqiParams(**ROUND4)` (sha
+`21c6b04d...`) are rebuilt byte for byte (`tests/test_dqi_gu6.py`).  The option takes no BM, pmjb
+or arithmetic flag (refused), and chien_skip must be 70.
+
+**Register map.** S (70 words), Lam/sigma (36), Bt (36), BM stack (1 word) and Dreg (7 bits) are
+live from BM to BM reverse (1,723 qubits).  Ring 1 is S_35..53; ring 2 is S_54..69 plus three X
+words.  X, the Euclid stack (1 word) and delta (4 bits) are live from the seed to the seed reverse
+(1,775 in all).  The A overflow word Y (A_18) is live **only from the finalize to the finalize
+reverse**.  The first chain allocated Y with the Euclid registers, which made Q 1,831 =
+1,787 + 44: the Euclid round transient is 44 (GU3), and the model's 1,819 = 1,775 + 44 has no Y
+during Euclid.  Moving Y restored it.
+
+**Lifetimes.**
+- At every block boundary the build asserts that the allocator holds exactly the live map, so
+  every transient is freed.
+- With `gu_audit` (tests, check script) a builder guard raises on any gate that touches Dreg
+  between the pad and the pad reverse, or touches Bt or the BM stack between the BM and the BM
+  reverse.  A negative-control test shows that the guard fires.
+- The sqrt form is undone inside seed and finalize.
+- `scripts/dqi_gu6_check.py cuts` cuts the build at all 18 boundaries.  On 2,048
+  verifier-distributed shots, every live register equals the prototype at each boundary: sigma^
+  in plain form, Lam_0 in word 0, Dreg, Bt, rings, Y, stack and delta.  Ancillas are |0> and
+  there is no phase: 0 / 0 / 0 at every cut.
+
+**Measured (MS-A2).** Every block equals the model and the standalone gate builds exactly:
+
+| block | T | | block | T |
+|---|---|---|---|---|
+| BM | 146,372 | | finalize rev | 7,752 |
+| normalize | 1,536 | | Euclid rev | 42,707 |
+| pad | 2,100 | | seed rev, X/stack/delta free | 0 |
+| evaluator | 15,246 | | evaluator rev | 15,246 |
+| seed | 0 | | pad rev | 2,100 |
+| Euclid (35 rounds) | 41,272 | | normalize rev | 1,536 |
+| finalize | 7,038 | | BM rev (trick) | 96,568 |
+| scan | 92,575 | | **total** | **472,048** |
+
+**Q is 1,819**, peaking in Euclid.  The cut peaks are: BM 1,770, seed 1,775, Euclid 1,819.  The
+circuit has 63,142,798 operations, reaction depth 3,628 and a 618 MB `.kmb`.  The T count is
+static: no Toffoli is conditioned on a measurement.
+
+**End to end, all shots (`dqi_gu6_check.py e2e`).** This is the verifier's contract: S restored,
+every other qubit |0>, phase (-1)^sum popcount(e_j & M_j) under uniform masks.  It runs over
+verifier-weighted shots with no prototype filter, on 5 seeds x 102,400 = 512,000 shots:
+- 15 failures, all value errors and 0 phase errors: 3.00 per 102,400, against the model's 3.71
+  (Poisson P(<= 15 | 18.6) = 0.24);
+- each failing shot is one the prototype classes predict, and each predicted shot failed: 11
+  `bm_dirty` and 4 `stack_overflow` (with `ring_read` / `alpha_mbu` on the same shots);
+  unexplained 0;
+- Lam_0 = 0 on no shot.
+
+Negative control: the phase scored against independent masks gives 4,144 / 8,192 phase errors.
+
+**Official verifier, 3 salts** (`scripts/dqi_gu_verify.sh`, `official_full: true`, 112 s wall):
+
+| salt | value / phase | R | score | ratio |
+|---|---|---|---|---|
+| `""` | 5 / 0 | 1.21311 | 1,894,741,770,382.49 | **12.8986x** |
+| `noetl-s1` | 4 / 0 | 1.20946 | 1,889,054,657,775.42 | 12.9374x |
+| `noetl-s2` | 1 / 0 | 1.19673 | 1,869,167,763,155.34 | 13.0751x |
+
+- The worst salt gives **12.8986x**, geomean cbrt(11.0899 x 12.8986 x 5.0008) = **8.9434**.
+- Main is 11.6289x, geomean 8.6398.
+- The projection at R(3.71) was 12.949x; the gate is 12.2x.
+- Circuit sha256 `470d9519...d92a`.  The circuit is not committed: it is in
+  `~/scratch/gu6/official` on MS-A2.
+
+**gu5 review P3s.**
+- A: the evaluator checks feed a random nonzero Lam_0 in word 0.
+- B: the headroom is quoted at R(3.71): 501,032 T.
+- C: `finalize_shots` takes sigma^, Lam_0, E and O from the `euclid_shots` pass.
+- D: finalize `muls` is 166 / 183 (`toeplitz_muls` 147).
+- E: `pad_controls(dbits)` goes through `dgeom`.

@@ -443,10 +443,11 @@ def ring_inputs(snap: dict, r: int, R: int = RING) -> tuple[dict, np.ndarray]:
     return vals, bad
 
 
-def euclid_shots(n: int, seed: int, probs=None):
+def euclid_shots(n: int, seed: int, probs=None, extra: dict | None = None):
     """Prototype Euclid inputs for ``n`` sampled shots: (snap list, ok mask, euclid result).
     ``ok``: BM clean and correct and no Euclid failure class (the shots the circuit must get
-    right)."""
+    right).  ``extra`` (review P3-C): filled from the SAME pass with sigma^ (``sh``), ``lam0``,
+    ``E``, ``O`` of the returned shots, so callers never resample."""
 
     from vqcc.dqi_decoder_model import Field, Params
     from vqcc.dqi_gu_proto import GF, highest
@@ -468,6 +469,8 @@ def euclid_shots(n: int, seed: int, probs=None):
     E, O = gf.sqrt(sh[:, 0::2]), gf.sqrt(sh[:, 1::2])
     snap: list = []
     eu = euclid2(gf, E, O, Euclid2Options(), snap=snap)
+    if extra is not None:
+        extra.update(g=gf, sh=sh, lam0=lam[:, 0], E=E, O=O)
     good = ~(eu["stack_overflow"] | eu["win_exceed"] | eu["ring_overlap"] | eu["ring_read"] | eu["dwrap"] |
              eu["inv_fail"] | eu["g0_mbu"] | eu["alpha_mbu"] | eu["w_mbu"] | eu["not_done"])
     return snap, good, eu
@@ -1046,16 +1049,11 @@ def check_evaluator_cross(shots: int, seed: int = 1, d: dict | None = None) -> d
     g = GF(Field(Params()))
     rng = np.random.default_rng(seed)
     bt = evaluator_cross_circuit()
-    H = rng.integers(0, 4096, size=(shots, 36))
-    H[:, 0] = 1
-    Sv = rng.integers(0, 4096, size=(shots, 70))
-    if d is not None:
-        H = np.concatenate([H, d["sig"]])
-        Sv = np.concatenate([Sv, d["S"]])
+    H, Sv = _evaluator_inputs(rng, shots, d)
     N = len(H)
     lo = np.zeros_like(Sv)
     lo[:, :35] = Sv[:, :35]
-    want_hi = Sv[:, 35:] ^ polymul_trunc(g, H, lo, 70)[:, 35:]
+    want_hi = Sv[:, 35:] ^ polymul_trunc(g, _unit(H), lo, 70)[:, 35:]
     out = dict(shots=N, toffoli=bt.toffoli, muls=bt.muls, transient=bt.transient)
     inp = {f"h{i}": H[:, i] for i in range(36)}
     inp.update({f"s{i}": Sv[:, i] for i in range(70)})
@@ -1072,6 +1070,30 @@ def check_evaluator_cross(shots: int, seed: int = 1, d: dict | None = None) -> d
             wrong |= o[f"s{35 + i}"] != dst_hi[:, i]
         out[name] = dict(wrong=int(wrong.sum()), dirty=int(dirty.sum()), phase=int(phase.sum()))
     return out
+
+
+def _unit(H: np.ndarray) -> np.ndarray:
+    """sigma^ with its classical sigma^_0 = 1 (word 0 of the register holds Lam_0)."""
+
+    H1 = H.copy()
+    H1[:, 0] = 1
+    return H1
+
+
+def _evaluator_inputs(rng, shots: int, d: dict | None):
+    """(H, S) for the evaluator checks in the final storage form (review P3-A): word 0 of sigma^
+    holds a random NONZERO Lam_0 (the prototype's Lam_0 on prototype shots), which the circuit must
+    neither read nor change."""
+
+    H = rng.integers(0, 4096, size=(shots, 36))
+    H[:, 0] = rng.integers(1, 4096, size=shots)
+    Sv = rng.integers(0, 4096, size=(shots, 70))
+    if d is not None:
+        Hp = d["sig"].copy()
+        Hp[:, 0] = d["lam0"] if "lam0" in d else rng.integers(1, 4096, size=len(Hp))
+        H = np.concatenate([H, Hp])
+        Sv = np.concatenate([Sv, d["S"]])
+    return H, Sv
 
 
 def evaluator_circuit(reverse: bool = False, n: int = 70, nsig: int = 36) -> Built:
@@ -1102,16 +1124,10 @@ def check_evaluator(shots: int, seed: int = 1, d: dict | None = None) -> dict:
     from vqcc.dqi_gu_proto import GF, polymul_trunc
     g = GF(Field(Params()))
     rng = np.random.default_rng(seed)
-    H = rng.integers(0, 4096, size=(shots, 36))
-    H[:, 0] = 1
-    Sv = rng.integers(0, 4096, size=(shots, 70))
-    nproto = 0
-    if d is not None:
-        H = np.concatenate([H, d["sig"]])
-        Sv = np.concatenate([Sv, d["S"]])
-        nproto = len(d["sig"])
+    H, Sv = _evaluator_inputs(rng, shots, d)
+    nproto = 0 if d is None else len(d["sig"])
     N = len(H)
-    Wv = polymul_trunc(g, H, Sv, 70)
+    Wv = polymul_trunc(g, _unit(H), Sv, 70)
     out = dict(shots=N, proto_shots=nproto)
     if nproto:
         out["proto_hi_zero"] = bool((Wv[-nproto:, 35:] == 0).all())
@@ -1165,7 +1181,11 @@ def pad_controls(dbits: int | None = None, naive: bool = False):
 
     from vqcc.dqi_gu_proto2 import PADBITS
     p = DqiParams(**ROUND4)
-    bits, off, _ = dgeom(p.n, p.slotfree_options) if dbits is None else (dbits, 1 << (dbits - 1), 0)
+    o = p.slotfree_options
+    if dbits is not None:
+        o = dataclasses.replace(o, dbits=dbits)
+    bits, off, _ = dgeom(p.n, o)          # review P3-E: the BM's own offset, never re-derived
+    assert dbits is None or bits == dbits, (bits, dbits)
     assert off % 4 == 0 and bits >= 2 + PADBITS
     return [(2 + i, (not naive) and bool(((off >> 2) >> i) & 1)) for i in range(PADBITS)]
 
@@ -1431,11 +1451,14 @@ def finalize_apply(bl: _Builder, sig, ring1, ring2, yextra, reverse: bool = Fals
         b.gf2_phase_by_product(x, y, mask=bits, field=bl.field)
         b.free(bits)
 
+    extra = [0]                                   # multiplies outside the Toeplitz products
+
     def rescale(src_from, mul_by, erase_vs):
         """word := mul_by * word in place for every word of src_from (MBU vs erase_vs * new)."""
         tmp = bl.alloc(D)
         for wd in src_from:
             bl.mul(mul_by, wd, tmp)
+            extra[0] += 1
             mbu(wd, erase_vs, tmp)
             for q in range(D):
                 b.swap(wd[q], tmp[q])
@@ -1458,9 +1481,12 @@ def finalize_apply(bl: _Builder, sig, ring1, ring2, yextra, reverse: bool = Fals
         rescale(vf, c, lam)                       # ring 1: B -> vf
         for i in range(1, HALF_EU):
             bl.mul(lam, Ew[i], vg[i])             # vg_i = lam E_i
+            extra[0] += 1
     for w in sig[1:]:
         _apply_ops(b, w, ops, inverse=True)
-    return dict(B=vf, A=A, c=c, lam=lam, vg=vg, muls=tz.muls)
+    # review P3-D: ``muls`` counts every multiply (model: 166 forward, 183 reverse);
+    # ``toeplitz_muls`` the P(19) + R(19) part only (147)
+    return dict(B=vf, A=A, c=c, lam=lam, vg=vg, muls=tz.muls + extra[0], toeplitz_muls=tz.muls)
 
 
 LEN_AB_FIN = 19
@@ -1483,6 +1509,7 @@ def finalize_circuit(reverse: bool = False, R: int = RING, nextra: int = 1) -> B
     bt = Built(c, regs, dict(regs), named, int(c.operation_statistics().num_toffoli_like),
                int(c.num_qubits) - named - sum(len(x) for x in bl.S))
     bt.muls = m["muls"]
+    bt.toeplitz_muls = m["toeplitz_muls"]
     return bt
 
 
@@ -1491,32 +1518,16 @@ def finalize_shots(n: int, seed: int, probs=None) -> dict:
     failure class): the Euclid end snapshot, sigma^, Lam_0, A, B."""
 
     from vqcc.dqi_gu_proto import highest, polymul_trunc, series_div
-    snap, good, eu = euclid_shots(n, seed, probs)
-    # rebuild sigma^ / Lam_0 for the same shots (euclid_shots keeps BM-ok shots in order)
-    from vqcc.dqi_decoder_model import Field, Params
-    from vqcc.dqi_gu_proto import GF
-    from vqcc.dqi_gu_proto2 import pad, pad_polys
-    from vqcc.dqi_slotfree_batch import decode_ok, forward, sample
-    from vqcc.dqi_slotfree_model import SlotFreeOptions
-    f = Field(Params())
-    g = GF(f)
-    rng = np.random.default_rng(seed)
-    if probs is None:
-        probs = np.ones(Params().t + 1) / (Params().t + 1)
-    S, pos, w = sample(f, rng, probs, n)
-    res = forward(f, S, SlotFreeOptions())
-    ok = ~res["dirty"] & decode_ok(f, res["lam"], pos, w)
-    lam = res["lam"][ok]
-    sig = g.mul(lam, g.inv(lam[:, 0])[:, None])
-    sh, _ = pad(g, sig, highest(sig), pad_polys(g))
-    E, O = g.sqrt(sh[:, 0::2]), g.sqrt(sh[:, 1::2])
+    one: dict = {}
+    snap, good, eu = euclid_shots(n, seed, probs, extra=one)   # review P3-C: one pass
+    g, sh, E, O = one["g"], one["sh"], one["E"], one["O"]
     c, lamb = eu["c"], eu["lam"]
     Ep = np.zeros_like(eu["vg"]); Ep[:, :18] = E
     good = good & (g.mul(c, lamb) == 1) & ~(eu["vg"] != g.mul(lamb[:, None], Ep)).any(axis=1)
     good &= (highest(eu["vf"]) < LEN_AB_FIN) & (highest(eu["uf"]) < LEN_AB_FIN)
     B = g.mul(lamb[:, None], eu["vf"][:, :LEN_AB_FIN])
     A = series_div(g, polymul_trunc(g, B, O, LEN_AB_FIN), E, LEN_AB_FIN)
-    return dict(g=g, snap=snap[-1], snap0=snap[0], good=good, sh=sh, lam0=lam[:, 0], A=A, B=B, c=c,
+    return dict(g=g, snap=snap[-1], snap0=snap[0], good=good, sh=sh, lam0=one["lam0"], A=A, B=B, c=c,
                 lam=lamb, sampled=n)
 
 
@@ -1578,6 +1589,7 @@ def check_finalize(d: dict, seed: int = 1, R: int = RING) -> dict:
         wrong = np.zeros(N, bool)
         for k, v in dst.items():
             wrong |= o[k] != v
-        out[name] = dict(toffoli=bt.toffoli, muls=bt.muls, transient=bt.transient,
+        out[name] = dict(toffoli=bt.toffoli, muls=bt.muls, toeplitz_muls=bt.toeplitz_muls,
+                         transient=bt.transient,
                          wrong=int(wrong.sum()), dirty=int(dirty.sum()), phase=int(phase.sum()))
     return out

@@ -20,6 +20,11 @@ shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures 
 | score, worst salt | 24,439,466,758,900 | 8,136,222,006,454.6 | 6,417,466,368,792.71 | 5,435,912,212,891.75 | 2,570,675,845,609.32 | 2,294,428,734,636.88 | 2,108,979,079,781.58 (`""`; `noetl-s1` and `noetl-s2`: 2,099,337,571,212.57) | **2,101,618,579,823.79** (`""`; `noetl-s1` and `noetl-s2`: 2,092,010,720,864.72) |
 | ratio | 1.0 | 3.0038x | 3.8083x | 4.4959x | 9.5070x | 10.6517x | 11.5883x | **11.6289x** |
 
+**Opt-in Gu-style decoder (gu6, not the default):** `generate.py --decoder gu`
+(`DqiParams(decoder="gu")`) builds Q 1,819, T 472,048.  The official verifier at 3 salts
+(MS-A2, `official_full: true`) gives 5 / 4 / 1 value and 0 phase errors, worst salt
+1,894,741,770,382.49 = **12.8986x** (geomean 8.9434).  See "Gu-style decoder (opt-in)" below.
+
 **Current default** `dqi.kmb` sha256 `36ea019f1174e0db0be016a11a33d52a6edf8c19d3702bddfa338bd9a5456719`
 (62,091,389 operations), **11.6289x**: round 6 with `chien_skip=70`, see "Chien skip" below for
 the per-salt record.  Merged in PR #66 (main `a5edbc7`), submitted as Kaggle submission 10 (ref 59506528, public 8.46512) and again in submission 11 (ref 59534734, main `de477b2`, public 8.57023) and submission 12 (ref 59539864, main `f186fd7`, public 8.63976).  Previous: round 6, `DqiParams(**ROUND6)` (`generate.py --chien-skip 0`).
@@ -796,6 +801,36 @@ Peak is now in stage B/D (2,631 + 87 inverse + 12 `tmp` = 2,730; Chien alone is 
   ambiguous (3 keys map to both `f=0` and `f=1`), so the reverse pass cannot recover `f` from `L`
   and the slot.  Equivalent exact form: `f_r = (L_r != L_{r-1})`, which needs the L history
   (more than the 70 bits it would replace).
+
+## Gu-style decoder (opt-in, `--decoder gu`)
+
+The decoder of `docs/dqi-gu-design.md` (gu1..gu6) chained into one circuit,
+`vqcc/dqi_gu_circuit.py`:
+- BM (round-4 slot-free), normalize, pad, evaluator, Euclid seed, 35 Euclid rounds, finalize and
+  the 4,095-position Psi scan;
+- then the reverses, ending with the BM reverse with the gu3 reverse trick.
+
+It is opt-in.  `DqiParams()` and every preset build byte-identically (`tests/test_dqi_gu6.py`).
+The option is refused together with BM, pmjb or arithmetic flags.
+
+**Measured:** Q 1,819 (the Euclid peak), T 472,048 static.  Every block equals the cost model
+(`vqcc/dqi_gu_model.py`), and the build asserts the register lifetimes at each block boundary.
+
+**End to end on all shots** (`scripts/dqi_gu6_check.py e2e`, 512,000 verifier-weighted shots):
+- 15 value / 0 phase failures, i.e. 3.00 per 102,400 (model 3.71);
+- every failure is a classified decoder approximation (slot-free BM dirty, Euclid push-stack
+  overflow).
+
+**Official, 3 salts** (`DATA=... scripts/dqi_gu_verify.sh WORK_DIR`; MS-A2, 112 s wall):
+
+| salt | value / phase | score | ratio |
+|---|---|---|---|
+| `""` | 5 / 0 | 1,894,741,770,382.49 | **12.8986x** |
+| `noetl-s1` | 4 / 0 | 1,889,054,657,775.42 | 12.9374x |
+| `noetl-s2` | 1 / 0 | 1,869,167,763,155.34 | 13.0751x |
+
+The circuit sha256 is `470d95193701b7acffed8047a047bc58a89e38cd6437a25ed34466a2357ad92a`
+(63,142,798 operations).  It is not committed, not submitted, and not the default.
 
 ## Next ideas (not done)
 
