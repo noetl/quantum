@@ -76,6 +76,27 @@ class SearchTests(unittest.TestCase):
             self.assertTrue(v["ok"], cls)
             self.assertLessEqual(v["peak_live"], 6, cls)
 
+    def test_linear_construct_classes(self):
+        rng = np.random.default_rng(5)
+        F = rng.integers(0, 2, size=(64, 5)).astype(np.uint8)
+        # a degree-2 monomial pool caps the degree at 4 < 6: the span saturates
+        with self.assertRaises(RuntimeError):
+            ms.linear_construct(F, 6, "pool", 10, K=10, pool_kind="mono")
+        for cls, kw in (("pool", {"K": 10, "pool_kind": "rand"}),
+                        ("twopool", {"split": (4, 4), "hi_bits": 3})):
+            c = ms.linear_construct(F, 6, cls, 10, rng=np.random.default_rng(1), **kw)
+            v = ms.verify(c, F)
+            self.assertTrue(v["ok"], cls)
+            self.assertLessEqual(v["peak_live"], 10)
+            # the circuit respects its class read masks
+            au, av = ms.class_masks(c.kinds, 6, 10, kw.get("hi_bits", 0))
+            for i, (u, w) in enumerate(c.gates):
+                self.assertTrue(all(au[i, s] for s in u) and all(av[i, s] for s in w), (cls, i))
+            res = ms.local_search(F, 6, cls, 10, n_start=0, budget_s=5, seed=0, init=c,
+                                  sweep_iters=20_000, hi_bits=kw.get("hi_bits", 0))
+            self.assertLessEqual(res["best_n"], c.num_ands)
+            self.assertTrue(ms.verify(res["best"], F)["ok"])
+
     @unittest.skipIf(pysat is None, "python-sat not installed")
     def test_sat_exact(self):
         F = func_table(4, [lambda x: (x[0] & x[1]) ^ (x[2] & x[3]), lambda x: x[0] & x[1] & x[2]])

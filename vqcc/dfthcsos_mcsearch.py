@@ -165,7 +165,7 @@ def entropy_bits(col_values, brot: int = 8) -> float:
     return float(-(p * np.log2(p)).sum())
 
 
-def lower_bounds(H: float, n: int, m: int, W: int) -> dict:
+def lower_bounds(H: float, n: int, m: int, W: int, rows: int | None = None) -> dict:
     """Counting lower bounds on the number of ANDs for ``H`` information bits.
 
     ``S = n + W`` live signals (production: 11 + 77 = 88 = 128 - m).
@@ -184,7 +184,7 @@ def lower_bounds(H: float, n: int, m: int, W: int) -> dict:
     """
 
     S = n + W
-    rows = 1 << n
+    rows = (1 << n) if rows is None else rows
     out = {"S": S, "H": H, "chained_naive": H / (2 * S + m)}
     bits, p = (n + 1) * m, 0
     while bits < H:
@@ -626,7 +626,7 @@ def initial_kinds(cls: str, N: int, W: int, pool: int | None = None, split=None)
 def local_search(F, n: int, cls: str, W: int, *, n_start: int, budget_s: float, seed: int = 0,
                  hi_bits: int = 0, pool: int | None = None, split=None, sweep_iters: int = 200_000,
                  t0: float = 3.0, t1: float = 0.3, pc_frac: float = 0.35, grow: float = 1.25,
-                 log=None) -> dict:
+                 init: "Circuit | None" = None, log=None) -> dict:
     """Descent on N: anneal to 0 wrong entries, record, remove the cheapest gate, repeat.
 
     Returns ``{"best": Circuit|None, "best_n": int|None, "trace": [...]}``; every recorded
@@ -635,9 +635,17 @@ def local_search(F, n: int, cls: str, W: int, *, n_start: int, budget_s: float, 
 
     rng = np.random.default_rng(seed)
     t_start = time.time()
-    kinds = initial_kinds(cls, n_start, W, pool, split)
-    st = _State(F, n, kinds, W, hi_bits, rng)
     best, best_n, trace = None, None, []
+    if init is not None:
+        assert verify(init, F)["ok"]
+        best, best_n = init, init.num_ands
+        trace.append((0.0, best_n, peak_live(init)))
+        st = _from_circuit(init, F, W, hi_bits, rng)
+        rc = st.removal_costs()
+        st.remove_gate(int(np.argmin(np.array(rc) + rng.random(len(rc)) * 0.5)))
+    else:
+        kinds = initial_kinds(cls, n_start, W, pool, split)
+        st = _State(F, n, kinds, W, hi_bits, rng)
     fails = 0
     k = 0
     removable = {"chained": "g", "pool": "pq", "twopool": "abt"}[cls]
@@ -698,6 +706,173 @@ def _from_circuit(c: Circuit, F, W, hi_bits, rng) -> _State:
 
 
 # --------------------------------------------------------------------------------------------
+# Linear-solve constructor (scalable baseline for the pool / two-pool classes)
+# --------------------------------------------------------------------------------------------
+
+
+def _row_ints(vals_bool) -> list:
+    """(R, k) bool -> k Python ints (row r = bit r)."""
+
+    R = vals_bool.shape[0]
+    w = (1 << np.arange(R, dtype=object))
+    return [int((w * vals_bool[:, i].astype(object)).sum()) for i in range(vals_bool.shape[1])]
+
+
+class _Span:
+    """Incremental GF(2) span of atoms (Python ints) with combination tracking."""
+
+    def __init__(self):
+        self.piv = {}
+        self.n_atoms = 0
+
+    def add(self, v: int) -> bool:
+        comb = 1 << self.n_atoms
+        self.n_atoms += 1
+        while v:
+            h = v.bit_length() - 1
+            if h in self.piv:
+                pv, pc = self.piv[h]
+                v ^= pv
+                comb ^= pc
+            else:
+                self.piv[h] = (v, comb)
+                return True
+        return False
+
+    def express(self, t: int):
+        comb = 0
+        while t:
+            h = t.bit_length() - 1
+            if h not in self.piv:
+                return None
+            pv, pc = self.piv[h]
+            t ^= pv
+            comb ^= pc
+        return comb
+
+    def copy(self) -> "_Span":
+        c = _Span()
+        c.piv = dict(self.piv)
+        c.n_atoms = self.n_atoms
+        return c
+
+
+def _monomial_pool(bits: list, K: int, sig_of_bit: dict, first_sig: int) -> list:
+    """Up to K monomial-cache gates over ``bits`` (size >= 2, smallest first, chained):
+    ``[(u_sigs, v_sigs)]``; gate for monomial M = (monomial M - top) AND (top bit)."""
+
+    from itertools import combinations
+
+    gates, where = [], {}
+    for size in range(2, len(bits) + 1):
+        for combo in combinations(bits, size):
+            if len(gates) >= K:
+                return gates
+            rest, top = combo[:-1], combo[-1]
+            a = sig_of_bit[rest[0]] if len(rest) == 1 else where[rest]
+            where[combo] = first_sig + len(gates)
+            gates.append(((a,), (sig_of_bit[top],)))
+    return gates
+
+
+def linear_construct(F, n: int, cls: str, W: int, *, K: int | None = None, split=None,
+                     hi_bits: int = 0, pool_kind: str = "mono", rng=None, order=None) -> Circuit:
+    """Valid circuit: pool (``K`` gates, or two pools ``split``), then products with a random
+    v-form and the u-form solved exactly over GF(2), output by output; every product of an
+    earlier output is a free signal for later outputs.  ~S unknowns per product (scalable,
+    no bilinear search)."""
+
+    rng = np.random.default_rng(0) if rng is None else rng
+    F = np.asarray(F, dtype=np.uint8)
+    R, m = F.shape
+    lo = list(range(n - hi_bits))
+    hi = list(range(n - hi_bits, n))
+    sig_of_bit = {k: 1 + k for k in range(n)}
+    gates, kinds = [], []
+    swapped = False
+    if cls == "pool":
+        K = W if K is None else K
+        if pool_kind == "mono":
+            gates = _monomial_pool(list(range(n)), K, sig_of_bit, 1 + n)
+        else:
+            for i in range(K):
+                avail = list(range(1, 1 + n + i))
+                u = tuple(s for s in avail if rng.random() < 0.5) or (avail[0],)
+                v = tuple(s for s in avail if rng.random() < 0.5) or (avail[-1],)
+                gates.append((u, v))
+        kinds = ["p"] * len(gates)
+        u_side = v_side = list(range(0, 1 + n + len(gates)))
+    elif cls == "twopool":
+        ka, kb = split
+        ga = _monomial_pool(hi, ka, sig_of_bit, 1 + n)
+        gb = _monomial_pool(lo, kb, sig_of_bit, 1 + n + len(ga))
+        gates = ga + gb
+        kinds = ["a"] * len(ga) + ["b"] * len(gb)
+        u_side = [0] + [1 + k for k in hi] + list(range(1 + n, 1 + n + len(ga)))
+        v_side = [0] + [1 + k for k in lo] + list(range(1 + n + len(ga), 1 + n + len(gates)))
+        swapped = len(u_side) > len(v_side)
+        if swapped:  # solve on the larger side (gate stored as (hi form, lo form))
+            u_side, v_side = v_side, u_side
+    else:
+        raise ValueError(cls)
+    circ = Circuit(n, list(gates), [() for _ in range(m)], list(kinds))
+    vals = signal_values(circ, R)
+    sig_ints = _row_ints(vals)
+    Z_u = [sig_ints[s] for s in u_side]
+    f_ints = _row_ints(F.astype(bool))
+    order = list(range(m)) if order is None else list(order)
+    outs = [()] * m
+    prod_kind = "q" if cls == "pool" else "t"
+    for j in order:
+        if f_ints[j] == 0:
+            continue
+        base = _Span()
+        for x in sig_ints:
+            base.add(x)
+        atoms = list(range(len(sig_ints)))  # atom index -> signal index or (p, k)
+        comb = base.express(f_ints[j])
+        new = []
+        while comb is None:
+            if len(new) > 2 * R:
+                raise RuntimeError("span saturated: this class cannot express the table")
+            v_form = tuple(s for s in v_side if rng.random() < 0.5 and s != 0) or (v_side[-1],)
+            zv = 0
+            for s in v_form:
+                zv ^= sig_ints[s]
+            p = len(new)
+            new.append(v_form)
+            for k, s in enumerate(u_side):
+                base.add(sig_ints[s] & zv)
+                atoms.append((p, s))
+            comb = base.express(f_ints[j])
+        used_sigs = [atoms[i] for i in range(len(atoms)) if comb >> i & 1 and isinstance(atoms[i], int)]
+        prods = {}
+        for i in range(len(atoms)):
+            if comb >> i & 1 and isinstance(atoms[i], tuple):
+                p, s = atoms[i]
+                prods.setdefault(p, []).append(s)
+        out_sigs = set(used_sigs)
+        for p in sorted(prods):
+            u_form = tuple(sorted(prods[p]))
+            v_form = new[p]
+            g = (u_form, v_form) if not swapped else (v_form, u_form)
+            circ.gates.append(g)
+            circ.kinds.append(prod_kind)
+            idx = len(circ.gates) - 1 + 1 + n
+            zu = 0
+            for s in u_form:
+                zu ^= sig_ints[s]
+            zv = 0
+            for s in v_form:
+                zv ^= sig_ints[s]
+            sig_ints.append(zu & zv)
+            out_sigs ^= {idx}
+        outs[j] = tuple(sorted(out_sigs))
+    circ.outs = outs
+    return circ
+
+
+# --------------------------------------------------------------------------------------------
 # Exact synthesis (SAT)
 # --------------------------------------------------------------------------------------------
 
@@ -729,10 +904,7 @@ def sat_min_ands(F, n: int, P: int, timeout_s: float, solver: str = "cadical195"
     (so a spare gate is a harmless dummy and feasibility is monotone in ``P``).
     """
 
-    import threading
-
     from pysat.formula import IDPool
-    from pysat.solvers import Solver
 
     F = np.asarray(F, dtype=np.uint8)
     R, m = F.shape
@@ -774,25 +946,41 @@ def sat_min_ands(F, n: int, P: int, timeout_s: float, solver: str = "cadical195"
             lits = [cvar[j][0]] + sig_terms(cvar[j], nsig, r)
             z = _xor_def(cl, vp, lits)
             cl.append([z] if F[r, j] else [-z])
-    s = Solver(name=solver, bootstrap_with=cl)
-    timer = threading.Timer(timeout_s, lambda: s.interrupt())
-    timer.start()
-    try:
-        res = s.solve_limited(expect_interrupt=True)
-    finally:
-        timer.cancel()
-    if res is None:
-        s.delete()
-        return "TIMEOUT", None
-    if not res:
-        s.delete()
-        return "UNSAT", None
-    model = set(x for x in s.get_model() if x > 0)
-    s.delete()
+    status, model = _solve_forked(cl, solver, timeout_s)
+    if status != "SAT":
+        return status, None
+    model = set(x for x in model if x > 0)
     gates = [(tuple(k for k in range(1 + n + p) if a[p][k] in model),
               tuple(k for k in range(1 + n + p) if b[p][k] in model)) for p in range(P)]
     outs = [tuple(k for k in range(nsig) if cvar[j][k] in model) for j in range(m)]
     return "SAT", Circuit(n, gates, outs, ["g"] * P)
+
+
+def _solve_forked(clauses, solver: str, timeout_s: float):
+    """Solve in a forked child, killed at the timeout (pysat's CaDiCaL cannot be interrupted)."""
+
+    import multiprocessing as mp
+
+    ctx = mp.get_context("fork")
+    rd, wr = ctx.Pipe(duplex=False)
+
+    def work(conn):
+        from pysat.solvers import Solver
+
+        with Solver(name=solver, bootstrap_with=clauses) as s:
+            r = s.solve()
+            conn.send((bool(r), s.get_model() if r else None))
+
+    proc = ctx.Process(target=work, args=(wr,))
+    proc.start()
+    wr.close()
+    if rd.poll(timeout_s):
+        r, model = rd.recv()
+        proc.join()
+        return ("SAT" if r else "UNSAT"), model
+    proc.kill()
+    proc.join()
+    return "TIMEOUT", None
 
 
 def sat_minimize(F, n: int, timeout_s: float, p_lo: int = 0, p_hi: int = 64, log=None) -> dict:
@@ -814,5 +1002,30 @@ def sat_minimize(F, n: int, timeout_s: float, p_lo: int = 0, p_hi: int = 64, log
     return {"P": None, "proven": False, "circuit": None, "hist": hist}
 
 
+def sat_descend(F, n: int, p_start: int, timeout_s: float, step: int = 2, log=None) -> dict:
+    """SAT as a heuristic for larger instances: from ``p_start`` downwards while SAT within the
+    time-out (smallest SAT found; ``proven`` iff the next smaller P was UNSAT)."""
+
+    best, hist, P = None, [], p_start
+    while P >= 0:
+        t0 = time.time()
+        st, circ = sat_min_ands(F, n, P, timeout_s)
+        hist.append((P, st, round(time.time() - t0, 1)))
+        if log:
+            log(f"  [sat-desc] P={P} {st} {time.time()-t0:.1f}s")
+        if st == "SAT":
+            assert verify(circ, F)["ok"], "SAT model does not verify"
+            best = circ
+            P -= step
+            continue
+        if st == "UNSAT" and step > 1 and best is not None:
+            P += step - 1  # refine between the UNSAT P and the best SAT
+            step = 1
+            continue
+        break
+    proven = best is not None and any(h[0] == best.num_ands - 1 and h[1] == "UNSAT" for h in hist)
+    return {"P": best.num_ands if best else None, "circuit": best, "proven": proven, "hist": hist}
+
+
 __all__ = ["Circuit", "verify", "peak_live", "signal_values", "lower_bounds", "entropy_bits",
-           "class_masks", "local_search", "sat_min_ands", "sat_minimize", "table_bits"]
+           "class_masks", "local_search", "linear_construct", "sat_min_ands", "sat_minimize", "sat_descend", "table_bits"]
