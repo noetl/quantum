@@ -63,6 +63,7 @@ import argparse
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -128,6 +129,45 @@ _SLIM_DROP = ("angle_words",)  # huge, and the circuits are hashed anyway
 LOADERS = ("unary", "linear")
 LINEAR_AUTO_J = (4, 5)  # --loader linear --batch-size auto: J candidates (measured T*Q decides)
 LINLOADER_TRIES = 16
+
+
+# Runs inside the verifier's own environment (pinned kickmix, official package): the words the
+# written circuits load, via the official recover_words_from_circuits.  The verify.py CLI summary
+# does not print them.  One shot per address suffices here: the full-shot, per-salt runs of the
+# verifier itself already reject shot-dependent words.
+_RECOVER_CODE = """
+import json, sys
+from pathlib import Path
+script, cand = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
+sys.path.insert(0, str(script.parents[1]))
+from dfthcsos import verify as V
+inputs = V.load_inputs(cand / V.SUBMISSION_FILE)
+fam = V.load_circuits(cand)
+words, _layout, _tof = V.recover_words_from_circuits(
+    fam, num_vectors=inputs.num_vectors, num_angles=inputs.num_orbitals - 1,
+    shots_per_address=1, seed=0)
+print(json.dumps({"angle_words": words.tolist()}))
+"""
+
+
+def _loaded_words(script: Path, root: Path, candidate: Path, payload: dict, official_kx: bool,
+                  timeout: int | None):
+    """The words the written circuits load: the verifier payload's ``angle_words`` if it has
+    them, else recovered by the official ``recover_words_from_circuits`` in the verifier's env.
+    Returns ``(words or None, error or None)``."""
+
+    if payload.get("angle_words") is not None:
+        return payload["angle_words"], None
+    cwd, env = launch_env(root, script, official_kx)
+    try:
+        proc = subprocess.run([sys.executable, "-c", _RECOVER_CODE, str(script), str(candidate)],
+                              cwd=str(cwd), env=env, capture_output=True, text=True,
+                              timeout=timeout)
+        return json.loads(proc.stdout)["angle_words"], None
+    except subprocess.TimeoutExpired:
+        return None, f"word recovery exceeded {timeout}s"
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return None, f"could not recover the loaded words ({type(exc).__name__}: {exc})"
 
 
 def _words_mismatch(got, words) -> str | None:
@@ -817,6 +857,7 @@ def _main(argv: list[str] | None = None) -> int:
         candidate = Path(tmp) / "run"
         sub.write_submission(candidate, circuits, weights, tree_edges)
         local_sha = sub.submission_sha256(candidate)
+        loaded = None
         for salt in salts:
             print(f"dfthcsos: verifying with salt {salt!r} ...", flush=True)
             run = run_verifier(script, root, candidate, salt, extra, args.timeout, official_kx)
@@ -830,7 +871,15 @@ def _main(argv: list[str] | None = None) -> int:
                       f"written here: {payload.get('submission_sha256')} != {local_sha}). "
                       "Nothing was written.")
                 return 1
-            why = _words_mismatch(payload.get("angle_words"), words)
+            if loaded is None:  # words do not depend on the salt: recover once
+                loaded, why = _loaded_words(script, root, candidate, payload, official_kx,
+                                            args.timeout)
+                if why is None:
+                    why = _words_mismatch(loaded, words)
+                    if why is not None:
+                        loaded = None
+            else:
+                why = None
             if why is not None:
                 print(f"dfthcsos: FAIL ({why}). Nothing was written.")
                 return 1

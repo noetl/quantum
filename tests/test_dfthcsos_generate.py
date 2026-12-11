@@ -36,7 +36,7 @@ def _module():
 
 
 def _fake_data(root: Path, status: str, log: Path, bad_sha: bool = False,
-               corrupt: bool = False) -> Path:
+               corrupt: bool = False, no_words: bool = False) -> Path:
     script = root / OFFICIAL_SCRIPTS["dfthcsos"]
     script.parent.mkdir(parents=True)
     script.write_text(
@@ -55,10 +55,11 @@ def _fake_data(root: Path, status: str, log: Path, bad_sha: bool = False,
         f"open({str(log)!r}, 'a').write(' '.join(sys.argv[2:]) + '\\n')\n"
         f"status = {status!r}\n"
         f"sha = 'bad' if {bad_sha!r} else submission_sha256(sys.argv[1])\n"
+        f"extra = {{}} if {no_words!r} else {{'angle_words': words.tolist()}}\n"
         "print(json.dumps({'status': status, 'score': 1000.0, 'lambda_eff': 50.0,\n"
         "                  'toffoli_count': 7.0, 'num_qubits': 9, 'submission_sha256': sha,\n"
         "                  'metrics': {'Lambda': 1.0, 'E_gap': 2.0}, 'resources': {},\n"
-        "                  'angle_words': words.tolist()}))\n"
+        "                  **extra}))\n"
         "sys.exit(0 if status == 'PASS' else 1)\n", encoding="utf-8")
     (root / FIXTURE_MARKER).write_text("fixture\n", encoding="utf-8")
     kx = root / "kickmix"
@@ -353,6 +354,17 @@ class GeneratorTests(unittest.TestCase):
                 self.assertIn("row 3, angle 7", text)
                 self.assertIn("Nothing was written", text)
                 self.assertFalse((tmp / "o").exists())
+
+    def test_missing_loaded_words_fail_closed(self):
+        # no angle_words in the payload and no official package to recover them with
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log", no_words=True)
+            code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
+                                    "--salts", ""])
+            self.assertEqual(code, 1, text)
+            self.assertIn("could not recover the loaded words", text)
+            self.assertFalse((tmp / "o").exists())
 
     def test_words_mismatch_reasons(self):
         mm = self.module._words_mismatch
