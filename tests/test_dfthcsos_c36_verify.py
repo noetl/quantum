@@ -15,8 +15,10 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "dfthcsos_c36_verify.sh"
 G94_TABLE = "e42d35ac54a2e69016a04e9ff1513b8c13b39d251421ce467a293aba9c026475"
-SHA = "00515ed686527c2c998caff46f7a48701ba10d30d7fb55e509993f29e12d8f9b"
-SCORE = 671010597.5636046
+SHA = "c09ae29c010d7d874e510b2ba6a0c9cdddfeb8907a5f8c9ce58ad2b2349cfb33"  # linear loader (default)
+SCORE = 600483817.6411362
+UNARY_SHA = "00515ed686527c2c998caff46f7a48701ba10d30d7fb55e509993f29e12d8f9b"  # LOADER=unary
+UNARY_SCORE = 671010597.5636046
 C36_TABLE = "3a91182d76c19865e3a5c1a845cc828a71e45b4b87c672c5a3558d44fe3bfa22"
 C36_SHA = "d48308fbd48b706431431f3afb7bdc8371703568b685cbdf7238a2d2316631d3"
 C36_SCORE = 687476141.4637724
@@ -29,6 +31,7 @@ def report(score, sha):
 
 GOOD = report(SCORE, SHA)
 C36_GOOD = report(C36_SCORE, C36_SHA)
+UNARY_GOOD = report(UNARY_SCORE, UNARY_SHA)
 
 
 class C36VerifyScriptTest(unittest.TestCase):
@@ -77,7 +80,19 @@ class C36VerifyScriptTest(unittest.TestCase):
         self.assertIn(SHA, res.stdout)
         argv = (self.dir / "argv").read_text()
         self.assertIn("--brot 8 --batch-size auto --ancillas auto --gauge global "
-                      "--kickmix official --salts ,noetl-s1,noetl-s2", argv)
+                      "--loader linear --kickmix official --salts ,noetl-s1,noetl-s2", argv)
+
+    def test_unary_opt_out_and_the_older_table_use_the_unary_loader(self):
+        res = self._run(UNARY_GOOD, extra_env={"LOADER": "unary"}, work=self.dir / "u")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("--loader unary", (self.dir / "argv").read_text())
+        res = self._run(GOOD, extra_env={"LOADER": "unary"}, work=self.dir / "u2")
+        self.assertEqual(res.returncode, 1, res.stdout)
+        res = self._run(C36_GOOD, sha=C36_TABLE, table_hashes_to=C36_TABLE, work=self.dir / "c")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("--loader unary", (self.dir / "argv").read_text())
+        res = self._run(extra_env={"LOADER": "binary"}, work=self.dir / "b")
+        self.assertEqual(res.returncode, 2, res.stdout)
 
     def test_differences_fail(self):
         changes = ({"submission_sha256": "0" * 64}, {"official_full": False},

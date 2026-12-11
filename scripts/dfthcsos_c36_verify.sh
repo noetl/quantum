@@ -5,15 +5,17 @@
 # tasks/dfthcsos/README.md, "Headline result").  x86-64 Linux with the official kickmix only.
 #
 # Two tables are recorded; TABLE_SHA256 selects one, and its expected result with it:
-#   e42d35ac...6475  G94, the headline (default): the C=36 table after the lambda_eff refit, 5.0008x
-#   3a91182d...fa22  the previous C=36 headline, 4.8810x
+#   e42d35ac...6475  G94, the headline (default): the C=36 table after the lambda_eff refit,
+#                    5.5882x with the default linear loader (LOADER=unary: 5.0008x)
+#   3a91182d...fa22  the previous C=36 headline, 4.8810x (unary loader only; LOADER=linear with it is not meaningful)
 #
 #   DATA=/path/to/competition-data scripts/dfthcsos_c36_verify.sh TABLE.npz [TABLE_SHA256 [WORK_DIR]]
 #
 # WORK_DIR (default: a new temporary directory) must be outside the repository; the submission
 # (derived from the licensed data) is written to WORK_DIR/dfthcsos, its report next to it and
 # the log to WORK_DIR/generate.log.  Environment: PYTHON (default python), THREADS (default 6),
-# NICE (default 10), EXPECTED_SUBMISSION_SHA256, EXPECTED_SCORE (override the recorded values;
+# NICE (default 10), LOADER (linear|unary; default linear, unary for the C36 table),
+# EXPECTED_SUBMISSION_SHA256, EXPECTED_SCORE (override the recorded values;
 # any other TABLE_SHA256 is compared with G94's unless both are set).
 # Exit: 0 reproduced, 1 the run failed or differs, 2 usage / wrong table.
 set -euo pipefail
@@ -31,12 +33,18 @@ TABLE=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
 DATA=$(cd "$DATA" && pwd -P)
 want=${2:-$G94_TABLE_SHA256}
 if [ "$want" = "$C36_TABLE_SHA256" ]; then
+  LOADER=${LOADER:-unary}  # recorded with the unary loader
   : "${EXPECTED_SUBMISSION_SHA256:=d48308fbd48b706431431f3afb7bdc8371703568b685cbdf7238a2d2316631d3}"
   : "${EXPECTED_SCORE:=687476141.4637724}"
-else
+elif [ "${LOADER:-linear}" = "unary" ]; then
   : "${EXPECTED_SUBMISSION_SHA256:=00515ed686527c2c998caff46f7a48701ba10d30d7fb55e509993f29e12d8f9b}"
   : "${EXPECTED_SCORE:=671010597.5636046}"
+else
+  : "${EXPECTED_SUBMISSION_SHA256:=c09ae29c010d7d874e510b2ba6a0c9cdddfeb8907a5f8c9ce58ad2b2349cfb33}"
+  : "${EXPECTED_SCORE:=600483817.6411362}"
 fi
+LOADER=${LOADER:-linear}
+case "$LOADER" in linear|unary) ;; *) echo "LOADER must be linear or unary" >&2; exit 2 ;; esac
 
 if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$TABLE"); else got=$(shasum -a 256 "$TABLE"); fi
 got=${got%% *}
@@ -66,7 +74,7 @@ export VQCC_DATA_DIR=$DATA PYTHONPATH=$DATA/kickmix:$ROOT PYTHONUNBUFFERED=1 PYT
 cd "$ROOT"
 echo "generate + official verifier, salts \"\", noetl-s1, noetl-s2 (log: $WORK/generate.log)"
 if ! nice -n "${NICE:-10}" "$PYTHON" tasks/dfthcsos/generate.py --factorization "$TABLE" --brot 8 \
-    --batch-size auto --ancillas auto --gauge global --kickmix official \
+    --batch-size auto --ancillas auto --gauge global --loader "$LOADER" --kickmix official \
     --salts ",noetl-s1,noetl-s2" --data-dir "$DATA" --out "$OUT" 2>&1 | tee "$WORK/generate.log"; then
   echo "FAIL: generate.py did not succeed" >&2
   exit 1

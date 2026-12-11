@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Brot-8 compact dfthcsos table, CPU-reproducible path (3.4215x): from the brot-10 pipeline's LM
 # state to a verified brot-8 submission.  The headline is the frozen refit table G94 (13,129,36),
-# 5.0008x, which this script does not build (see tasks/dfthcsos/README.md, "Headline result").
+# 5.0008x with the unary loader (5.5882x with the default linear loader), which this script does not build (see tasks/dfthcsos/README.md, "Headline result").
 # Run scripts/dfthcsos_compact_pipeline.sh WORK_DIR first (steps 1-3 at least:
 # WORK_DIR/m16/state_s350.npz), then
 #
@@ -75,7 +75,7 @@ if [ ! -f "$B8/aq8_p1.npz" ]; then
 fi
 stamp "F generate + official verify (brot 8)"
 "${PY[@]}" tasks/dfthcsos/generate.py --factorization "$B8/aq8_p1.npz" --brot 8 --batch-size auto \
-    --ancillas auto --gauge global --data-dir "$DATA" --out "$B8/dfthcsos"
+    --ancillas auto --gauge global --loader unary --data-dir "$DATA" --out "$B8/dfthcsos"
 python - "$B8/dfthcsos.report.json" <<'EOF'
 import json, sys
 r = json.load(open(sys.argv[1]))

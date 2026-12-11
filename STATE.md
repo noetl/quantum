@@ -238,7 +238,9 @@ baseline shape's (59.6 vs 48.3), but T drops from 64,276 to 37,942. Geometric me
 11.0899x (PR #48, merged) and dqi 9.5070x (PR #49, merged): **5.7963x** (local calculation = cbrt(11.0899 x
 9.5070 x 1.8471); before PR #50: 5.3578x).
 
-**dfthcsos C=36 + lambda_eff refit "G94": current headline 5.0008x (local; merged in PR #72, main `f186fd7`;
+**dfthcsos G94 with the default linear ANGLE loader (cpl8, local branch `feat/dfthcsos-cploader`, not merged; Kaggle submission: pending): headline 5.5882x** (J=4 linear loader, T 30,030, Q 423, score 600,483,817.6411, official 3-salt PASS, `submission_sha256` `c09ae29c010d7d874e510b2ba6a0c9cdddfeb8907a5f8c9ce58ad2b2349cfb33`; local geomean 9.2807 = cbrt(11.0899 x 12.8986 x 5.5882); previous 5.0008x / 8.9434). `generate.py --loader unary` reproduces the previous build byte for byte. The numbers below are the merged 5.0008x state.
+
+**dfthcsos C=36 + lambda_eff refit "G94": merged headline 5.0008x (local; merged in PR #72, main `f186fd7`;
 submitted as Kaggle submission 12 (ref 59539864, public 8.63976) and again in submission 13 (ref 59641366, public 8.96197)).** The C36 table below with refitted weights, offsets and one-body words (two-body words
 unchanged); official verifier on MS-A2, 2026-12-07, salts `""`, `noetl-s1`, `noetl-s2` all PASS,
 `official_full: true`: score 671,010,597.5636046, lambda_eff 47.2722 (after the gauge), Lambda

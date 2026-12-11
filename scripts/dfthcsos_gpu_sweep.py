@@ -59,7 +59,7 @@ command starts from an empty ``--out``::
     # on an x86 host, per run (q1 shown): the table, then the official circuit
     python scripts/dfthcsos_gpu_sweep.py --shape 16,129,44 --src $SEED --out $RUNS/q1 \\
         --stages table
-    python tasks/dfthcsos/generate.py --factorization $RUNS/q1/table_b8.npz --brot 8 \\
+    python tasks/dfthcsos/generate.py --loader unary --factorization $RUNS/q1/table_b8.npz --brot 8 \\
         --batch-size auto --ancillas auto --gauge global
 
 The verified q1/q2 artifacts are these LMQ-grid tables ``table_b8.npz``.  Optional: ``--stages
@@ -141,7 +141,7 @@ order::
     # VQCC_DATA_DIR, not DATA, hence --data-dir)
     python scripts/dfthcsos_gpu_sweep.py --shape 13,129,44 --src $SEED --out $RUNS/13_Lm5 \\
         --stages table --brot 8
-    python tasks/dfthcsos/generate.py --factorization $RUNS/13_Lm5/table_b8_pol.npz \\
+    python tasks/dfthcsos/generate.py --loader unary --factorization $RUNS/13_Lm5/table_b8_pol.npz \\
         --brot 8 --batch-size auto --ancillas auto --gauge global --kickmix official \\
         --salts ",noetl-s1,noetl-s2" --data-dir "$DATA"
 

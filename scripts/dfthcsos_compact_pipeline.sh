@@ -81,7 +81,7 @@ fi
 # 5. circuits + official verification (3 salts) with the global column gauge
 stamp "5/5 generate + official verify"
 "${PY[@]}" tasks/dfthcsos/generate.py --factorization "$TABLE" --brot 10 --batch-size auto \
-    --ancillas auto --gauge global --data-dir "$DATA" --out "$WORK/dfthcsos"
+    --ancillas auto --gauge global --loader unary --data-dir "$DATA" --out "$WORK/dfthcsos"
 python - "$WORK/dfthcsos.report.json" <<'EOF'
 import json, sys
 r = json.load(open(sys.argv[1]))
