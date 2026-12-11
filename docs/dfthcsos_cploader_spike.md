@@ -393,19 +393,19 @@ Official `recover_words_from_circuits` on J=5 file 0 (all addresses, forward + r
 --file 7`) is still pending. Gate: GO iff that passes.
 
 ## cpl6 — build: opt-in generator option `--loader linear` (2026-12-11)
-`tasks/dfthcsos/generate.py --loader {unary,linear}` (default `unary`, unchanged). With `linear` the generator
+`tasks/dfthcsos/generate.py --loader {unary,linear}` (default `unary` when cpl6 landed; **`linear` since cpl8**, `--loader unary` opts out, output unchanged). With `linear` the generator
 builds the loader on the FINAL words it writes (after the gauge, which leaves the words alone, and after the address
 order decision), via `linloader.plan_family` (file `k`: best of 16 constructions seeded `seed + 1000*k`, each verified
 on all rows; worker count does not change the result) and `linloader.family_circuits`. `--batch-size auto` measures
 every `J in {4, 5}` x address order and keeps the lowest `T*Q` priced with the official heuristic
-(`linloader.price`). Details and flags: `tasks/dfthcsos/README.md`, section "Opt-in: linear shared-pool ANGLE loader".
+(`linloader.price`). Details and flags: `tasks/dfthcsos/README.md`, section "Linear shared-pool ANGLE loader".
 
 The full family's official 3-salt verify settles the cpl5 middle-file gate. Every file k > 0 runs with batch k-1
 already in the registers. The official verify proves every circuit is clean and forward/reverse consistent; that the loaded words equal the table was inferred from the identical metrics (error_1/2, Lambda, E_gap) and, since cpl7, is asserted directly by the generator (recovered `angle_words` == the final words, fail closed).
 
 | run (MS-A2, G94 frozen, `official_full`) | J | pass | T | Q | lambda_eff | score | x | salts |
 |---|---|---|---|---|---|---|---|---|
-| default (unary), control | 13 | 10,446 | 28,676 | 495 | 47.2721776 | 671,010,597.56 | 5.0008 | 3/3 PASS |
+| `--loader unary` (cpl6 default), control | 13 | 10,446 | 28,676 | 495 | 47.2721776 | 671,010,597.56 | 5.0008 | 3/3 PASS |
 | `--loader linear` | 4 | 11,123 | 30,030 | 423 | 47.2721776 | 600,483,817.64 | **5.5882** | 3/3 PASS |
 
 - Measured: J=4 T*Q 12,702,690 (picked) vs J=5 12,761,048 (pass 10,912). Both equal the cpl5 counts exactly.
@@ -414,3 +414,13 @@ already in the registers. The official verify proves every circuit is clean and 
 - The control is byte-identical to the 817ad17 main build: same 6 kmb + submission.npz sha256.
 - error_1 / error_2 / Lambda / E_gap are identical in both runs (same submission.npz). Worst-salt multiplier 5.5882x
   (+11.7 % vs 5.0008x), geomean 9.2807.
+
+## cpl8 — linear loader is the default (2026-12-11)
+Owner-approved. `generate.py --loader` defaults to `linear`; `--loader unary` is the opt-out and stays byte-identical
+(5.0008x, T 28,676, Q 495, `submission_sha256` `00515ed6...`). `--linloader-jobs` defaults to `min(cpu count, 12)` (the
+result does not depend on it) and `--linloader-tries/-seed/-jobs` default to `None`, so any explicit value with
+`--loader unary` is refused. The b8/compact pipeline scripts pin `--loader unary` (their recorded results are unary);
+`scripts/dfthcsos_c36_verify.sh` expects the linear headline for G94 (`LOADER=unary` for 5.0008x; the older C36 table is
+unary only). Official 3-salt on the frozen G94 table, MS-A2: default (linear) J=4, T 30,030, Q 423, **5.5882x**,
+score 600,483,817.6411, `submission_sha256` `c09ae29c...`; `--loader unary` control 5.0008x, T 28,676, Q 495. Local geomean
+**9.2807** = cbrt(11.0899 x 12.8986 x 5.5882), previous 8.9434 (5.0008x). Kaggle submission: pending.

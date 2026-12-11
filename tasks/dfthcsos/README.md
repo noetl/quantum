@@ -16,7 +16,18 @@ heuristic(R, B, C, brot)` and `Q_total = 90 + J * brot + max(544, angles_temp)` 
 shape (`R, B, C = 65, 60, 60`). Constraints: every ANGLE_k has at most 128 qubits, `error_1,
 error_2 <= 20 mHa`, `Lambda > 49.0`, `E_gap > 3.914898`.
 
-## Headline result: 5.0008x: C36 + lambda_eff refit (G94)
+## Headline result: 5.5882x: G94 with the default linear ANGLE loader (cpl8)
+
+**Local result (official verifier on MS-A2, 2026-12-11), local branch, not merged or submitted
+(Kaggle submission: pending).** The frozen G94 table with the linear shared-pool ANGLE loader,
+which `generate.py` now uses by default (`--loader unary` opts out): J=4, T 30,030, Q 423,
+`official_full: true`, salts `""`, `noetl-s1`, `noetl-s2` all PASS with identical numbers,
+score 600,483,817.6411, **5.5882x**, `submission_sha256`
+`c09ae29c010d7d874e510b2ba6a0c9cdddfeb8907a5f8c9ce58ad2b2349cfb33`. Local geomean 9.2807x =
+cbrt(11.0899 x 12.8986 x 5.5882); previous 5.0008x / 8.9434x (below, and the loader section at
+the end). `scripts/dfthcsos_c36_verify.sh` reproduces it from the frozen table.
+
+## Previous headline: 5.0008x: C36 + lambda_eff refit (G94, unary loader)
 
 **Local result (official verifier on MS-A2, 2026-12-07); merged in PR #72 (main `f186fd7`) and submitted
 as Kaggle submission 12 (ref 59539864, public 8.63976) and again in submission 13 (ref 59641366, public 8.96197).** The C=36 table of the previous
@@ -749,9 +760,9 @@ only the circuits are ours.
 * The ancilla column is `angles_temporary_qubits` in the verifier JSON; `Q_total` only charges
   `max(544, angles_temp)`, so the ancillas matter through the 128 cap alone.
 
-## Opt-in: linear shared-pool ANGLE loader (`--loader linear`, cpl6)
+## Linear shared-pool ANGLE loader (`--loader linear`, the default since cpl8)
 
-**Not the default and not the headline.** `--loader unary` (the default) is the loader of the
+**The default and the headline (5.5882x).** `--loader unary` (opt-out) is the loader of the
 5.0008x headline above and its output is unchanged byte for byte (below). `--loader linear`
 swaps only the ANGLE_k circuits for the linear shared-pool AND loader of
 `vqcc/dfthcsos_linloader.py` (design and de-risk: `docs/dfthcsos_cploader_spike.md`, cpl3/cpl5/cpl6).
@@ -769,24 +780,25 @@ swaps only the ANGLE_k circuits for the linear shared-pool AND loader of
   J*brot + max(temporary, pool)`); an explicit `--batch-size J` builds only that `J`.
   `--ancillas` other than `auto` is refused (the pool takes every free qubit). The linear path
   needs the official heuristic (`costs_prepare.py` for a non-baseline shape) even with an
-  explicit `--batch-size J`, to price the candidates; `--linloader-tries/-seed/-jobs` without
-  `--loader linear` are refused.
-* Fail closed (both loaders): the generator compares the `angle_words` the official verifier
-  recovers from the circuits with the final words it intends to write and refuses (exit 1, nothing
+  explicit `--batch-size J`, to price the candidates; `--linloader-tries/-seed/-jobs` given
+  with `--loader unary` are refused (even with their default values).
+* Fail closed (both loaders): after the first salt passes the generator runs the official
+  `recover_words_from_circuits` (1 shot per address) on the written circuits, compares the words with
+  the final words it intends to write, logs `loaded words == final words`, and refuses (exit 1, nothing
   written) on any difference; the verifier alone only scores whatever clean words are loaded.
 * Deterministic: file `k` is the best of `--linloader-tries` (16) constructions seeded
-  `--linloader-seed + 1000*k` (0), each verified exactly on all rows; `--linloader-jobs` only
-  sets the worker processes and does not change the result. The report records the seeds, every
+  `--linloader-seed + 1000*k` (0), each verified exactly on all rows; `--linloader-jobs` (default
+  `min(cpu count, 12)`) only sets the worker processes and does not change the result. The report records the seeds, every
   candidate's `T`, `Q`, `T*Q`, the per-file Toffolis/ANDs and the chosen `J`/order
   (`linear_loader`, `loaders`, `address_order`).
 
 Official verifier, MS-A2, frozen G94 table (`table_c36g94_b8.npz`, sha256 `e42d35ac...`, read
-only), the headline flags plus `--loader linear --linloader-jobs 12`, `official_full: true`:
+only), the headline flags (the default loader is linear; the control adds `--loader unary`), `official_full: true`:
 
 | loader | J | files | pass | T | Q | lambda_eff | score | x ref | salts |
 |---|---|---|---|---|---|---|---|---|---|
-| unary (default, control) | 13 | 6 | 10,446 | 28,676 | 495 | 47.2721776 | 671,010,597.56 | 5.0008 | 3/3 PASS |
-| **linear (opt-in)** | **4** | 19 | **11,123** | **30,030** | **423** | 47.2721776 | **600,483,817.64** | **5.5882** | 3/3 PASS |
+| unary (`--loader unary`, control) | 13 | 6 | 10,446 | 28,676 | 495 | 47.2721776 | 671,010,597.56 | 5.0008 | 3/3 PASS |
+| **linear (default)** | **4** | 19 | **11,123** | **30,030** | **423** | 47.2721776 | **600,483,817.64** | **5.5882** | 3/3 PASS |
 
 Same `submission.npz` file (sha256 `2055847...`) in both; the whole-submission hash `submission_sha256` (all files) differs, see below. Both runs give: error_1 12.935 mHa, error_2 19.940 mHa,
 Lambda 286.988, E_gap 3.92007 at every salt (`""`, `noetl-s1`, `noetl-s2`). The linear family
@@ -799,7 +811,8 @@ file for file (same seven file sha256s; whole-submission `submission_sha256` `00
 
 ```
 python tasks/dfthcsos/generate.py --factorization TABLE.npz --brot 8 --batch-size auto \
-    --ancillas auto --gauge global --loader linear --linloader-jobs 12
+    --ancillas auto --gauge global            # linear loader, jobs auto
+# the 5.0008x build: add --loader unary
 ```
 
 ## Design (`vqcc/dfthcsos_qrom.py`, written from scratch)
