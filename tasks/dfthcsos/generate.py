@@ -27,7 +27,8 @@ exact planner opts into a cheaper *screened* search (only the ``N`` best of a fl
 exact-priced).  The ``--words`` paths keep their old defaults
 (calibrated planner, given row order), so their output is unchanged.
 
-``--loader linear`` (opt-in; default ``unary`` is unchanged) builds the ANGLE_k circuits with the
+``--loader linear`` (the default since cpl8; ``--loader unary`` keeps the old loader, whose output
+is byte-identical to before) builds the ANGLE_k circuits with the
 linear shared-pool AND loader (``vqcc/dfthcsos_linloader.py``) on the final words (after the gauge
 and the address order); ``--batch-size auto`` then measures every ``J`` in ``LINEAR_AUTO_J`` and
 address order and keeps the lowest ``T*Q``.  Seeds are fixed (``--linloader-seed + 1000*k``).
@@ -129,6 +130,7 @@ _SLIM_DROP = ("angle_words",)  # huge, and the circuits are hashed anyway
 LOADERS = ("unary", "linear")
 LINEAR_AUTO_J = (4, 5)  # --loader linear --batch-size auto: J candidates (measured T*Q decides)
 LINLOADER_TRIES = 16
+LINLOADER_AUTO_JOBS = 12  # --linloader-jobs default cap (results do not depend on it)
 
 
 # Runs inside the verifier's own environment (pinned kickmix, official package): the words the
@@ -163,7 +165,12 @@ def _loaded_words(script: Path, root: Path, candidate: Path, payload: dict, offi
         proc = subprocess.run([sys.executable, "-c", _RECOVER_CODE, str(script), str(candidate)],
                               cwd=str(cwd), env=env, capture_output=True, text=True,
                               timeout=timeout)
-        return json.loads(proc.stdout)["angle_words"], None
+        try:
+            return json.loads(proc.stdout)["angle_words"], None
+        except (ValueError, KeyError, TypeError) as exc:
+            tail = (proc.stderr or "").strip()[-300:]
+            return None, (f"could not recover the loaded words ({type(exc).__name__}: {exc}; "
+                          f"exit {proc.returncode}" + (f"; stderr: {tail}" if tail else "") + ")")
     except subprocess.TimeoutExpired:
         return None, f"word recovery exceeded {timeout}s"
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -507,19 +514,20 @@ def _main(argv: list[str] | None = None) -> int:
                          "codex tables, off otherwise; global applies it to any table/shape")
     ap.add_argument("--gauge-starts", type=int, default=GAUGE_STARTS, dest="gauge_starts",
                     help=f"optimizer starts per group for --gauge global (default {GAUGE_STARTS})")
-    ap.add_argument("--loader", choices=LOADERS, default="unary",
-                    help="ANGLE_k loader: unary (default, vqcc/dfthcsos_qrom.py) or linear (opt-in "
-                         "linear shared-pool AND loader, vqcc/dfthcsos_linloader.py: the pool "
+    ap.add_argument("--loader", choices=LOADERS, default="linear",
+                    help="ANGLE_k loader: linear (default: linear shared-pool AND loader, "
+                         "vqcc/dfthcsos_linloader.py: the pool "
                          "takes every free qubit; --batch-size auto picks J in "
-                         f"{LINEAR_AUTO_J} and the address order by the measured T*Q)")
+                         f"{LINEAR_AUTO_J} and the address order by the measured T*Q) or unary "
+                         "(opt-out, vqcc/dfthcsos_qrom.py)")
     ap.add_argument("--linloader-tries", type=int, default=None, dest="linloader_tries",
                     help="--loader linear: constructions per file, best kept (default "
                          "16)")
-    ap.add_argument("--linloader-seed", type=int, default=0, dest="linloader_seed",
+    ap.add_argument("--linloader-seed", type=int, default=None, dest="linloader_seed",
                     help="--loader linear: base seed; file k uses seed + 1000*k (default 0)")
-    ap.add_argument("--linloader-jobs", type=int, default=1, dest="linloader_jobs",
+    ap.add_argument("--linloader-jobs", type=int, default=None, dest="linloader_jobs",
                     help="--loader linear: worker processes for the constructions (the result "
-                         "does not depend on it; default 1)")
+                         "does not depend on it; default min(cpu count, 12))")
     args = ap.parse_args(argv)
     try:
         auto_j = str(args.batch_size).strip().lower() == "auto"
@@ -538,12 +546,16 @@ def _main(argv: list[str] | None = None) -> int:
             return 2
         if args.linloader_tries is None:
             args.linloader_tries = LINLOADER_TRIES
+        if args.linloader_seed is None:
+            args.linloader_seed = 0
+        if args.linloader_jobs is None:  # the result does not depend on the job count
+            args.linloader_jobs = max(1, min(os.cpu_count() or 1, LINLOADER_AUTO_JOBS))
         if args.linloader_tries < 1 or args.linloader_jobs < 1:
             print("dfthcsos: refused. --linloader-tries and --linloader-jobs must be >= 1. "
                   "Nothing was written.")
             return 2
-    elif (args.linloader_tries is not None or args.linloader_seed != 0
-          or args.linloader_jobs != 1):
+    elif (args.linloader_tries is not None or args.linloader_seed is not None
+          or args.linloader_jobs is not None):
         print("dfthcsos: refused. --linloader-tries/-seed/-jobs need --loader linear. "
               "Nothing was written.")
         return 2
@@ -858,6 +870,7 @@ def _main(argv: list[str] | None = None) -> int:
         sub.write_submission(candidate, circuits, weights, tree_edges)
         local_sha = sub.submission_sha256(candidate)
         loaded = None
+        loaded_note = None
         for salt in salts:
             print(f"dfthcsos: verifying with salt {salt!r} ...", flush=True)
             run = run_verifier(script, root, candidate, salt, extra, args.timeout, official_kx)
@@ -878,11 +891,19 @@ def _main(argv: list[str] | None = None) -> int:
                     why = _words_mismatch(loaded, words)
                     if why is not None:
                         loaded = None
+                    else:
+                        src = ("verifier payload" if payload.get("angle_words") is not None
+                               else "official recovery, 1 shot per address")
+                        loaded_note = (f"dfthcsos:   loaded words == final words "
+                                       f"({words.shape[0]}x{words.shape[1]}, {src})")
             else:
                 why = None
             if why is not None:
                 print(f"dfthcsos: FAIL ({why}). Nothing was written.")
                 return 1
+            if loaded_note is not None:
+                print(loaded_note, flush=True)
+                loaded_note = None
             print(f"dfthcsos:   PASS score={payload.get('score')} "
                   f"lambda_eff={payload.get('lambda_eff')} T={payload.get('toffoli_count')} "
                   f"Q={payload.get('num_qubits')}", flush=True)

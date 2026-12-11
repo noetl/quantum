@@ -75,7 +75,7 @@ if [ ! -f "$B8/aq8_p1.npz" ]; then
 fi
 stamp "F generate + official verify (brot 8)"
 "${PY[@]}" tasks/dfthcsos/generate.py --factorization "$B8/aq8_p1.npz" --brot 8 --batch-size auto \
-    --ancillas auto --gauge global --data-dir "$DATA" --out "$B8/dfthcsos"
+    --ancillas auto --gauge global --loader unary --data-dir "$DATA" --out "$B8/dfthcsos"
 python - "$B8/dfthcsos.report.json" <<'EOF'
 import json, sys
 r = json.load(open(sys.argv[1]))
