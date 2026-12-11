@@ -391,3 +391,26 @@ Emitter `vqcc/dfthcsos_linloader.py`:
 Official `recover_words_from_circuits` on J=5 file 0 (all addresses, forward + reverse): **PASS**, 663 Toffolis/pass
 = ANDs, 128 qubits. The middle-file verify with batch k-1 present (`scripts/dfthcsos_linloader_derisk.py verify
 --file 7`) is still pending. Gate: GO iff that passes.
+
+## cpl6 — build: opt-in generator option `--loader linear` (2026-12-11)
+`tasks/dfthcsos/generate.py --loader {unary,linear}` (default `unary`, unchanged). With `linear` the generator
+builds the loader on the FINAL words it writes (after the gauge, which leaves the words alone, and after the address
+order decision), via `linloader.plan_family` (file `k`: best of 16 constructions seeded `seed + 1000*k`, each verified
+on all rows; worker count does not change the result) and `linloader.family_circuits`. `--batch-size auto` measures
+every `J in {4, 5}` x address order and keeps the lowest `T*Q` priced with the official heuristic
+(`linloader.price`). Details and flags: `tasks/dfthcsos/README.md`, section "Opt-in: linear shared-pool ANGLE loader".
+
+The full family's official 3-salt verify settles the cpl5 middle-file gate. Every file k > 0 runs with batch k-1
+already in the registers, and the words match at all 1,753 addresses.
+
+| run (MS-A2, G94 frozen, `official_full`) | J | pass | T | Q | lambda_eff | score | x | salts |
+|---|---|---|---|---|---|---|---|---|
+| default (unary), control | 13 | 10,446 | 28,676 | 495 | 47.2721776 | 671,010,597.56 | 5.0008 | 3/3 PASS |
+| `--loader linear` | 4 | 11,123 | 30,030 | 423 | 47.2721776 | 600,483,817.64 | **5.5882** | 3/3 PASS |
+
+- Measured: J=4 T*Q 12,702,690 (picked) vs J=5 12,761,048 (pass 10,912). Both equal the cpl5 counts exactly.
+  The optimized address order returns the given rows (skipped).
+- Toffolis per pass (official) = ANDs = 11,123, 0 degenerate. Every file is 128 qubits, pool 85.
+- The control is byte-identical to the 817ad17 main build: same 6 kmb + submission.npz sha256.
+- error_1 / error_2 / Lambda / E_gap are identical in both runs (same submission.npz). Worst-salt multiplier 5.5882x
+  (+11.7 % vs 5.0008x), geomean 9.2807.

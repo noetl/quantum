@@ -27,6 +27,11 @@ exact planner opts into a cheaper *screened* search (only the ``N`` best of a fl
 exact-priced).  The ``--words`` paths keep their old defaults
 (calibrated planner, given row order), so their output is unchanged.
 
+``--loader linear`` (opt-in; default ``unary`` is unchanged) builds the ANGLE_k circuits with the
+linear shared-pool AND loader (``vqcc/dfthcsos_linloader.py``) on the final words (after the gauge
+and the address order); ``--batch-size auto`` then measures every ``J`` in ``LINEAR_AUTO_J`` and
+address order and keeps the lowest ``T*Q``.  Seeds are fixed (``--linloader-seed + 1000*k``).
+
 ``--words codex`` tables (incl. ``--c-truncate``) then get a global per-group orthogonal column
 gauge of ``W``/``H2_I`` (``--gauge global``, the default; ``vqcc/dfthcsos_gauge.py``): it lowers
 Lambda_h2 without changing the words or circuits, and is kept only if the official metrics,
