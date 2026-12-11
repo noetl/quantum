@@ -401,7 +401,7 @@ every `J in {4, 5}` x address order and keeps the lowest `T*Q` priced with the o
 (`linloader.price`). Details and flags: `tasks/dfthcsos/README.md`, section "Opt-in: linear shared-pool ANGLE loader".
 
 The full family's official 3-salt verify settles the cpl5 middle-file gate. Every file k > 0 runs with batch k-1
-already in the registers, and the words match at all 1,753 addresses.
+already in the registers. The official verify proves every circuit is clean and forward/reverse consistent; that the loaded words equal the table was inferred from the identical metrics (error_1/2, Lambda, E_gap) and, since cpl7, is asserted directly by the generator (recovered `angle_words` == the final words, fail closed).
 
 | run (MS-A2, G94 frozen, `official_full`) | J | pass | T | Q | lambda_eff | score | x | salts |
 |---|---|---|---|---|---|---|---|---|

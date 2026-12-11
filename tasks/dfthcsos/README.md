@@ -757,7 +757,7 @@ swaps only the ANGLE_k circuits for the linear shared-pool AND loader of
 `vqcc/dfthcsos_linloader.py` (design and de-risk: `docs/dfthcsos_cploader_spike.md`, cpl3/cpl5/cpl6).
 
 * File `k` loads `delta_k = batch_k XOR batch_(k-1)` (`qrom.delta_tables`, as the unary loader).
-  A pool of `K = 128 - n - J*brot` AND gates over random affine forms of the address bits is built
+  A pool of `K = 128 - n - J*brot` AND gates over random affine forms of the address bits and earlier pool gates is built
   once, each output bit is a XOR of products over the constant, address bits and pool (solved
   over GF(2)) plus a linear form; the pool is cleared with `HMR` + a conditioned `CZ`.
   Width is exactly `n + J*brot + K` (128 here); Toffolis per pass = non-degenerate ANDs.
@@ -767,7 +767,13 @@ swaps only the ANGLE_k circuits for the linear shared-pool AND loader of
   `vqcc/dfthcsos_assign.py` order under `--address-order optimize`; skipped when it gives the same
   rows) and keeps the lowest **measured** `T*Q` (`T = heuristic + 2 x pass`, `Q = persistent +
   J*brot + max(temporary, pool)`); an explicit `--batch-size J` builds only that `J`.
-  `--ancillas` other than `auto` is refused (the pool takes every free qubit).
+  `--ancillas` other than `auto` is refused (the pool takes every free qubit). The linear path
+  needs the official heuristic (`costs_prepare.py` for a non-baseline shape) even with an
+  explicit `--batch-size J`, to price the candidates; `--linloader-tries/-seed/-jobs` without
+  `--loader linear` are refused.
+* Fail closed (both loaders): the generator compares the `angle_words` the official verifier
+  recovers from the circuits with the final words it intends to write and refuses (exit 1, nothing
+  written) on any difference; the verifier alone only scores whatever clean words are loaded.
 * Deterministic: file `k` is the best of `--linloader-tries` (16) constructions seeded
   `--linloader-seed + 1000*k` (0), each verified exactly on all rows; `--linloader-jobs` only
   sets the worker processes and does not change the result. The report records the seeds, every
@@ -782,14 +788,14 @@ only), the headline flags plus `--loader linear --linloader-jobs 12`, `official_
 | unary (default, control) | 13 | 6 | 10,446 | 28,676 | 495 | 47.2721776 | 671,010,597.56 | 5.0008 | 3/3 PASS |
 | **linear (opt-in)** | **4** | 19 | **11,123** | **30,030** | **423** | 47.2721776 | **600,483,817.64** | **5.5882** | 3/3 PASS |
 
-Same `submission.npz` (sha256 `2055847...`) in both: error_1 12.935 mHa, error_2 19.940 mHa,
+Same `submission.npz` file (sha256 `2055847...`) in both; the whole-submission hash `submission_sha256` (all files) differs, see below. Both runs give: error_1 12.935 mHa, error_2 19.940 mHa,
 Lambda 286.988, E_gap 3.92007 at every salt (`""`, `noetl-s1`, `noetl-s2`). The linear family
 scores +11.7 % over the default (geomean with invsqrt 11.0899 / dqi 12.8986: 9.2807 vs 8.9434).
 Measured candidates: J=4 T*Q 12,702,690 (picked), J=5 12,761,048 (pass 10,912, Q 431); the
 optimized order gives the given rows at both J. Per-file Toffolis at J=4:
 524 538 539 553 566 580 566 580 607 607 607 607 607 606 608 607 607 607 607. Build time ~4 min
 (12 jobs) on top of the gauge. The control (default flags) reproduces the 817ad17 main build
-file for file (same seven sha256s, submission `00515ed6...`).
+file for file (same seven file sha256s; whole-submission `submission_sha256` `00515ed6...`; the linear run's is `c09ae29c...`). "Byte-identical" covers the seven submission files; the report json gains `params.loader` and `linear_loader`.
 
 ```
 python tasks/dfthcsos/generate.py --factorization TABLE.npz --brot 8 --batch-size auto \
