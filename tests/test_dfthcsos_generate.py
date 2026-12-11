@@ -35,20 +35,30 @@ def _module():
     return mod
 
 
-def _fake_data(root: Path, status: str, log: Path, bad_sha: bool = False) -> Path:
+def _fake_data(root: Path, status: str, log: Path, bad_sha: bool = False,
+               corrupt: bool = False) -> Path:
     script = root / OFFICIAL_SCRIPTS["dfthcsos"]
     script.parent.mkdir(parents=True)
     script.write_text(
         "import json, sys\n"
         f"sys.path.insert(0, {str(ROOT)!r})\n"
+        f"sys.path.insert(0, {str(ROOT / 'tests')!r})\n"
+        f"sys.path.insert(0, {str(Path(km.__file__).resolve().parent) if km else ''!r})\n"
+        "import numpy as np\n"
+        "from dfthcsos_recover_fixture import recover_words\n"
         "from vqcc.dfthcsos_submission import submission_sha256\n"
+        "with np.load(sys.argv[1] + '/submission.npz') as z:\n"
+        "    rows = 76 + z['W'].shape[0] * z['W'].shape[1]\n"
+        "words = recover_words(sys.argv[1], rows)\n"
+        f"if {corrupt!r}:\n"
+        "    words[3, 7] ^= 1\n"
         f"open({str(log)!r}, 'a').write(' '.join(sys.argv[2:]) + '\\n')\n"
         f"status = {status!r}\n"
         f"sha = 'bad' if {bad_sha!r} else submission_sha256(sys.argv[1])\n"
         "print(json.dumps({'status': status, 'score': 1000.0, 'lambda_eff': 50.0,\n"
         "                  'toffoli_count': 7.0, 'num_qubits': 9, 'submission_sha256': sha,\n"
         "                  'metrics': {'Lambda': 1.0, 'E_gap': 2.0}, 'resources': {},\n"
-        "                  'angle_words': [[1]]}))\n"
+        "                  'angle_words': words.tolist()}))\n"
         "sys.exit(0 if status == 'PASS' else 1)\n", encoding="utf-8")
     (root / FIXTURE_MARKER).write_text("fixture\n", encoding="utf-8")
     kx = root / "kickmix"
@@ -317,7 +327,9 @@ class GeneratorTests(unittest.TestCase):
             tmp = Path(tmp)
             data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
             for argv, why in ((["--loader", "linear", "--ancillas", "9"], "pool"),
-                              (["--linloader-tries", "2"], "needs --loader linear"),
+                              (["--linloader-tries", "2"], "need --loader linear"),
+                              (["--linloader-seed", "3"], "need --loader linear"),
+                              (["--linloader-jobs", "2"], "need --loader linear"),
                               (["--loader", "linear", "--linloader-tries", "0"], ">= 1"),
                               (["--loader", "linear", "--batch-size", "11"], "no pool")):
                 with self.subTest(argv=argv):
@@ -326,6 +338,87 @@ class GeneratorTests(unittest.TestCase):
                     self.assertEqual(code, 2, text)
                     self.assertIn(why, text)
                     self.assertFalse((tmp / "o").exists())
+
+    def test_loaded_words_must_equal_the_intended_words(self):
+        # the official verifier scores whatever clean words the circuits load; the generator
+        # compares the recovered angle_words with its own final words and fails closed
+        for argv in ([], ["--loader", "linear", "--batch-size", "5", "--linloader-tries", "1"]):
+            with self.subTest(argv=argv), tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                data = _fake_data(tmp / "data", "PASS", tmp / "calls.log", corrupt=True)
+                code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
+                                        "--salts", ""] + argv)
+                self.assertEqual(code, 1, text)
+                self.assertIn("load different words than intended at 1 entries", text)
+                self.assertIn("row 3, angle 7", text)
+                self.assertIn("Nothing was written", text)
+                self.assertFalse((tmp / "o").exists())
+
+    def test_words_mismatch_reasons(self):
+        mm = self.module._words_mismatch
+        w = np.arange(12).reshape(3, 4)
+        self.assertIsNone(mm(w.tolist(), w))
+        self.assertIn("no angle_words", mm(None, w))
+        self.assertIn("shape", mm([[1]], w))
+        self.assertIn("not an integer", mm([["a"]], w))
+        got = w.copy()
+        got[2, 1] += 1
+        self.assertIn("row 2, angle 1", mm(got.tolist(), w))
+
+    def test_linear_loader_ordered_branch_loads_the_permuted_words(self):
+        # --address-order optimize: when the reordered rows win, the circuits are built on the
+        # permuted words, the weights are permuted the same way, and the (fixture) verifier's
+        # recovered words equal them (the generator's guard); `given` words would differ
+        import vqcc.dfthcsos_linloader as ll
+
+        table = self._table(brot=10, seed=7)
+        table["words"][76:][np.random.default_rng(1).random((6, 75)) < 0.7] = 0
+        real_price, calls = ll.price, []
+
+        def price(plan, heur):
+            pr = real_price(plan, heur)
+            calls.append(pr["product"])
+            if len(calls) % 2 == 0:  # candidates come as (given, ordered) for a fixed J
+                pr["product"] = pr["product"] - 1e12
+            return pr
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            path = tmp / "fac.npz"
+            np.savez(path, angle_words=table["words"], tree_edges=table["tree_edges"],
+                     W=table["W"], H2_I=table["H2_I"], U=np.zeros((2, 3, 76), np.float32),
+                     H1_I=np.float32(0.0), brot=np.int64(10))
+            ll.price = price
+            try:
+                code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
+                                        "--factorization", str(path), "--brot", "10",
+                                        "--loader", "linear", "--batch-size", "5",
+                                        "--linloader-tries", "1", "--salts", ""])
+            finally:
+                ll.price = real_price
+            self.assertEqual(code, 0, text)
+            self.assertEqual(len(calls), 2, text)
+            rep = json.loads((tmp / "o" / "d.dev.report.json").read_text())
+            ao = rep["address_order"]
+            self.assertEqual((ao["mode"], ao["decided_by"], ao["kept"]),
+                             ("optimize", "linear-measured", "ordered"))
+            self.assertEqual(rep["linear_loader"]["chosen"]["order"], "ordered")
+            self.assertFalse(any("skipped" in c for c in rep["linear_loader"]["candidates"]))
+            with np.load(tmp / "o" / "d.dev" / "submission.npz") as z:
+                w_sub = np.asarray(z["W"])
+            self.assertFalse(np.array_equal(w_sub, table["W"]))  # the weights were permuted
+            self.assertEqual(sorted(map(tuple, w_sub.reshape(-1, 4).tolist())),
+                             sorted(map(tuple, table["W"].reshape(-1, 4).tolist())))
+            # the fixture verifier recovered words from the circuits; the guard compared them
+            # with the permuted words, and those are not the given rows
+            from tests.dfthcsos_recover_fixture import recover_words
+            got = recover_words(tmp / "o" / "d.dev", 82)
+            self.assertFalse(np.array_equal(got, table["words"]))
+            self.assertEqual(sorted(map(tuple, got.tolist())),
+                             sorted(map(tuple, table["words"].tolist())))
+            sub_fp = rep["submitted_weights_sha256"]
+            self.assertNotEqual(sub_fp, rep["words_table"]["weights_sha256"])
 
     # --- word tables: codex (stubbed build_table), --words-npz, auto (J, ancillas) ------------
 

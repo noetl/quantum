@@ -130,6 +130,30 @@ LINEAR_AUTO_J = (4, 5)  # --loader linear --batch-size auto: J candidates (measu
 LINLOADER_TRIES = 16
 
 
+def _words_mismatch(got, words) -> str | None:
+    """None if the words the verifier recovered from the circuits equal ``words`` (the intended
+    final words), else a short reason.  Fails closed: a missing or oddly shaped payload counts.
+
+    The official verifier scores whatever clean words the family loads and never compares them
+    with anything, so a loader bug that loads wrong-but-plausible words would pass silently."""
+    import numpy as np
+
+    if got is None:
+        return "the verifier payload has no angle_words"
+    try:
+        got = np.asarray(got, dtype=np.int64)
+    except (TypeError, ValueError):
+        return "the verifier's angle_words are not an integer array"
+    want = np.asarray(words, dtype=np.int64)
+    if got.shape != want.shape:
+        return f"the verifier recovered words of shape {got.shape}, intended {want.shape}"
+    bad = np.argwhere(got != want)
+    if bad.size:
+        return (f"the circuits load different words than intended at {len(bad)} entries "
+                f"(first: row {int(bad[0][0])}, angle {int(bad[0][1])})")
+    return None
+
+
 def _slim(payload: dict) -> dict:
     return {k: v for k, v in payload.items() if k not in _SLIM_DROP}
 
@@ -300,6 +324,9 @@ def _linear_build(args, auto_j: bool, words, weights: dict, shape_rbc, address_o
                   f"for shape {tuple(shape_rbc)}. Nothing was written.")
             return 2
         heur = plan_model.legacy_heuristic(args.brot)
+    except ValueError as exc:
+        print(f"dfthcsos: refused. {exc}. Nothing was written.")
+        return 2
     js = list(LINEAR_AUTO_J) if auto_j else [int(args.batch_size)]
     js = [j for j in js if ll.pool_width(sel_bits, j, args.brot, QUBIT_CAP) >= 1]
     if not js:
@@ -325,8 +352,9 @@ def _linear_build(args, auto_j: bool, words, weights: dict, shape_rbc, address_o
                 plan = ll.plan_family(w, j, args.brot, tries=args.linloader_tries,
                                       seed=args.linloader_seed, jobs=args.linloader_jobs,
                                       cap=QUBIT_CAP)
-            except ValueError as exc:
-                print(f"dfthcsos: refused. {exc}. Nothing was written.")
+            except (ValueError, AssertionError, RuntimeError) as exc:
+                print(f"dfthcsos: refused. the linear construction failed: {exc}. "
+                      "Nothing was written.")
                 return 2
             pr = ll.price(plan, heur)
             pr.update(order=order, seconds=round(time.perf_counter() - t0, 1),
@@ -353,8 +381,8 @@ def _linear_build(args, auto_j: bool, words, weights: dict, shape_rbc, address_o
           f"{plan.pool} (T*Q {chosen['product']:,.0f})", flush=True)
     try:
         circuits = ll.family_circuits(plan)
-    except ValueError as exc:
-        print(f"dfthcsos: refused. {exc}. Nothing was written.")
+    except (ValueError, AssertionError, RuntimeError) as exc:
+        print(f"dfthcsos: refused. the linear circuits failed: {exc}. Nothing was written.")
         return 2
     priced = sorted((c for c in cands if "product" in c), key=lambda c: c["product"])
     linear_entry = {"tries": int(args.linloader_tries), "seed": int(args.linloader_seed),
@@ -474,8 +502,10 @@ def _main(argv: list[str] | None = None) -> int:
             print("dfthcsos: refused. --linloader-tries and --linloader-jobs must be >= 1. "
                   "Nothing was written.")
             return 2
-    elif args.linloader_tries is not None:
-        print("dfthcsos: refused. --linloader-tries needs --loader linear. Nothing was written.")
+    elif (args.linloader_tries is not None or args.linloader_seed != 0
+          or args.linloader_jobs != 1):
+        print("dfthcsos: refused. --linloader-tries/-seed/-jobs need --loader linear. "
+              "Nothing was written.")
         return 2
     if args.profile is None:
         args.profile = ("thorough" if args.c_truncate is not None or args.factorization is not None
@@ -799,6 +829,10 @@ def _main(argv: list[str] | None = None) -> int:
                 print("dfthcsos: FAIL (the verifier's submission_sha256 differs from the files "
                       f"written here: {payload.get('submission_sha256')} != {local_sha}). "
                       "Nothing was written.")
+                return 1
+            why = _words_mismatch(payload.get("angle_words"), words)
+            if why is not None:
+                print(f"dfthcsos: FAIL ({why}). Nothing was written.")
                 return 1
             print(f"dfthcsos:   PASS score={payload.get('score')} "
                   f"lambda_eff={payload.get('lambda_eff')} T={payload.get('toffoli_count')} "
