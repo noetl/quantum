@@ -120,6 +120,9 @@ OFFICIAL_VERIFIER_FILES = {
         "a2d5a63191d655729e29f0fde1e85fe4630bf896a91a63bb894d8d7daf71ed39",
 }
 _SLIM_DROP = ("angle_words",)  # huge, and the circuits are hashed anyway
+LOADERS = ("unary", "linear")
+LINEAR_AUTO_J = (4, 5)  # --loader linear --batch-size auto: J candidates (measured T*Q decides)
+LINLOADER_TRIES = 16
 
 
 def _slim(payload: dict) -> dict:
@@ -268,6 +271,95 @@ def _permute_weights(weights: dict, ao) -> dict:
     return out
 
 
+def _linear_build(args, auto_j: bool, words, weights: dict, shape_rbc, address_order: str,
+                  root: Path, fixture: bool, sel_bits: int):
+    """``--loader linear``: construct the family on the FINAL words for every candidate
+    ``(J, address order)``, keep the lowest measured ``T*Q`` (ties: smaller J, given order).
+
+    Returns an exit code on refusal, else ``(words, weights, circuits, heur, predicted,
+    order_entry, pool, loaders, linear_entry)``.  ``words``/``weights`` are permuted if the
+    optimized address order wins; the circuits are built on exactly those words."""
+
+    import time
+
+    import numpy as np
+
+    from vqcc import dfthcsos_linloader as ll
+    from vqcc import dfthcsos_plan as plan_model
+
+    try:
+        heur = plan_model.heuristic(root, *shape_rbc, args.brot)
+    except OSError:
+        if not fixture and tuple(shape_rbc) != (65, 60, 60):
+            print("dfthcsos: refused. the official costs_prepare.py is needed under --data-dir "
+                  f"for shape {tuple(shape_rbc)}. Nothing was written.")
+            return 2
+        heur = plan_model.legacy_heuristic(args.brot)
+    js = list(LINEAR_AUTO_J) if auto_j else [int(args.batch_size)]
+    js = [j for j in js if ll.pool_width(sel_bits, j, args.brot, QUBIT_CAP) >= 1]
+    if not js:
+        print(f"dfthcsos: refused. selection {sel_bits} + J*brot leaves no pool under the "
+              f"{QUBIT_CAP}-qubit cap. Nothing was written.")
+        return 2
+    orders = ["given"] + (["ordered"] if address_order == "optimize" else [])
+    cands: list[dict] = []
+    best = None
+    for j in js:
+        for order in orders:
+            ao, w = None, words
+            if order == "ordered":
+                from vqcc import dfthcsos_assign as assign  # noqa: E402
+
+                ao = assign.order_addresses(words, int(shape_rbc[0]), int(shape_rbc[1]), j)
+                w = assign.apply_address_order(words, weights["W"], weights["H2_I"], ao)[0]
+                if np.array_equal(w, words):
+                    cands.append({"J": j, "order": order, "skipped": "same rows as given"})
+                    continue
+            t0 = time.perf_counter()
+            try:
+                plan = ll.plan_family(w, j, args.brot, tries=args.linloader_tries,
+                                      seed=args.linloader_seed, jobs=args.linloader_jobs,
+                                      cap=QUBIT_CAP)
+            except ValueError as exc:
+                print(f"dfthcsos: refused. {exc}. Nothing was written.")
+                return 2
+            pr = ll.price(plan, heur)
+            pr.update(order=order, seconds=round(time.perf_counter() - t0, 1),
+                      toffoli_per_file=[f["toffoli"] for f in plan.files])
+            cands.append(pr)
+            print(f"dfthcsos: linear loader J={j} order={order}: one pass "
+                  f"{pr['toffoli_one_pass']:,.0f} Toffolis, T={pr['T']:,.0f} Q={pr['Q']} "
+                  f"T*Q={pr['product']:,.0f} ({pr['seconds']} s)", flush=True)
+            key = (pr["product"], j, order != "given")
+            if best is None or key < best[0]:
+                best = (key, plan, ao, order, pr)
+    _, plan, ao, order, chosen = best
+    order_entry: dict = {"mode": address_order, "decided_by": "linear-measured", "kept": order,
+                         "candidates": [{k: c.get(k) for k in ("J", "order", "product", "skipped")}
+                                        for c in cands]}
+    if order == "ordered":
+        from vqcc import dfthcsos_assign as assign  # noqa: E402
+
+        words = assign.apply_address_order(words, weights["W"], weights["H2_I"], ao)[0]
+        weights = _permute_weights(weights, ao)
+        order_entry["group_perm"] = [int(g) for g in ao.group_perm]
+    args.batch_size = plan.batch_size
+    print(f"dfthcsos: linear loader picked J={plan.batch_size}, order {order}, pool "
+          f"{plan.pool} (T*Q {chosen['product']:,.0f})", flush=True)
+    try:
+        circuits = ll.family_circuits(plan)
+    except ValueError as exc:
+        print(f"dfthcsos: refused. {exc}. Nothing was written.")
+        return 2
+    priced = sorted((c for c in cands if "product" in c), key=lambda c: c["product"])
+    linear_entry = {"tries": int(args.linloader_tries), "seed": int(args.linloader_seed),
+                    "file_seed": f"seed + {ll.FILE_SEED_STRIDE}*k",
+                    "j_candidates": js, "orders": orders, "pool": plan.pool,
+                    "chosen": chosen, "candidates": cands}
+    return (words, weights, circuits, heur, priced, order_entry, plan.pool, plan.report(),
+            linear_entry)
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         return _main(argv)
@@ -342,6 +434,19 @@ def _main(argv: list[str] | None = None) -> int:
                          "codex tables, off otherwise; global applies it to any table/shape")
     ap.add_argument("--gauge-starts", type=int, default=GAUGE_STARTS, dest="gauge_starts",
                     help=f"optimizer starts per group for --gauge global (default {GAUGE_STARTS})")
+    ap.add_argument("--loader", choices=LOADERS, default="unary",
+                    help="ANGLE_k loader: unary (default, vqcc/dfthcsos_qrom.py) or linear (opt-in "
+                         "linear shared-pool AND loader, vqcc/dfthcsos_linloader.py: the pool "
+                         "takes every free qubit; --batch-size auto picks J in "
+                         f"{LINEAR_AUTO_J} and the address order by the measured T*Q)")
+    ap.add_argument("--linloader-tries", type=int, default=None, dest="linloader_tries",
+                    help="--loader linear: constructions per file, best kept (default "
+                         "16)")
+    ap.add_argument("--linloader-seed", type=int, default=0, dest="linloader_seed",
+                    help="--loader linear: base seed; file k uses seed + 1000*k (default 0)")
+    ap.add_argument("--linloader-jobs", type=int, default=1, dest="linloader_jobs",
+                    help="--loader linear: worker processes for the constructions (the result "
+                         "does not depend on it; default 1)")
     args = ap.parse_args(argv)
     try:
         auto_j = str(args.batch_size).strip().lower() == "auto"
@@ -351,6 +456,21 @@ def _main(argv: list[str] | None = None) -> int:
     except ValueError:
         print("dfthcsos: refused. --batch-size / --ancillas take an integer or 'auto'. "
               "Nothing was written.")
+        return 2
+    linear = args.loader == "linear"
+    if linear:
+        if args.max_anc is not None:
+            print("dfthcsos: refused. --loader linear sizes its pool from the qubit cap; pass "
+                  "--ancillas auto or nothing. Nothing was written.")
+            return 2
+        if args.linloader_tries is None:
+            args.linloader_tries = LINLOADER_TRIES
+        if args.linloader_tries < 1 or args.linloader_jobs < 1:
+            print("dfthcsos: refused. --linloader-tries and --linloader-jobs must be >= 1. "
+                  "Nothing was written.")
+            return 2
+    elif args.linloader_tries is not None:
+        print("dfthcsos: refused. --linloader-tries needs --loader linear. Nothing was written.")
         return 2
     if args.profile is None:
         args.profile = ("thorough" if args.c_truncate is not None or args.factorization is not None
@@ -528,110 +648,125 @@ def _main(argv: list[str] | None = None) -> int:
     predicted = None
     heur = None
     ao_cache: dict = {}  # exact planner: J -> optimized address order it priced
-    if auto_j or auto_anc:
-        try:
+    linear_entry = None
+    if linear:
+        res = _linear_build(args, auto_j, words, weights, shape_rbc, address_order, root,
+                            fixture, sel_bits)
+        if isinstance(res, int):
+            return res
+        (words, weights, circuits, heur, predicted, order_entry, max_anc, plans,
+         linear_entry) = res
+        if order_entry.get("kept") == "ordered":
+            submitted_fp = {
+                "factorization_sha256": provider.factorization_info(
+                    weights["W"], weights["H2_I"])["factorization_sha256"],
+                "weights_sha256": provider.table_fingerprint(
+                    words, tree_edges, weights["W"], weights["H2_I"])["weights_sha256"]}
+    else:
+        if auto_j or auto_anc:
             try:
-                heur = plan_model.heuristic(root, *shape_rbc, args.brot)
-            except OSError:
-                if not fixture and shape_rbc != (65, 60, 60):  # legacy constants: baseline shape / fixtures
-                    raise ValueError("the official costs_prepare.py is needed under --data-dir "
-                                     f"for shape {shape_rbc}")
-                heur = plan_model.legacy_heuristic(args.brot)
-            if planner in ("exact", "screened"):
-                reorder = None
-                if address_order == "optimize":
-                    from vqcc import dfthcsos_assign as assign  # noqa: E402
+                try:
+                    heur = plan_model.heuristic(root, *shape_rbc, args.brot)
+                except OSError:
+                    if not fixture and shape_rbc != (65, 60, 60):  # legacy constants: baseline shape / fixtures
+                        raise ValueError("the official costs_prepare.py is needed under --data-dir "
+                                         f"for shape {shape_rbc}")
+                    heur = plan_model.legacy_heuristic(args.brot)
+                if planner in ("exact", "screened"):
+                    reorder = None
+                    if address_order == "optimize":
+                        from vqcc import dfthcsos_assign as assign  # noqa: E402
 
-                    r_, b_ = int(shape_rbc[0]), int(shape_rbc[1])
+                        r_, b_ = int(shape_rbc[0]), int(shape_rbc[1])
 
-                    def reorder(jj):
-                        ao_cache[jj] = assign.order_addresses(words, r_, b_, jj)
-                        return assign.apply_address_order(words, weights["W"], weights["H2_I"],
-                                                          ao_cache[jj])[0]
-                j_auto, anc_auto, predicted = plan_model.choose_exact(
-                    args.brot, words, heur=heur, j=None if auto_j else args.batch_size,
-                    anc=None if auto_anc else args.max_anc, exact_top=args.exact_top,
-                    reorder=reorder)
-            else:
-                j_auto, anc_auto, predicted = plan_model.choose(
-                    args.brot, words.shape[0], j=None if auto_j else args.batch_size,
-                    anc=None if auto_anc else args.max_anc, heur=heur, words=words,
-                    exact_top=args.exact_top)
-        except ValueError as exc:
-            print(f"dfthcsos: refused. {exc}. Nothing was written.")
+                        def reorder(jj):
+                            ao_cache[jj] = assign.order_addresses(words, r_, b_, jj)
+                            return assign.apply_address_order(words, weights["W"], weights["H2_I"],
+                                                              ao_cache[jj])[0]
+                    j_auto, anc_auto, predicted = plan_model.choose_exact(
+                        args.brot, words, heur=heur, j=None if auto_j else args.batch_size,
+                        anc=None if auto_anc else args.max_anc, exact_top=args.exact_top,
+                        reorder=reorder)
+                else:
+                    j_auto, anc_auto, predicted = plan_model.choose(
+                        args.brot, words.shape[0], j=None if auto_j else args.batch_size,
+                        anc=None if auto_anc else args.max_anc, heur=heur, words=words,
+                        exact_top=args.exact_top)
+            except ValueError as exc:
+                print(f"dfthcsos: refused. {exc}. Nothing was written.")
+                return 2
+            print(f"dfthcsos: auto (J, ancillas) for shape (R,B,C)={shape_rbc}: official heuristic "
+                  f"T={heur['T']:,} Q={heur['persistent']}+J*brot+max({heur['temporary']}, anc), "
+                  "loader from the counting model; predicted (lambda_eff factor omitted):\n" + plan_model.format_table(predicted), flush=True)
+            if auto_j:
+                args.batch_size = j_auto
+            if auto_anc:
+                args.max_anc = anc_auto
+            print(f"dfthcsos: auto picked J={args.batch_size}, ancilla budget {args.max_anc}",
+                  flush=True)
+        persistent = args.batch_size * args.brot
+        budget = QUBIT_CAP - sel_bits - persistent
+        max_anc = budget if args.max_anc is None else min(args.max_anc, budget)
+        if max_anc < 1:
+            print(f"dfthcsos: refused. selection {sel_bits} + J*brot {persistent} leaves no room "
+                  f"under the {QUBIT_CAP}-qubit cap. Nothing was written.")
             return 2
-        print(f"dfthcsos: auto (J, ancillas) for shape (R,B,C)={shape_rbc}: official heuristic "
-              f"T={heur['T']:,} Q={heur['persistent']}+J*brot+max({heur['temporary']}, anc), "
-              "loader from the counting model; predicted (lambda_eff factor omitted):\n" + plan_model.format_table(predicted), flush=True)
-        if auto_j:
-            args.batch_size = j_auto
-        if auto_anc:
-            args.max_anc = anc_auto
-        print(f"dfthcsos: auto picked J={args.batch_size}, ancilla budget {args.max_anc}",
-              flush=True)
-    persistent = args.batch_size * args.brot
-    budget = QUBIT_CAP - sel_bits - persistent
-    max_anc = budget if args.max_anc is None else min(args.max_anc, budget)
-    if max_anc < 1:
-        print(f"dfthcsos: refused. selection {sel_bits} + J*brot {persistent} leaves no room "
-              f"under the {QUBIT_CAP}-qubit cap. Nothing was written.")
-        return 2
-    order_entry: dict = {"mode": address_order}
-    planned = (predicted[0] if predicted and predicted[0].get("exact")
-               and "given_product" in predicted[0] else None)
-    if address_order == "optimize" and planned is not None:
-        # the exact planner already priced this J in both orders (before choosing J)
-        ao = ao_cache[args.batch_size]
-        keep = planned["order"] == "ordered"
-        order_entry.update(decided_by="planner", given_product=planned["given_product"],
-                           ordered_product=planned["ordered_product"],
-                           kept="ordered" if keep else "given")
-        if keep:
-            words = assign.apply_address_order(words, weights["W"], weights["H2_I"], ao)[0]
-            weights = _permute_weights(weights, ao)
-            order_entry["group_perm"] = [int(g) for g in ao.group_perm]
-            submitted_fp = {
-                "factorization_sha256": provider.factorization_info(
-                    weights["W"], weights["H2_I"])["factorization_sha256"],
-                "weights_sha256": provider.table_fingerprint(
-                    words, tree_edges, weights["W"], weights["H2_I"])["weights_sha256"]}
-        print(f"dfthcsos: address order {order_entry['kept']} (planner, T*Q "
-              f"{planned['given_product']} given, {planned['ordered_product']} ordered)",
-              flush=True)
-    elif address_order == "optimize":
-        from vqcc import dfthcsos_assign as assign  # noqa: E402
+        order_entry: dict = {"mode": address_order}
+        planned = (predicted[0] if predicted and predicted[0].get("exact")
+                   and "given_product" in predicted[0] else None)
+        if address_order == "optimize" and planned is not None:
+            # the exact planner already priced this J in both orders (before choosing J)
+            ao = ao_cache[args.batch_size]
+            keep = planned["order"] == "ordered"
+            order_entry.update(decided_by="planner", given_product=planned["given_product"],
+                               ordered_product=planned["ordered_product"],
+                               kept="ordered" if keep else "given")
+            if keep:
+                words = assign.apply_address_order(words, weights["W"], weights["H2_I"], ao)[0]
+                weights = _permute_weights(weights, ao)
+                order_entry["group_perm"] = [int(g) for g in ao.group_perm]
+                submitted_fp = {
+                    "factorization_sha256": provider.factorization_info(
+                        weights["W"], weights["H2_I"])["factorization_sha256"],
+                    "weights_sha256": provider.table_fingerprint(
+                        words, tree_edges, weights["W"], weights["H2_I"])["weights_sha256"]}
+            print(f"dfthcsos: address order {order_entry['kept']} (planner, T*Q "
+                  f"{planned['given_product']} given, {planned['ordered_product']} ordered)",
+                  flush=True)
+        elif address_order == "optimize":
+            from vqcc import dfthcsos_assign as assign  # noqa: E402
 
-        r_, b_ = int(shape_rbc[0]), int(shape_rbc[1])
-        ao = assign.order_addresses(words, r_, b_, args.batch_size)
-        words2, _, _ = assign.apply_address_order(words, weights["W"], weights["H2_I"], ao)
+            r_, b_ = int(shape_rbc[0]), int(shape_rbc[1])
+            ao = assign.order_addresses(words, r_, b_, args.batch_size)
+            words2, _, _ = assign.apply_address_order(words, weights["W"], weights["H2_I"], ao)
+            try:
+                base_m = qrom.model_family(words, args.batch_size, args.brot, max_anc=max_anc)
+                alt_m = qrom.model_family(words2, args.batch_size, args.brot, max_anc=max_anc)
+            except ValueError as exc:
+                print(f"dfthcsos: refused. {exc}. Nothing was written.")
+                return 2
+            keep = alt_m["toffoli_one_pass"] < base_m["toffoli_one_pass"] - 1e-9
+            order_entry.update(given_toffoli_one_pass=base_m["toffoli_one_pass"],
+                               ordered_toffoli_one_pass=alt_m["toffoli_one_pass"],
+                               kept="ordered" if keep else "given")
+            if keep:
+                words = words2
+                weights = _permute_weights(weights, ao)
+                order_entry["group_perm"] = [int(g) for g in ao.group_perm]
+                submitted_fp = {
+                    "factorization_sha256": provider.factorization_info(
+                        weights["W"], weights["H2_I"])["factorization_sha256"],
+                    "weights_sha256": provider.table_fingerprint(
+                        words, tree_edges, weights["W"], weights["H2_I"])["weights_sha256"]}
+            print(f"dfthcsos: address order {order_entry['kept']} (one pass "
+                  f"{base_m['toffoli_one_pass']:,.1f} given, {alt_m['toffoli_one_pass']:,.1f} "
+                  "ordered)", flush=True)
         try:
-            base_m = qrom.model_family(words, args.batch_size, args.brot, max_anc=max_anc)
-            alt_m = qrom.model_family(words2, args.batch_size, args.brot, max_anc=max_anc)
+            circuits, plans = qrom.family_from_words(words, args.batch_size, args.brot,
+                                                     max_anc=max_anc, return_plans=True)
         except ValueError as exc:
             print(f"dfthcsos: refused. {exc}. Nothing was written.")
             return 2
-        keep = alt_m["toffoli_one_pass"] < base_m["toffoli_one_pass"] - 1e-9
-        order_entry.update(given_toffoli_one_pass=base_m["toffoli_one_pass"],
-                           ordered_toffoli_one_pass=alt_m["toffoli_one_pass"],
-                           kept="ordered" if keep else "given")
-        if keep:
-            words = words2
-            weights = _permute_weights(weights, ao)
-            order_entry["group_perm"] = [int(g) for g in ao.group_perm]
-            submitted_fp = {
-                "factorization_sha256": provider.factorization_info(
-                    weights["W"], weights["H2_I"])["factorization_sha256"],
-                "weights_sha256": provider.table_fingerprint(
-                    words, tree_edges, weights["W"], weights["H2_I"])["weights_sha256"]}
-        print(f"dfthcsos: address order {order_entry['kept']} (one pass "
-              f"{base_m['toffoli_one_pass']:,.1f} given, {alt_m['toffoli_one_pass']:,.1f} "
-              "ordered)", flush=True)
-    try:
-        circuits, plans = qrom.family_from_words(words, args.batch_size, args.brot,
-                                                 max_anc=max_anc, return_plans=True)
-    except ValueError as exc:
-        print(f"dfthcsos: refused. {exc}. Nothing was written.")
-        return 2
     qubits = max(int(c.num_qubits) for c in circuits)
     if qubits > QUBIT_CAP:
         print(f"dfthcsos: refused. a circuit has {qubits} qubits > {QUBIT_CAP}. "
@@ -713,18 +848,21 @@ def _main(argv: list[str] | None = None) -> int:
             "table_metrics": table["info"].get("metrics"),
             "gauge": gauge_entry,
             "plan": {"heuristic": heur, "J": args.batch_size, "max_anc": max_anc,
-                     "auto_j": auto_j, "auto_anc": auto_anc, "planner": planner},
+                     "auto_j": auto_j, "auto_anc": auto_anc,
+                     "planner": "linear-measured" if linear else planner},
             "address_order": order_entry,
             "auto_prediction": predicted[:8] if predicted else None,
             "params": {"brot": args.brot, "batch_size": args.batch_size,
                        "words": ("factorization" if fac_path else
                                  "words-npz" if args.words_npz is not None else args.words),
                        "max_anc": max_anc, "selection_bits": sel_bits,
-                       "circuits": len(circuits)},
-            "loaders": [{"kept_levels": list(p.kept), "model_toffoli": p.toffoli,
-                         "ancilla": p.ancilla,
-                         "diff_levels": None if p.diff is None else list(p.diff)}
-                        for p in plans],
+                       "circuits": len(circuits), "loader": args.loader},
+            "loaders": (plans if linear else
+                        [{"kept_levels": list(p.kept), "model_toffoli": p.toffoli,
+                          "ancilla": p.ancilla,
+                          "diff_levels": None if p.diff is None else list(p.diff)}
+                         for p in plans]),
+            "linear_loader": linear_entry,
             "submission_sha256": local_sha,
             "file_sha256": hashes,
             "scores": scores,

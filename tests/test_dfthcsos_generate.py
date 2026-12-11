@@ -244,6 +244,89 @@ class GeneratorTests(unittest.TestCase):
             self.assertIn("baseline12", text)
             self.assertFalse((tmp / "o").exists())
 
+    # --- --loader linear (opt-in) --------------------------------------------------------------
+
+    def _gen(self, tmp, data, name, extra):
+        out = tmp / "o" / name
+        code, text = self._run(["--data-dir", str(data), "--out", str(out), "--salts", ""]
+                               + extra)
+        self.assertEqual(code, 0, text)
+        dev = out.with_name(name + ".dev")
+        return dev, json.loads(dev.with_name(dev.name + ".report.json").read_text()), text
+
+    def test_default_loader_is_unary_and_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            _, rep_d, _ = self._gen(tmp, data, "d", [])
+            _, rep_u, _ = self._gen(tmp, data, "u", ["--loader", "unary"])
+            self.assertEqual(rep_d["params"]["loader"], "unary")
+            self.assertIsNone(rep_d["linear_loader"])
+            self.assertEqual(rep_d["file_sha256"], rep_u["file_sha256"])
+            self.assertEqual(rep_d["submission_sha256"], rep_u["submission_sha256"])
+            self.assertIn("kept_levels", rep_d["loaders"][0])
+
+    def test_linear_loader_auto_j_loads_the_words(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            argv = ["--loader", "linear", "--batch-size", "auto", "--linloader-tries", "1"]
+            dev, rep, text = self._gen(tmp, data, "lin", argv)
+            self.assertIn("linear loader picked", text)
+            j = rep["params"]["batch_size"]
+            self.assertIn(j, (4, 5))
+            self.assertEqual(rep["params"]["loader"], "linear")
+            lin = rep["linear_loader"]
+            self.assertEqual(lin["j_candidates"], [4, 5])
+            self.assertEqual(lin["orders"], ["given"])  # --words paths keep the given order
+            best = min(c["product"] for c in lin["candidates"])
+            self.assertEqual(lin["chosen"]["product"], best)
+            self.assertEqual(lin["chosen"]["J"], j)
+            k = -(-75 // j)
+            self.assertEqual(rep["params"]["circuits"], k)
+            self.assertEqual([f["seed"] for f in rep["loaders"]], [1000 * i for i in range(k)])
+            self.assertEqual(rep["params"]["max_anc"], 128 - 7 - 12 * j)
+            # deterministic: a second run (other job count) writes the same files
+            _, rep2, _ = self._gen(tmp, data, "lin2", argv + ["--linloader-jobs", "2"])
+            self.assertEqual(rep2["file_sha256"], rep["file_sha256"])
+            # the files XOR-load the baseline words batch by batch
+            with np.load(data / "sample_submission" / "dfthcsos" / "submission.npz") as z:
+                words = np.asarray(z["angle_words"], dtype=np.int64)
+            pad = np.zeros((words.shape[0], k * j), dtype=np.int64)
+            pad[:, :75] = words
+            circ = [km.Circuit.from_file(str(dev / f"angle_k_{i}.kmb"), format="kmb")
+                    for i in (0, 1)]
+            rows, n = words.shape[0], 7
+            sim = km.Simulator(batch_size=rows, debug_print=False, seed=1)
+            sim.use_same_registers_as(circ[0])
+            regs = circ[0].register_data
+            addr = np.arange(rows)
+            sim.write_across_shots(regs["selection"],
+                                   ((addr[None, :] >> np.arange(n)[:, None]) & 1).astype(bool))
+            for i, c in enumerate(circ):
+                self.assertLessEqual(c.num_qubits, 128)
+                sim.do(c)
+                self.assertFalse(np.any(sim.read_phase_flipped_across_shots()))
+                for jj in range(j):
+                    got = (1 << np.arange(12)) @ sim.read_across_shots(
+                        regs[f"word_{jj}"]).astype(np.int64)
+                    self.assertTrue(np.array_equal(got, pad[:, i * j + jj]), (i, jj))
+
+    def test_linear_loader_refusals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            for argv, why in ((["--loader", "linear", "--ancillas", "9"], "pool"),
+                              (["--linloader-tries", "2"], "needs --loader linear"),
+                              (["--loader", "linear", "--linloader-tries", "0"], ">= 1"),
+                              (["--loader", "linear", "--batch-size", "11"], "no pool")):
+                with self.subTest(argv=argv):
+                    code, text = self._run(["--data-dir", str(data), "--out",
+                                            str(tmp / "o" / "d")] + argv)
+                    self.assertEqual(code, 2, text)
+                    self.assertIn(why, text)
+                    self.assertFalse((tmp / "o").exists())
+
     # --- word tables: codex (stubbed build_table), --words-npz, auto (J, ancillas) ------------
 
     def _table(self, brot=12, seed=3, rows=82):
