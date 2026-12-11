@@ -186,7 +186,8 @@ class GeneratorTests(unittest.TestCase):
 
     def _official_run(self, tmp, data):
         out = tmp / "out" / "dfthcsos"
-        code, text = self._run(["--data-dir", str(data), "--out", str(out), "--salts", ""])
+        code, text = self._run(["--data-dir", str(data), "--out", str(out), "--salts", "",
+                                "--loader", "unary"])
         self.assertEqual(code, 0, text)
         for path in (out, out.with_name("dfthcsos.dev")):
             if path.exists():
@@ -265,17 +266,33 @@ class GeneratorTests(unittest.TestCase):
         dev = out.with_name(name + ".dev")
         return dev, json.loads(dev.with_name(dev.name + ".report.json").read_text()), text
 
-    def test_default_loader_is_unary_and_unchanged(self):
+    def test_default_loader_is_linear(self):
+        self.assertEqual(self.module.LOADERS[-1], "linear")
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
-            _, rep_d, _ = self._gen(tmp, data, "d", [])
+            argv = ["--batch-size", "5", "--linloader-tries", "1"]
+            _, rep_d, text = self._gen(tmp, data, "d", argv)
+            _, rep_l, _ = self._gen(tmp, data, "l", ["--loader", "linear"] + argv)
+            self.assertEqual(rep_d["params"]["loader"], "linear")
+            self.assertIsNotNone(rep_d["linear_loader"])
+            self.assertEqual(rep_d["file_sha256"], rep_l["file_sha256"])
+            self.assertEqual(rep_d["submission_sha256"], rep_l["submission_sha256"])
+            self.assertIn("loaded words == final words", text)
+            # jobs default to min(cpu count, 12) and, like tries and seed, are never a refusal
+            self.assertEqual(rep_d["linear_loader"]["seed"], 0)
+
+    def test_unary_opt_out_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
             _, rep_u, _ = self._gen(tmp, data, "u", ["--loader", "unary"])
-            self.assertEqual(rep_d["params"]["loader"], "unary")
-            self.assertIsNone(rep_d["linear_loader"])
-            self.assertEqual(rep_d["file_sha256"], rep_u["file_sha256"])
-            self.assertEqual(rep_d["submission_sha256"], rep_u["submission_sha256"])
-            self.assertIn("kept_levels", rep_d["loaders"][0])
+            _, rep_v, _ = self._gen(tmp, data, "v", ["--loader", "unary"])
+            self.assertEqual(rep_u["params"]["loader"], "unary")
+            self.assertIsNone(rep_u["linear_loader"])
+            self.assertEqual(rep_u["file_sha256"], rep_v["file_sha256"])
+            self.assertEqual(rep_u["submission_sha256"], rep_v["submission_sha256"])
+            self.assertIn("kept_levels", rep_u["loaders"][0])
 
     def test_linear_loader_auto_j_loads_the_words(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -328,9 +345,15 @@ class GeneratorTests(unittest.TestCase):
             tmp = Path(tmp)
             data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
             for argv, why in ((["--loader", "linear", "--ancillas", "9"], "pool"),
-                              (["--linloader-tries", "2"], "need --loader linear"),
-                              (["--linloader-seed", "3"], "need --loader linear"),
-                              (["--linloader-jobs", "2"], "need --loader linear"),
+                              (["--loader", "unary", "--linloader-tries", "2"], "need --loader linear"),
+                              (["--loader", "unary", "--linloader-seed", "3"],
+                               "need --loader linear"),
+                              (["--loader", "unary", "--linloader-seed", "0"],
+                               "need --loader linear"),
+                              (["--loader", "unary", "--linloader-jobs", "1"],
+                               "need --loader linear"),
+                              (["--loader", "unary", "--linloader-jobs", "2"],
+                               "need --loader linear"),
                               (["--loader", "linear", "--linloader-tries", "0"], ">= 1"),
                               (["--loader", "linear", "--batch-size", "11"], "no pool")):
                 with self.subTest(argv=argv):
@@ -670,7 +693,7 @@ class GeneratorTests(unittest.TestCase):
             code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
                                     "--factorization", str(path), "--brot", "10",
                                     "--batch-size", "auto", "--ancillas", "auto",
-                                    "--salts", ""])
+                                    "--salts", "", "--loader", "unary"])
             self.assertEqual(code, 0, text)
             report = json.loads((tmp / "o" / "d.dev.report.json").read_text())
             self.assertEqual(report["params"]["words"], "factorization")
@@ -694,7 +717,7 @@ class GeneratorTests(unittest.TestCase):
             code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "p" / "d"),
                                  "--factorization", str(path), "--brot", "10",
                                  "--batch-size", "5", "--address-order", "given",
-                                 "--salts", ""])
+                                 "--salts", "", "--loader", "unary"])
             self.assertEqual(code, 0)
             report = json.loads((tmp / "p" / "d.dev.report.json").read_text())
             self.assertEqual(report["address_order"], {"mode": "given"})
@@ -763,7 +786,7 @@ class GeneratorTests(unittest.TestCase):
             data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
             code, text = self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
                                     "--batch-size", "auto", "--ancillas", "auto",
-                                    "--salts", ""])
+                                    "--salts", "", "--loader", "unary"])
             self.assertEqual(code, 0, text)
             self.assertIn("predicted", text)
             self.assertIn("pred T*Q", text)
@@ -774,7 +797,8 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(params["circuits"], -(-75 // params["batch_size"]))
             # explicit values keep working next to auto
             code, _ = self._run(["--data-dir", str(data), "--out", str(tmp / "p" / "d"),
-                                 "--batch-size", "8", "--ancillas", "auto", "--salts", ""])
+                                 "--batch-size", "8", "--ancillas", "auto", "--salts", "",
+                                 "--loader", "unary"])
             self.assertEqual(code, 0)
             report = json.loads((tmp / "p" / "d.dev.report.json").read_text())
             self.assertEqual(report["params"]["batch_size"], 8)
