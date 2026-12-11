@@ -16,6 +16,11 @@ heuristic(R, B, C, brot)` and `Q_total = 90 + J * brot + max(544, angles_temp)` 
 shape (`R, B, C = 65, 60, 60`). Constraints: every ANGLE_k has at most 128 qubits, `error_1,
 error_2 <= 20 mHa`, `Lambda > 49.0`, `E_gap > 3.914898`.
 
+> **Loader note (cpl8/cpl9).** `generate.py` now builds the linear loader by default. Every recipe below
+> that records a unary result (up to the 5.0008x headline) is written with `--loader unary` (or
+> `LOADER=unary` for `dfthcsos_c36_verify.sh`); without it the same flags give a different circuit,
+> T, Q and score than the numbers next to them.
+
 ## Headline result: 5.5882x: G94 with the default linear ANGLE loader (cpl8)
 
 **Local result (official verifier on MS-A2, 2026-12-11), local branch, not merged or submitted
@@ -68,13 +73,15 @@ own official verification. (A rerun of this branch's script on 2026-12-08, same 
 libraries and threads, gave the same table sha256; that says nothing about any other setup.) (`generate.py --gauge global` is part of the recorded build: its output must give the
 `submission_sha256` below.)
 
-Check that the frozen file still gives the recorded result (x86-64 Linux, official kickmix):
+Check that the frozen file still gives the recorded 5.0008x result (x86-64 Linux, official kickmix).
+**This needs `LOADER=unary`**: without it the script runs the default linear loader and expects the
+5.5882x numbers (score 600,483,817.6411362, `submission_sha256` `c09ae29c...`), not the ones below.
 
 ```
-DATA=/path/to/competition/data scripts/dfthcsos_c36_verify.sh /path/outside/repo/table_c36g94_b8.npz
+LOADER=unary DATA=/path/to/competition/data scripts/dfthcsos_c36_verify.sh /path/outside/repo/table_c36g94_b8.npz
 ```
 
-It checks the table's sha256, runs `tasks/dfthcsos/generate.py --factorization <table> --brot 8
+It checks the table's sha256, runs `tasks/dfthcsos/generate.py --loader unary --factorization <table> --brot 8
 --batch-size auto --ancillas auto --gauge global --kickmix official --salts
 ",noetl-s1,noetl-s2"` into a directory outside the repository, and exits non-zero unless the
 report is `official_full`, all three scores and the top-level `score` equal 671,010,597.5636046
@@ -189,9 +196,10 @@ DATA=/path/to/competition/data scripts/dfthcsos_c36_verify.sh /path/outside/repo
     3a91182d76c19865e3a5c1a845cc828a71e45b4b87c672c5a3558d44fe3bfa22
 ```
 
-It checks the table's sha256, runs `tasks/dfthcsos/generate.py --factorization <table> --brot 8
+It checks the table's sha256, runs `tasks/dfthcsos/generate.py --loader unary --factorization <table> --brot 8
 --batch-size auto --ancillas auto --gauge global --kickmix official --salts
-",noetl-s1,noetl-s2"` into a directory outside the repository, and exits non-zero unless the
+",noetl-s1,noetl-s2"` into a directory outside the repository (this table is unary only; the script
+defaults to `LOADER=unary` for it), and exits non-zero unless the
 report is `official_full`, all three scores and the top-level `score` equal 687,476,141.4637724
 exactly and `submission_sha256` matches. `generate.py` has no built-in table: a submission build passes this one with
 `--factorization`.
@@ -307,7 +315,7 @@ verify); steps 1-4 are the 14_Lm5 recipe of PR #60 at shape (13,129,44), step 5 
 | 4 quantize (GPU) | LM quantization (`lmq` stage) at brot 8: 40 stages x 20 LM steps, error-aware snapping `aware 2`, mu 6e-6, fp32 CG 44 iterations | grid err2 20.339 mHa, lam_h2 135.1: infeasible alone |
 | 5 polish | hard-grid word descent of the LMQ grid with GPU weight refits (`polish` stage, `--brot 8`, driver defaults: `--gp-rounds 8`, radius 1, refit 20, CG 40, mu 0, min gain 1e-3 mHa); moves words on the LMQ grid's 1,677 rows; ran on the Spark CPU, ~48 min | per round 19.781, 19.525, 19.356, 19.233, ... -> `grid_b8_pol.npz`: err2 18.931 mHa, lam_h2 138.2 |
 | 6 table | copy the run's grids (`grid_b8_pol.npz`, `grid_b8.npz`) from the GPU host to the x86 host (or share the filesystem; the sha256 must match on both hosts), then the compact table (`table` stage: `scripts/dfthcsos_compact_table.py`, official `evaluate`) on x86 (MS-A2), from `grid_b8_pol.npz` | `table_b8_pol.npz` (94b2443c...): error_1 11.396, error_2 18.931 mHa, Lambda 291.29, predicted 4.6976x |
-| 7 generate | `python tasks/dfthcsos/generate.py --factorization table_b8_pol.npz --brot 8 --batch-size auto --ancillas auto --gauge global --kickmix official --salts ",noetl-s1,noetl-s2" --data-dir <data>` | J 13 / ancilla budget 13 / K 6, T 29,693, Q 495, score 713,403,073.516115 = 4.7037x (3 salts) |
+| 7 generate | `python tasks/dfthcsos/generate.py --loader unary --factorization table_b8_pol.npz --brot 8 --batch-size auto --ancillas auto --gauge global --kickmix official --salts ",noetl-s1,noetl-s2" --data-dir <data>` | J 13 / ancilla budget 13 / K 6, T 29,693, Q 495, score 713,403,073.516115 = 4.7037x (3 salts) |
 
 With the GPU sweep driver in main (`scripts/dfthcsos_gpu_sweep.py`, PR #55; `$SEED` is the C30
 65-group seed, `$RUNS` a directory outside the repository; set `DATA` (or `VQCC_DATA_DIR`) to the
@@ -347,7 +355,7 @@ sha256sum $RUNS/13_Lm5/grid_b8_pol.npz   # compare with the same command on the 
 python scripts/dfthcsos_gpu_sweep.py --shape 13,129,44 --src $SEED --out $RUNS/13_Lm5 \
     --stages table --brot 8
 # step 7, on the x86 host (generate.py reads VQCC_DATA_DIR, not DATA: pass --data-dir)
-python tasks/dfthcsos/generate.py --factorization $RUNS/13_Lm5/table_b8_pol.npz --brot 8 \
+python tasks/dfthcsos/generate.py --loader unary --factorization $RUNS/13_Lm5/table_b8_pol.npz --brot 8 \
     --batch-size auto --ancillas auto --gauge global --kickmix official \
     --salts ",noetl-s1,noetl-s2" --data-dir "$DATA"
 ```
@@ -423,7 +431,7 @@ change at brot 8.
 | A-C LM from the step-350 state: to step 450 (no penalty), 1020 (mu 1e-7), 1090 (mu 5e-7) | continuous err2 10.166 mHa, lam_h2 322 | ~3.5 h |
 | D `dfthcsos_compact_table.py --brot 8 --lm-quantize 20 --lm-steps 20 --aware 2 --lambda-penalty 5e-7 --one-body 4,6` | error_1 11.53, error_2 20.96 mHa (infeasible), Lambda 405.3 | ~50 min |
 | E `dfthcsos_grid_polish.py --rounds 8 --radius 1 --refit-steps 20` | error_1 11.46, error_2 **19.31** mHa, Lambda 398.25, E_gap 4.0865 | ~40 min |
-| F `generate.py --factorization T --brot 8 --batch-size auto --ancillas auto --gauge global` | J 13 / anc 12 / K 6, T 35,600, Q 495, score 980,727,467.53 | ~5 min |
+| F `generate.py --loader unary --factorization T --brot 8 --batch-size auto --ancillas auto --gauge global` | J 13 / anc 12 / K 6, T 35,600, Q 495, score 980,727,467.53 | ~5 min |
 
 Provenance, honestly: steps A-C were research runs (dfth5 job) that were stopped and restarted
 by hand from copied checkpoints, with code before the coherent LM checkpoints, so the LM
@@ -482,7 +490,7 @@ the verified run. Wall times are from MS-A2 at 6 threads, with the machine share
 | 2 merge | `python -m vqcc.dfthcsos_compact --shape 16,129,44 --init merge --src comp_R65_C30.npz --lbfgs-iters 0`, then `state.npz = init.npz` | pursuit 1351.185, rank-44 core 2929.427, w-only 300 it **758.402** mHa | ~10 min |
 | 3 LM | `... --init resume --lm-steps 350 --lm-cg 60 --lbfgs-iters 0 --keep-woff` | step 10 33.18, 100 17.149, 200 14.543, 300 13.286, **350 12.829** mHa (continuous) | ~76 min |
 | 4 table | `scripts/dfthcsos_compact_table.py state_s350.npz --brot 10 --tree official --profile thorough` | error_1 5.129, error_2 **19.677** mHa, Lambda 471.354, E_gap 4.1156 | ~7.5 min |
-| 5 generate | `tasks/dfthcsos/generate.py --factorization table.npz --brot 10 --batch-size auto --ancillas auto --gauge global` | J 11 / anc 6 / K 7, T 37,942, Q 804, score 1,816,668,149.27 (3 salts) | ~5 min |
+| 5 generate | `tasks/dfthcsos/generate.py --loader unary --factorization table.npz --brot 10 --batch-size auto --ancillas auto --gauge global` | J 11 / anc 6 / K 7, T 37,942, Q 804, score 1,816,668,149.27 (3 salts) | ~5 min |
 
 How the verified run was actually made: step 1 by a research prototype of
 `vqcc.dfthcsos_fit.compress` (same algorithm, loss and truncation, bit for bit; its L-BFGS
@@ -531,7 +539,7 @@ branch's code.
 ### Previous headline: 1.4588x (PR #47, round 4)
 
 ```
-python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \
+python tasks/dfthcsos/generate.py --loader unary --words codex --brot 10 --c-truncate 30 \
     --batch-size auto --ancillas auto        # --gauge global --gauge-starts 20 are the defaults
 ```
 
@@ -570,7 +578,7 @@ besides all limits; otherwise the table is submitted unchanged and the report sa
 ### Previous headline: 1.4131x (PR #46)
 
 ```
-python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \
+python tasks/dfthcsos/generate.py --loader unary --words codex --brot 10 --c-truncate 30 \
     --batch-size auto --ancillas auto
 ```
 
@@ -599,7 +607,7 @@ The same command, run with the PR #43 loader (its auto planner then picked J 10 
 K 8):
 
 ```
-python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \
+python tasks/dfthcsos/generate.py --loader unary --words codex --brot 10 --c-truncate 30 \
     --batch-size auto --ancillas auto
 ```
 
@@ -641,7 +649,7 @@ Q 734 -> 731.
 ### Previous headline: 1.1994x (PR #40)
 
 ```
-python tasks/dfthcsos/generate.py --words codex --profile balanced --brot 10 \
+python tasks/dfthcsos/generate.py --loader unary --words codex --profile balanced --brot 10 \
     --batch-size auto --ancillas auto
 ```
 
@@ -685,7 +693,7 @@ baseline12 J 8 1.0000x (the tables below).
 python scripts/dfthcsos_compact_table.py STATE.npz --brot 10 --out T.npz      # quantize + price
 python scripts/dfthcsos_compact_table.py T.npz --price-only --brot 10 --gauge-starts 20 --out /dev/null
 python scripts/dfthcsos_circuit_check.py T.npz --brot 10     # official simulator, any err2
-python tasks/dfthcsos/generate.py --factorization T.npz --brot 10 \
+python tasks/dfthcsos/generate.py --loader unary --factorization T.npz --brot 10 \
     --batch-size auto --ancillas auto --gauge global          # official verifier, 3 salts
 ```
 
@@ -806,7 +814,7 @@ scores +11.7 % over the default (geomean with invsqrt 11.0899 / dqi 12.8986: 9.2
 Measured candidates: J=4 T*Q 12,702,690 (picked), J=5 12,761,048 (pass 10,912, Q 431); the
 optimized order gives the given rows at both J. Per-file Toffolis at J=4:
 524 538 539 553 566 580 566 580 607 607 607 607 607 606 608 607 607 607 607. Build time ~4 min
-(12 jobs) on top of the gauge. The control (default flags) reproduces the 817ad17 main build
+(12 jobs) on top of the gauge. The control (the same flags plus `--loader unary`, or `LOADER=unary` for `dfthcsos_c36_verify.sh`) reproduces the 817ad17 main build
 file for file (same seven file sha256s; whole-submission `submission_sha256` `00515ed6...`; the linear run's is `c09ae29c...`). "Byte-identical" covers the seven submission files; the report json gains `params.loader` and `linear_loader`.
 
 ```
@@ -922,9 +930,9 @@ verifier checks every address at 64 shots for phase, selection, workspace and pa
 
 ```
 # on a Linux x86-64 CPython 3.13 host with <data>/kickmix first on PYTHONPATH (MS-A2 / AMD box)
-python tasks/dfthcsos/generate.py --words baseline12 --brot 12 --batch-size 9
-python tasks/dfthcsos/generate.py --words baseline12 --brot 12 --batch-size 8
-python tasks/dfthcsos/generate.py --words nearest --brot 13 --batch-size 8
+python tasks/dfthcsos/generate.py --loader unary --words baseline12 --brot 12 --batch-size 9
+python tasks/dfthcsos/generate.py --loader unary --words baseline12 --brot 12 --batch-size 8
+python tasks/dfthcsos/generate.py --loader unary --words nearest --brot 13 --batch-size 8
 ```
 
 Word tables and auto parameters:
@@ -932,17 +940,17 @@ Word tables and auto parameters:
 ```
 # recommended (headline): error-aware table from vqcc/dfthcsos_words.py, fails closed;
 # --profile is fast | balanced | thorough (default balanced, anything else is refused)
-python tasks/dfthcsos/generate.py --words codex --profile balanced --brot 10 \
+python tasks/dfthcsos/generate.py --loader unary --words codex --profile balanced --brot 10 \
     --batch-size auto --ancillas auto
 # 1.4588x (PR #47 headline, round 4; 1.4131x in PR #46, 1.2932x with the PR #43 loader): C-truncated
 # factorization; --save-table keeps the final table; --gauge global (default, --gauge-starts 20)
 # rotates W/H2_I per group to lower Lambda (words and errors unchanged), --gauge off skips it
-python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \
+python tasks/dfthcsos/generate.py --loader unary --words codex --brot 10 --c-truncate 30 \
     --batch-size auto --ancillas auto
 # a prebuilt table npz kept outside the repo (keys words, tree_edges, W, H2_I, brot; brot must match;
 # Codex's save_candidate layout works too: `angle_words` is an alias of `words`, extra keys U,
 # H1_I, Hsym_lower are ignored, and both present but different is refused)
-python tasks/dfthcsos/generate.py --words-npz ~/scratch/vqcc-runs/dfthcsos/words/b11.npz \
+python tasks/dfthcsos/generate.py --loader unary --words-npz ~/scratch/vqcc-runs/dfthcsos/words/b11.npz \
     --brot 11 --batch-size auto --ancillas auto
 ```
 

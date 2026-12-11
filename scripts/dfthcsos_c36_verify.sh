@@ -7,7 +7,7 @@
 # Two tables are recorded; TABLE_SHA256 selects one, and its expected result with it:
 #   e42d35ac...6475  G94, the headline (default): the C=36 table after the lambda_eff refit,
 #                    5.5882x with the default linear loader (LOADER=unary: 5.0008x)
-#   3a91182d...fa22  the previous C=36 headline, 4.8810x (unary loader only)
+#   3a91182d...fa22  the previous C=36 headline, 4.8810x (unary loader only; LOADER=linear with it is not meaningful)
 #
 #   DATA=/path/to/competition-data scripts/dfthcsos_c36_verify.sh TABLE.npz [TABLE_SHA256 [WORK_DIR]]
 #

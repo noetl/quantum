@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Generate the original dfthcsos ANGLE_k family; write it only if the official verifier passes.
 
-    python tasks/dfthcsos/generate.py --words codex --brot 10 --batch-size auto --ancillas auto  # recommended
-    python tasks/dfthcsos/generate.py --words codex --brot 10 --c-truncate 30 \\
+    python tasks/dfthcsos/generate.py --loader unary --words codex --brot 10 --batch-size auto --ancillas auto  # unary; the linear default needs no flag
+    python tasks/dfthcsos/generate.py --loader unary --words codex --brot 10 --c-truncate 30 \\
         --batch-size auto --ancillas auto                                      # 1.4131x
-    python tasks/dfthcsos/generate.py --words baseline12 --brot 12 --batch-size 8
-    python tasks/dfthcsos/generate.py --words baseline12 --brot 12 --batch-size 9
-    python tasks/dfthcsos/generate.py --words nearest --brot 13 --batch-size 8
-    python tasks/dfthcsos/generate.py --words codex --brot 11 --batch-size auto --ancillas auto
-    python tasks/dfthcsos/generate.py --words-npz ~/scratch/vqcc-runs/dfthcsos/words/b11.npz \\
+    python tasks/dfthcsos/generate.py --loader unary --words baseline12 --brot 12 --batch-size 8
+    python tasks/dfthcsos/generate.py --loader unary --words baseline12 --brot 12 --batch-size 9
+    python tasks/dfthcsos/generate.py --loader unary --words nearest --brot 13 --batch-size 8
+    python tasks/dfthcsos/generate.py --loader unary --words codex --brot 11 --batch-size auto --ancillas auto
+    python tasks/dfthcsos/generate.py --loader unary --words-npz ~/scratch/vqcc-runs/dfthcsos/words/b11.npz \\
         --brot 11 --batch-size auto --ancillas auto
-    python tasks/dfthcsos/generate.py --factorization ~/scratch/dfth6/e3/m16_b8.npz \\
+    python tasks/dfthcsos/generate.py --loader unary --factorization ~/scratch/dfth6/e3/m16_b8.npz \\
         --brot 8 --batch-size auto --ancillas auto       # any (R, B, C); words or U to quantize
     python tasks/dfthcsos/generate.py --kickmix installed --shots-per-address 4   # dev run
 
