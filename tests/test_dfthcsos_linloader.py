@@ -129,6 +129,48 @@ class EmitTests(unittest.TestCase):
         self.assertEqual(ll.score(0, 4, 8)["Q"], 423)
 
 
+class FamilyTests(unittest.TestCase):
+    def _words(self):
+        rng = np.random.default_rng(21)
+        return rng.integers(0, 1 << 4, size=(40, 7), dtype=np.int64)
+
+    def test_plan_family_exact_and_job_independent(self):
+        words = self._words()
+        p1 = ll.plan_family(words, 3, 4, tries=2, seed=5, jobs=1, cap=40)
+        p2 = ll.plan_family(words, 3, 4, tries=2, seed=5, jobs=3, cap=40)
+        self.assertEqual(len(p1.circuits), 3)
+        self.assertEqual(p1.pool, 40 - 6 - 12)
+        self.assertEqual([c.to_json() for c in p1.circuits], [c.to_json() for c in p2.circuits])
+        self.assertEqual(p1.files, p2.files)
+        self.assertEqual([f["seed"] for f in p1.files], [5, 1005, 2005])
+        for c, F in zip(p1.circuits, ll.file_bits(words, 3, 4)):
+            self.assertTrue(ms.verify(c, F)["ok"])
+            toff, _ = run_basis(c, F, reps=1)
+        self.assertEqual(p1.toffoli_one_pass, sum(f["toffoli"] for f in p1.files))
+        self.assertLessEqual(p1.qubits, 40)
+        other = ll.plan_family(words, 3, 4, tries=2, seed=6, cap=40)
+        self.assertEqual([f["seed"] for f in other.files], [6, 1006, 2006])
+
+    def test_plan_family_refusals(self):
+        words = self._words()
+        with self.assertRaises(ValueError):
+            ll.plan_family(words, 3, 4, cap=18)  # 6 + 12 leaves no pool
+        with self.assertRaises(ValueError):
+            ll.plan_family(words, 3, 3)  # words >= 2**brot
+        with self.assertRaises(ValueError):
+            ll.plan_family(words, 3, 4, tries=0)
+
+    def test_price_formula(self):
+        class P:
+            batch_size, brot, toffoli_one_pass, ancilla, qubits, files = 4, 8, 11_123.0, 85, 128, [0] * 19
+        heur = {"T": 7_784, "persistent": 87, "temporary": 304}
+        pr = ll.price(P, heur)
+        self.assertEqual((pr["T"], pr["Q"]), (7_784 + 2 * 11_123, 423))
+        self.assertEqual(pr["product"], pr["T"] * pr["Q"])
+        s = ll.score(11_123, 4, 8)
+        self.assertEqual((s["T"], s["Q"]), (pr["T"], pr["Q"]))
+
+
 @unittest.skipIf(km is None, "kickmix is not installed")
 class KickmixTests(unittest.TestCase):
     def test_kickmix_matches(self):

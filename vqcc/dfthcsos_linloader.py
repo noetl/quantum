@@ -301,6 +301,112 @@ def build_circuit(circ, batch_size: int, brot: int):
 
 
 # --------------------------------------------------------------------------------------------
+# Family (opt-in generator loader, ``tasks/dfthcsos/generate.py --loader linear``)
+# --------------------------------------------------------------------------------------------
+
+DEFAULT_TRIES = 16
+FILE_SEED_STRIDE = 1000
+
+
+def file_seed(seed: int, k: int) -> int:
+    """Seed of file ``k``'s constructor (independent of the worker count / scheduling)."""
+
+    return int(seed) + FILE_SEED_STRIDE * int(k)
+
+
+class LinearPlan:
+    """Constructions of every ANGLE file of one ``(words, J, brot)`` family."""
+
+    def __init__(self, batch_size: int, brot: int, n: int, pool: int, circuits, files) -> None:
+        self.batch_size, self.brot, self.n, self.pool = batch_size, brot, n, pool
+        self.circuits = circuits
+        self.files = files
+
+    @property
+    def toffoli_one_pass(self) -> float:
+        return float(sum(f["toffoli"] for f in self.files))
+
+    @property
+    def ancilla(self) -> int:
+        return max(int(f["ancilla"]) for f in self.files)
+
+    @property
+    def qubits(self) -> int:
+        return max(int(f["qubits"]) for f in self.files)
+
+    def report(self) -> list:
+        return [dict(f) for f in self.files]
+
+
+def _construct_file(job):
+    k, F, n, K, tries, seed = job
+    c = construct(F, n, K, tries=tries, seed=seed)
+    cnt = count(c, F.shape[1])
+    if cnt["toffoli"] != cnt["ands"] - cnt["degenerate"]:
+        raise AssertionError(f"file {k}: Toffoli count {cnt} inconsistent")
+    return k, c.to_json(), cnt
+
+
+def plan_family(words, batch_size: int, brot: int, *, tries: int = DEFAULT_TRIES, seed: int = 0,
+                jobs: int = 1, cap: int = QUBIT_CAP) -> LinearPlan:
+    """Linear shared-pool constructions of all ``K = ceil(W / J)`` ANGLE files of ``words``.
+
+    ``words`` must be the FINAL table the generator writes (after any address order); file
+    ``k`` loads ``delta_k`` (:func:`file_tables`).  File ``k`` is the best of ``tries``
+    constructions seeded with :func:`file_seed` ``(seed, k)``, every one verified exactly on all
+    rows, so the result does not depend on ``jobs``.
+    """
+
+    words = np.asarray(words)
+    if words.size and (words.min() < 0 or words.max() >= (1 << brot)):
+        raise ValueError(f"words must lie in [0, 2**{brot})")
+    if tries < 1:
+        raise ValueError("tries must be >= 1")
+    n = qrom.selection_bits(words.shape[0])
+    K = pool_width(n, batch_size, brot, cap)
+    if K < 1:
+        raise ValueError(f"selection {n} + J*brot {batch_size * brot} leaves no pool under "
+                         f"the {cap}-qubit cap")
+    bits = file_bits(words, batch_size, brot)
+    work = [(k, F, n, K, int(tries), file_seed(seed, k)) for k, F in enumerate(bits)]
+    if jobs > 1 and len(work) > 1:
+        from concurrent.futures import ProcessPoolExecutor
+
+        with ProcessPoolExecutor(max_workers=min(int(jobs), len(work))) as ex:
+            done = list(ex.map(_construct_file, work))
+    else:
+        done = [_construct_file(w) for w in work]
+    done.sort(key=lambda r: r[0])
+    circuits, files = [], []
+    for (k, cj, cnt), w in zip(done, work):
+        circuits.append(ms.Circuit.from_json(cj))
+        files.append({"file": k, "seed": w[5], "tries": int(tries), "m": int(bits[k].shape[1]),
+                      "ands": int(cnt["ands"]), "pool": int(cnt["pool"]),
+                      "products": int(cnt["products"]), "degenerate": int(cnt["degenerate"]),
+                      "toffoli": float(cnt["toffoli"]), "ancilla": int(cnt["ancilla"]),
+                      "qubits": int(cnt["qubits"])})
+    return LinearPlan(batch_size, brot, n, K, circuits, files)
+
+
+def family_circuits(plan: LinearPlan) -> list:
+    """The kickmix ANGLE_k circuits of a :class:`LinearPlan`."""
+
+    return [build_circuit(c, plan.batch_size, plan.brot) for c in plan.circuits]
+
+
+def price(plan: LinearPlan, heur: dict) -> dict:
+    """Official resource formula with the verifier heuristic ``heur`` (``dfthcsos_plan.heuristic``):
+    ``T = heur.T + 2 * pass``, ``Q = heur.persistent + J*brot + max(heur.temporary, ancilla)``."""
+
+    t = int(heur["T"]) + 2 * plan.toffoli_one_pass
+    q = int(heur["persistent"]) + plan.batch_size * plan.brot + max(int(heur["temporary"]),
+                                                                     plan.ancilla)
+    return {"J": plan.batch_size, "toffoli_one_pass": plan.toffoli_one_pass, "T": t, "Q": q,
+            "product": t * q, "ancilla": plan.ancilla, "qubits": plan.qubits,
+            "circuits": len(plan.files)}
+
+
+# --------------------------------------------------------------------------------------------
 # Score model (official resource formula, see docs/dfthcsos_cploader_spike.md)
 # --------------------------------------------------------------------------------------------
 
@@ -319,4 +425,5 @@ def score(pass_toffoli: float, batch_size: int, brot: int, lam: float = 47.27217
 
 
 __all__ = ["file_tables", "file_bits", "pool_width", "construct", "gate_kind", "emit", "count",
-           "build_circuit", "score"]
+           "build_circuit", "score", "file_seed", "LinearPlan", "plan_family", "family_circuits",
+           "price"]
