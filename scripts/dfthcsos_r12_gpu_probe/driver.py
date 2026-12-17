@@ -21,18 +21,22 @@ import numpy as np
 import torch
 
 import r12fit as rf
+
+ROOT = (Path.home() / "scratch/dfth-r12-gpu").resolve()
+SRC = ROOT / "src"
+sys.path.insert(0, str(SRC))  # vqcc lives in the repo checkout and is not installed
+
 from vqcc import dfthcsos_compact as cm
 from vqcc import dfthcsos_words as wm
 from vqcc.dfthcsos_fit import FitModel, load_target
 
-ROOT = Path.home() / "scratch/dfth-r12-gpu"
-OUT = Path(os.environ.get("R12_OUT", str(ROOT)))
+OUT = Path(os.environ.get("R12_OUT", str(ROOT))).expanduser().resolve()
 SMOKE = os.environ.get("R12_SMOKE") == "1"
 RUNS = OUT / "runs"
 RUNS.mkdir(parents=True, exist_ok=True)
-SRC = ROOT / "src"
-CODE = ROOT / "code"
-DATA = os.environ["DATA"]
+CODE = Path(__file__).resolve().parent
+DATA = str(Path(os.environ["DATA"]).expanduser().resolve())
+TIMEOUT_RC = 124  # returned by child() when it had to kill the process
 FROZEN_G94_SHA = "e42d35ac54a2e69016a04e9ff1513b8c13b39d251421ce467a293aba9c026475"
 
 # ---- kill gates / acceptance -------------------------------------------------------------------
@@ -55,6 +59,7 @@ if SMOKE:
 T0 = time.time()
 LOCK = threading.RLock()
 CHILDREN = set()
+SWEEP_INCOMPLETE = []  # reasons why the sweep could not run as planned
 ST = {"stage": "init", "elapsed_h": 0.0, "best_pre_round_mHa": None, "best_snapped_mHa": None,
       "best_polished_mHa": None, "lambda_eff": None, "egap": None, "verdict": "RUNNING"}
 CANDS = []  # snapped candidates: {name, path, snapped, polished, table, refit, ...}
@@ -106,7 +111,7 @@ def finish(verdict):
         for p in list(CHILDREN):
             if p.poll() is None:
                 p.terminate()
-        os._exit(0)
+        os._exit(1 if verdict.startswith(("ABORT", "ERROR")) else 0)
 
 
 def on_term(signum, _frame):
@@ -115,6 +120,8 @@ def on_term(signum, _frame):
 
 def child(args, logname, threads, cwd=None, max_seconds=5400):
     env = dict(os.environ)
+    env["DATA"] = DATA
+    env["PYTHONPATH"] = os.pathsep.join([str(SRC)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
     for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
         env[k] = str(threads)
     path = RUNS / logname
@@ -126,7 +133,8 @@ def child(args, logname, threads, cwd=None, max_seconds=5400):
             rc = p.wait(timeout=max_seconds)
         except subprocess.TimeoutExpired:
             p.kill()
-            rc = p.wait()
+            p.wait()
+            rc = TIMEOUT_RC
         finally:
             CHILDREN.discard(p)
     return rc, path.read_text(errors="replace")
@@ -302,6 +310,7 @@ def sweep(starts):
     if SMOKE:
         queue = queue[:2]
     idx = 0
+    arm_errors = 0
     rng = np.random.default_rng(1215)
     seed = 0
     while True:
@@ -320,6 +329,12 @@ def sweep(starts):
             with LOCK:
                 word = sorted((c for c in CANDS if c["cfg"]["kind"] == "word"),
                               key=lambda c: c["snapped"])
+            if not word:
+                msg = f"no word-kind arm finished ({arm_errors} arm(s) raised), no multistart base"
+                log(f"sweep finished after {idx} arms: {msg}")
+                if arm_errors:
+                    SWEEP_INCOMPLETE.append(msg)
+                return
             best = word[0]
             seed += 1
             cfg = dict(best["cfg"])
@@ -333,6 +348,7 @@ def sweep(starts):
         try:
             arm(idx, start, cfg)
         except Exception:
+            arm_errors += 1
             log("  arm failed:\n" + traceback.format_exc())
             torch.cuda.empty_cache()
             time.sleep(5)
@@ -410,9 +426,7 @@ def polish_and_refit(c):
         if (c["passing"] and best["lambda_eff"] <= min(cur)) or (is_best and not cur):
             write_status(lambda_eff=round(best["lambda_eff"], 4), egap=round(best["egap"], 5))
     best_line()
-    if is_best and best["lambda_eff"] > LAMBDA_MAX and not cur:
-        finish(f"NO-GO: projected ratio < {RATIO_MIN}x, lambda_eff after refit "
-               f"{best['lambda_eff']:.4f} > {LAMBDA_MAX} ({c['name']})")
+    # No kill here: other candidates may still pass. The lambda gate is applied in finalize().
 
 
 def next_to_polish():
@@ -442,6 +456,15 @@ def finalize():
     write_status(stage="d_final")
     passing = sorted((c for c in CANDS if c.get("passing")), key=lambda c: c["refit"]["lambda_eff"])
     if not passing:
+        if SWEEP_INCOMPLETE:
+            finish(f"INCOMPLETE: {SWEEP_INCOMPLETE[0]}, and no PASS candidate; see run.log")
+        lam_fail = [c for c in CANDS if c.get("refit") and not c["refit"]["diagnostic"]
+                    and c["refit"]["err2"] <= PASS_ERR2_MAX and c["refit"]["egap"] >= EGAP_MIN
+                    and c["refit"]["lambda_eff"] > LAMBDA_MAX]
+        if lam_fail:
+            c = min(lam_fail, key=lambda c: c["refit"]["lambda_eff"])
+            finish(f"NO-GO: projected ratio < {RATIO_MIN}x, lambda_eff after refit "
+                   f"{c['refit']['lambda_eff']:.4f} > {LAMBDA_MAX} ({c['name']})")
         refits = [c for c in CANDS if c.get("refit") and not c["refit"]["diagnostic"]]
         if refits:
             c = min(refits, key=lambda c: c["refit"]["err2"])
@@ -468,17 +491,28 @@ def finalize():
             f"T*Q {row['product']:.0f} -> {x:.4f}x at refit lambda_eff (before gauge)")
     write_status(stage="d_generate")
     log("generate.py, salts ',noetl-s1,noetl-s2', --kickmix installed (aarch64 build of kickmix 1.0.0)")
+    # generate.py refuses an existing output, so every attempt gets its own path
+    gen_out = RUNS / f"gen_{c['name']}_{time.strftime('%Y%m%dT%H%M%S')}_{time.time_ns()}"
     rc, txt = child([sys.executable, "tasks/dfthcsos/generate.py", "--factorization", table, "--brot", "8",
                      "--batch-size", "auto", "--ancillas", "auto", "--gauge", "global",
                      "--linloader-jobs", "16", "--kickmix", "installed", "--salts", ",noetl-s1,noetl-s2",
-                     "--data-dir", DATA, "--out", RUNS / f"gen_{c['name']}"],
+                     "--data-dir", DATA, "--out", gen_out],
                     f"{c['name']}_generate.log", threads=4, cwd=SRC)
     passes = re.findall(r"PASS score=([0-9.]+) lambda_eff=([0-9.]+) T=([0-9.]+) Q=(\d+)", txt)
     for s, lam, t_, q in passes:
         log(f"  generate PASS score {s} lambda_eff {lam} T {t_} Q {q} -> {REF_COST / float(s):.4f}x")
     if rc != 0 or len(passes) != 3:
-        finish(f"NO-GO: candidate {table.name} did not pass generate.py on all 3 salts "
-               f"(rc {rc}, {len(passes)}/3 PASS); see runs/{c['name']}_generate.log")
+        see = f"(rc {rc}, {len(passes)}/3 PASS); see runs/{c['name']}_generate.log"
+        refused = re.search(r"^dfthcsos: refused\..*$", txt, re.M)
+        if rc == TIMEOUT_RC:
+            finish(f"INCOMPLETE: generate.py timed out on candidate {table.name} {see}")
+        if refused:
+            finish(f"INCOMPLETE: generate.py refused candidate {table.name}: {refused.group(0)} {see}")
+        # Only a JSON result with a non-PASS status is the verifier's own rejection.
+        if rc == 1 and re.search(r"^dfthcsos: FAIL \(verifier exit \d+, parse json_not_pass:", txt, re.M):
+            finish(f"NO-GO: candidate {table.name} did not pass generate.py on all 3 salts {see}")
+        finish(f"INCOMPLETE: generate.py crashed or gave no verifier verdict on candidate "
+               f"{table.name} {see}")
     ratio = min(REF_COST / float(p[0]) for p in passes)
     if ratio < RATIO_MIN:
         finish(f"NO-GO: measured ratio {ratio:.4f}x < {RATIO_MIN}x ({table.name})")
@@ -503,8 +537,11 @@ def main():
     log(f"parity check a12_p0: gpu err2 {eg:.6f} mHa, repo err2 {er:.6f} mHa (step 33: 13.909)")
     if abs(eg - er) > 1e-4:
         finish("ABORT: GPU objective does not match the repo objective")
-    smi = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,process_name", "--format=csv,noheader"],
-                         capture_output=True, text=True).stdout.strip().replace("\n", " | ")
+    try:
+        smi = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,process_name", "--format=csv,noheader"],
+                             capture_output=True, text=True).stdout.strip().replace("\n", " | ")
+    except FileNotFoundError:
+        smi = "nvidia-smi not found"
     log(f"nvidia-smi compute apps: {smi}")
     threading.Thread(target=watchdog, daemon=True).start()
     top = screen()

@@ -4,11 +4,20 @@ from pathlib import Path
 import numpy as np
 import torch
 import r12fit as rf
+
+W = (Path.home() / "scratch/dfth-r12-gpu").resolve()
+sys.path.insert(0, str(W / "src"))  # vqcc lives in the repo checkout and is not installed
+
 from vqcc import dfthcsos_compact as cm, dfthcsos_words as wm
 from vqcc.dfthcsos_fit import load_target, FitModel
 
-W = Path.home() / "scratch/dfth-r12-gpu"
-D = os.environ["DATA"]
+
+def sync():
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+
+
+D = str(Path(os.environ["DATA"]).expanduser().resolve())
 _, _, m = load_target(D)
 tree = wm._build_inputs(D)[4]
 fm = FitModel(m, 12, 129, 36)
@@ -35,16 +44,16 @@ an = torch.bmm(dx.reshape(-1, 1, 75), J).reshape(fd.shape)
 print("jac rel err", float((fd - an).norm() / an.norm()))
 t = time.time()
 u2, w2, f = rf.lm(pb, "u", u, w, 5)
-torch.cuda.synchronize()
+sync()
 print(f"5 u-steps {time.time()-t:.1f}s -> {rf.mha(f):.4f} lam_h2 {rf.lam_h2(w2):.1f}")
 t = time.time()
 x2, w3, f = rf.lm(pb, "x", x, w, 5, free=torch.ones_like(x, dtype=torch.bool))
-torch.cuda.synchronize()
+sync()
 print(f"5 x-steps {time.time()-t:.1f}s -> {rf.mha(f):.4f}")
 nu = rf.nu_for_fraction(pb, rf.unit(u), w, 0.3)
 t = time.time()
 u4, w4, f = rf.lm(pb, "u", u, w, 5, nu=nu)
-torch.cuda.synchronize()
+sync()
 print(f"nu {nu:.3e}: 5 u-steps {time.time()-t:.1f}s -> {rf.mha(f):.4f}")
 for spec in sys.argv[1:]:
     kind, stages, steps, frac, tau, order = spec.split(":")

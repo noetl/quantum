@@ -2,8 +2,11 @@
 import json
 import os
 import sys
+from pathlib import Path
 
 import numpy as np
+
+sys.path.insert(0, str((Path.home() / "scratch/dfth-r12-gpu").resolve() / "src"))
 
 from vqcc import dfthcsos_linloader as ll
 from vqcc import dfthcsos_plan as plan
