@@ -307,6 +307,7 @@ class GeneratorTests(unittest.TestCase):
             lin = rep["linear_loader"]
             self.assertEqual(lin["j_candidates"], [4, 5])
             self.assertEqual(lin["orders"], ["given"])  # --words paths keep the given order
+            self.assertEqual(lin["bilinear_d"], 0)
             best = min(c["product"] for c in lin["candidates"])
             self.assertEqual(lin["chosen"]["product"], best)
             self.assertEqual(lin["chosen"]["J"], j)
@@ -340,6 +341,16 @@ class GeneratorTests(unittest.TestCase):
                         regs[f"word_{jj}"]).astype(np.int64)
                     self.assertTrue(np.array_equal(got, pad[:, i * j + jj]), (i, jj))
 
+    def test_linear_loader_bilinear_d_recorded_and_exact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            argv = ["--loader", "linear", "--batch-size", "5", "--linloader-tries", "1",
+                    "--linloader-bilinear-d", "3"]
+            _, rep, text = self._gen(tmp, data, "linb", argv)
+            self.assertEqual(rep["linear_loader"]["bilinear_d"], 3)
+            self.assertNotIn("refused", text)
+
     def test_linear_loader_refusals(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -354,6 +365,11 @@ class GeneratorTests(unittest.TestCase):
                                "need --loader linear"),
                               (["--loader", "unary", "--linloader-jobs", "2"],
                                "need --loader linear"),
+                              (["--loader", "unary", "--linloader-bilinear-d", "0"],
+                               "need --loader linear"),
+                              (["--loader", "unary", "--linloader-bilinear-d", "3"],
+                               "need --loader linear"),
+                              (["--loader", "linear", "--linloader-bilinear-d", "-1"], ">= 0"),
                               (["--loader", "linear", "--linloader-tries", "0"], ">= 1"),
                               (["--loader", "linear", "--batch-size", "11"], "no pool")):
                 with self.subTest(argv=argv):

@@ -160,6 +160,31 @@ class FamilyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ll.plan_family(words, 3, 4, tries=0)
 
+    def test_bilinear_d_construct_and_plan(self):
+        words = self._words()
+        p0 = ll.plan_family(words, 3, 4, tries=2, seed=5, cap=40)
+        pd0 = ll.plan_family(words, 3, 4, tries=2, seed=5, cap=40, bilinear_d=0)
+        self.assertEqual([c.to_json() for c in p0.circuits], [c.to_json() for c in pd0.circuits])
+        self.assertEqual(p0.report(), pd0.report())
+        p1 = ll.plan_family(words, 3, 4, tries=2, seed=5, jobs=2, cap=40, bilinear_d=4)
+        p1b = ll.plan_family(words, 3, 4, tries=2, seed=5, jobs=1, cap=40, bilinear_d=4)
+        self.assertEqual([c.to_json() for c in p1.circuits], [c.to_json() for c in p1b.circuits])
+        for c, F in zip(p1.circuits, ll.file_bits(words, 3, 4)):
+            self.assertTrue(ms.verify(c, F)["ok"])
+        F = ll.file_bits(words, 3, 4)[0]
+        n = int(np.ceil(np.log2(F.shape[0])))
+        c = ll.construct(F, n, 20, tries=2, seed=1, bilinear_d=4)
+        v = ms.verify(c, F)
+        self.assertTrue(v["ok"])
+        self.assertLessEqual(v["peak_live"], 20)
+
+    def test_negative_bilinear_d_refused(self):
+        words = self._words()
+        with self.assertRaises(ValueError):
+            ll.plan_family(words, 3, 4, cap=40, bilinear_d=-1)
+        with self.assertRaises(ValueError):
+            ll.construct(ll.file_bits(words, 3, 4)[0], 6, 20, bilinear_d=-1)
+
     def test_price_formula(self):
         class P:
             batch_size, brot, toffoli_one_pass, ancilla, qubits, files = 4, 8, 11_123.0, 85, 128, [0] * 19
