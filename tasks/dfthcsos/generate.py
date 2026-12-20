@@ -398,7 +398,7 @@ def _linear_build(args, auto_j: bool, words, weights: dict, shape_rbc, address_o
             try:
                 plan = ll.plan_family(w, j, args.brot, tries=args.linloader_tries,
                                       seed=args.linloader_seed, jobs=args.linloader_jobs,
-                                      cap=QUBIT_CAP)
+                                      cap=QUBIT_CAP, bilinear_d=args.linloader_bilinear_d)
             except (ValueError, AssertionError, RuntimeError) as exc:
                 print(f"dfthcsos: refused. the linear construction failed: {exc}. "
                       "Nothing was written.")
@@ -433,6 +433,7 @@ def _linear_build(args, auto_j: bool, words, weights: dict, shape_rbc, address_o
         return 2
     priced = sorted((c for c in cands if "product" in c), key=lambda c: c["product"])
     linear_entry = {"tries": int(args.linloader_tries), "seed": int(args.linloader_seed),
+                    "bilinear_d": int(args.linloader_bilinear_d),
                     "file_seed": f"seed + {ll.FILE_SEED_STRIDE}*k",
                     "j_candidates": js, "orders": orders, "pool": plan.pool,
                     "chosen": chosen, "candidates": cands}
@@ -528,6 +529,10 @@ def _main(argv: list[str] | None = None) -> int:
     ap.add_argument("--linloader-jobs", type=int, default=None, dest="linloader_jobs",
                     help="--loader linear: worker processes for the constructions (the result "
                          "does not depend on it; default min(cpu count, 12))")
+    ap.add_argument("--linloader-bilinear-d", type=int, default=None, dest="linloader_bilinear_d",
+                    help="--loader linear: bilinear last-product search depth d (<= 2^(d+2) "
+                         "Gray steps per output when the remaining deficit is in [1, d]; "
+                         "default 0 = off)")
     args = ap.parse_args(argv)
     try:
         auto_j = str(args.batch_size).strip().lower() == "auto"
@@ -550,13 +555,18 @@ def _main(argv: list[str] | None = None) -> int:
             args.linloader_seed = 0
         if args.linloader_jobs is None:  # the result does not depend on the job count
             args.linloader_jobs = max(1, min(os.cpu_count() or 1, LINLOADER_AUTO_JOBS))
+        if args.linloader_bilinear_d is None:
+            args.linloader_bilinear_d = 0
         if args.linloader_tries < 1 or args.linloader_jobs < 1:
             print("dfthcsos: refused. --linloader-tries and --linloader-jobs must be >= 1. "
                   "Nothing was written.")
             return 2
+        if args.linloader_bilinear_d < 0:
+            print("dfthcsos: refused. --linloader-bilinear-d must be >= 0. Nothing was written.")
+            return 2
     elif (args.linloader_tries is not None or args.linloader_seed is not None
-          or args.linloader_jobs is not None):
-        print("dfthcsos: refused. --linloader-tries/-seed/-jobs need --loader linear. "
+          or args.linloader_jobs is not None or args.linloader_bilinear_d is not None):
+        print("dfthcsos: refused. --linloader-tries/-seed/-jobs/-bilinear-d need --loader linear. "
               "Nothing was written.")
         return 2
     if args.profile is None:

@@ -116,5 +116,95 @@ class SearchTests(unittest.TestCase):
         self.assertTrue(ms.verify(res["circuit"], F)["ok"])
 
 
+class BilinearFastTests(unittest.TestCase):
+    """Arbitrary-width bilinear last-product search (N > 63 syndrome bits)."""
+
+    def test_gf2_helpers_wide(self):
+        rng = np.random.default_rng(3)
+        N = 200
+        cols = [int.from_bytes(rng.bytes(26), "little") & ((1 << N) - 1) for _ in range(40)]
+        sel = [i for i in range(40) if rng.random() < 0.5]
+        tgt = 0
+        for i in sel:
+            tgt ^= cols[i]
+        self.assertTrue(ms._gf2_in_span_fast(cols, tgt, N))
+        mask = ms._gf2_solve_mask(cols, tgt)
+        acc = 0
+        for i in range(40):
+            if mask >> i & 1:
+                acc ^= cols[i]
+        self.assertEqual(acc, tgt)
+        out = (1 << (N - 1)) | (1 << 3)  # random 40 columns cannot span 200 dims
+        self.assertFalse(ms._gf2_in_span_fast(cols, out, N))
+        self.assertIsNone(ms._gf2_solve_mask(cols, out))
+        self.assertTrue(ms._gf2_in_span_fast(cols, 0, N))
+
+    def _setup(self, R=180, n=8, K=24):
+        rng = np.random.default_rng(11)
+        F = rng.integers(0, 2, size=(R, 3)).astype(np.uint8)
+        gates = ms._monomial_pool(list(range(n)), K, {k: 1 + k for k in range(n)}, 1 + n)
+        circ = ms.Circuit(n, list(gates), [() for _ in range(3)], ["p"] * len(gates))
+        sig = ms._row_ints(ms.signal_values(circ, R))
+        base = ms._Span()
+        for x in sig:
+            base.add(x)
+        return R, sig, base, [pv for pv, _ in base.piv.values()]
+
+    def test_planted_product_found_beyond_63_bits(self):
+        R, sig, base, cur = self._setup()
+        self.assertGreater(R - len(cur), 63)  # N > 63: the old numba search returned None
+        u_side = list(range(len(sig)))
+        v_side = [0, 28]
+        u0 = (30, 31, 32)
+        f = ms._xor_sigs(sig, u0) & sig[28]
+        self.assertIsNone(base.express(f))  # a genuinely new product
+        bil = ms._bilinear_last_fast(cur, f, R, u_side, v_side, sig, 16, np.random.default_rng(0))
+        self.assertIsNotNone(bil)
+        y = ms._xor_sigs(sig, bil[0]) & ms._xor_sigs(sig, bil[1])
+        self.assertIsNotNone(base.express(f ^ y))
+        self.assertEqual(bil[1], (28,))
+
+    def test_degenerate_inputs_return_none(self):
+        R, sig, base, cur = self._setup()
+        rng = np.random.default_rng(0)
+        u_side = list(range(len(sig)))
+        self.assertIsNone(ms._bilinear_last_fast(cur, cur[0], R, u_side, [0, 28], sig, 8, rng))  # f in span
+        self.assertIsNone(ms._bilinear_last_fast(cur, 1 << 100, R, u_side, [0], sig, 8, rng))  # no v forms
+
+    def test_linear_construct_bilinear_d_wide_tables(self):
+        for R in (160, 200):
+            F = np.random.default_rng(R).integers(0, 2, size=(R, 4)).astype(np.uint8)
+            for d in (3, 6):
+                with self.subTest(R=R, d=d):
+                    c = ms.linear_construct(F, 8, "pool", 24, K=24, pool_kind="rand",
+                                            rng=np.random.default_rng(2), order=list(range(4)),
+                                            bilinear_d=d)
+                    v = ms.verify(c, F)
+                    self.assertTrue(v["ok"])
+                    self.assertLessEqual(v["peak_live"], 24)
+
+    def test_linear_construct_bilinear_d_twopool(self):
+        R = 180
+        F = np.random.default_rng(4).integers(0, 2, size=(R, 3)).astype(np.uint8)
+        c = ms.linear_construct(F, 8, "twopool", 24, split=(10, 14), hi_bits=4,
+                                rng=np.random.default_rng(1), bilinear_d=4)
+        self.assertTrue(ms.verify(c, F)["ok"])
+
+    def test_bilinear_d_zero_is_baseline(self):
+        F = np.random.default_rng(9).integers(0, 2, size=(170, 4)).astype(np.uint8)
+
+        def build(**kw):
+            return ms.linear_construct(F, 8, "pool", 24, K=24, pool_kind="rand",
+                                       rng=np.random.default_rng(5), order=[2, 0, 3, 1], **kw)
+
+        base = build().to_json()
+        self.assertEqual(build(bilinear_d=0).to_json(), base)
+
+    def test_negative_bilinear_d_refused(self):
+        F = np.zeros((16, 1), dtype=np.uint8)
+        with self.assertRaises(ValueError):
+            ms.linear_construct(F, 4, "pool", 4, K=4, bilinear_d=-1)
+
+
 if __name__ == "__main__":
     unittest.main()

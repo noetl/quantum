@@ -64,16 +64,18 @@ def pool_width(n: int, batch_size: int, brot: int, cap: int = QUBIT_CAP) -> int:
     return cap - n - batch_size * brot
 
 
-def construct(F, n: int, K: int, *, tries: int = 6, seed: int = 0):
+def construct(F, n: int, K: int, *, tries: int = 6, seed: int = 0, bilinear_d: int = 0):
     """Best of ``tries`` linear shared-pool circuits for the bit table ``F`` (verified exactly)."""
 
+    if bilinear_d < 0:
+        raise ValueError("bilinear_d must be >= 0")
     F = np.asarray(F, dtype=np.uint8)
     m = F.shape[1]
     rng = np.random.default_rng(seed)
     best = None
     for _ in range(tries):
         c = ms.linear_construct(F, n, "pool", K, K=K, pool_kind="rand", rng=rng,
-                                order=rng.permutation(m))
+                                order=rng.permutation(m), bilinear_d=bilinear_d)
         v = ms.verify(c, F)
         if not v["ok"] or v["peak_live"] > K:
             raise AssertionError(f"constructor produced an invalid circuit: {v}")
@@ -339,8 +341,8 @@ class LinearPlan:
 
 
 def _construct_file(job):
-    k, F, n, K, tries, seed = job
-    c = construct(F, n, K, tries=tries, seed=seed)
+    k, F, n, K, tries, seed, bilinear_d = job
+    c = construct(F, n, K, tries=tries, seed=seed, bilinear_d=bilinear_d)
     cnt = count(c, F.shape[1])
     if cnt["toffoli"] != cnt["ands"] - cnt["degenerate"]:
         raise AssertionError(f"file {k}: Toffoli count {cnt} inconsistent")
@@ -348,7 +350,7 @@ def _construct_file(job):
 
 
 def plan_family(words, batch_size: int, brot: int, *, tries: int = DEFAULT_TRIES, seed: int = 0,
-                jobs: int = 1, cap: int = QUBIT_CAP) -> LinearPlan:
+                jobs: int = 1, cap: int = QUBIT_CAP, bilinear_d: int = 0) -> LinearPlan:
     """Linear shared-pool constructions of all ``K = ceil(W / J)`` ANGLE files of ``words``.
 
     ``words`` must be the FINAL table the generator writes (after any address order); file
@@ -362,13 +364,16 @@ def plan_family(words, batch_size: int, brot: int, *, tries: int = DEFAULT_TRIES
         raise ValueError(f"words must lie in [0, 2**{brot})")
     if tries < 1:
         raise ValueError("tries must be >= 1")
+    if bilinear_d < 0:
+        raise ValueError("bilinear_d must be >= 0")
     n = qrom.selection_bits(words.shape[0])
     K = pool_width(n, batch_size, brot, cap)
     if K < 1:
         raise ValueError(f"selection {n} + J*brot {batch_size * brot} leaves no pool under "
                          f"the {cap}-qubit cap")
     bits = file_bits(words, batch_size, brot)
-    work = [(k, F, n, K, int(tries), file_seed(seed, k)) for k, F in enumerate(bits)]
+    work = [(k, F, n, K, int(tries), file_seed(seed, k), int(bilinear_d))
+            for k, F in enumerate(bits)]
     if jobs > 1 and len(work) > 1:
         from concurrent.futures import ProcessPoolExecutor
 

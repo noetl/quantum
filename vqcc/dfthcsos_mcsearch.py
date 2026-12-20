@@ -877,6 +877,125 @@ def _bilinear_last(base_vecs: list, f: int, R: int, u_side: list, v_side: list, 
     return u_form, v_form
 
 
+def _gf2_in_span_fast(cols: list, target: int, N: int) -> bool:
+    """Is ``target`` (an ``N``-bit Python int) in the GF(2) span of ``cols``?  Arbitrary width
+    (Python ints, no 63-bit cap); list-indexed pivots, no combination tracking."""
+
+    piv = [0] * N
+    for v in cols:
+        while v:
+            h = v.bit_length() - 1
+            p = piv[h]
+            if p:
+                v ^= p
+            else:
+                piv[h] = v
+                break
+    t = target
+    while t:
+        p = piv[t.bit_length() - 1]
+        if not p:
+            return False
+        t ^= p
+    return True
+
+
+def _gf2_solve_mask(cols: list, target: int):
+    """Bitmask ``m`` over ``cols`` with XOR of ``cols[i]`` (bit ``i`` of ``m``) == ``target``;
+    ``None`` if ``target`` is not in the span.  Call only after :func:`_gf2_in_span_fast`."""
+
+    piv = {}
+    for i, v in enumerate(cols):
+        comb = 1 << i
+        while v:
+            h = v.bit_length() - 1
+            if h in piv:
+                pv, pc = piv[h]
+                v ^= pv
+                comb ^= pc
+            else:
+                piv[h] = (v, comb)
+                break
+    t, comb = target, 0
+    while t:
+        h = t.bit_length() - 1
+        if h not in piv:
+            return None
+        pv, pc = piv[h]
+        t ^= pv
+        comb ^= pc
+    return comb
+
+
+def _int_bits(x: int, nbytes: int, n: int) -> np.ndarray:
+    return np.unpackbits(np.frombuffer(x.to_bytes(nbytes, "little"), dtype=np.uint8),
+                         bitorder="little")[:n]
+
+
+def _bilinear_last_fast(base_vecs: list, f_int: int, R: int, u_side: list, v_side: list,
+                        sig_ints: list, max_tries: int, rng):
+    """One product (u, v) with (Z u)(Z v) in f + span(base), arbitrary width (no 63-bit cap).
+
+    Syndromes ``H y`` (``H`` = nullspace of ``base``, ``N`` rows) of ``Z u_k & Z v`` are linear in
+    ``u`` and in ``v``; ``v`` runs through a Gray-coded random ``t``-dim subspace of the v-side
+    forms (``M[b][k]`` cached, ``cur[k]`` updated incrementally) and ``u`` is solved by GF(2)
+    elimination.  ``None`` if not found within ``max_tries`` Gray steps."""
+
+    from vqcc.dfthcsos_cploader import nullspace
+
+    nb = (R + 7) // 8
+    rows = (np.array([_int_bits(b, nb, R) for b in base_vecs], dtype=np.uint8)
+            if base_vecs else np.zeros((0, R), dtype=np.uint8))
+    H = nullspace(rows)  # (R - rank) x R: y in span(base) iff H y = 0
+    N = H.shape[0]
+    if N <= 0:
+        return None
+    Ht = H.T.astype(np.int32)
+
+    def synd(ints: list) -> list:
+        Y = np.array([_int_bits(y, nb, R) for y in ints], dtype=np.int32)
+        S = ((Y @ Ht) & 1).astype(np.uint8)
+        return [int.from_bytes(np.packbits(S[i], bitorder="little").tobytes(), "little")
+                for i in range(S.shape[0])]
+
+    sf = synd([f_int])[0]
+    if sf == 0:
+        return None
+    vs = [s for s in v_side if s != 0]
+    if not vs:
+        return None
+    t = min(len(vs), max(1, (max_tries - 1).bit_length()))
+    forms, v_ints = [], []
+    for _ in range(t):
+        fm = tuple(x for x in vs if rng.random() < 0.5) or (vs[int(rng.integers(len(vs)))],)
+        forms.append(fm)
+        v_ints.append(_xor_sigs(sig_ints, fm))
+    nu = len(u_side)
+    zu = [sig_ints[s] for s in u_side]
+    flat = synd([zu[k] & v_ints[b] for b in range(t) for k in range(nu)])
+    M = [flat[b * nu:(b + 1) * nu] for b in range(t)]
+    cur = [0] * nu
+    for step in range(1, min((1 << t) - 1, max_tries) + 1):
+        bit = (step & -step).bit_length() - 1
+        mb = M[bit]
+        for k in range(nu):
+            cur[k] ^= mb[k]
+        if _gf2_in_span_fast(cur, sf, N):
+            mask = _gf2_solve_mask(cur, sf)
+            if mask is None:
+                continue
+            g = step ^ (step >> 1)
+            v_set = set()
+            for i in range(t):
+                if g >> i & 1:
+                    v_set ^= set(forms[i])
+            u_form = tuple(sorted(u_side[k] for k in range(nu) if mask >> k & 1))
+            v_form = tuple(sorted(v_set))
+            if u_form and v_form:
+                return u_form, v_form
+    return None
+
+
 def _xor_sigs(sig_ints: list, form) -> int:
     z = 0
     for s in form:
@@ -886,14 +1005,20 @@ def _xor_sigs(sig_ints: list, form) -> int:
 
 def linear_construct(F, n: int, cls: str, W: int, *, K: int | None = None, split=None,
                      hi_bits: int = 0, pool_kind: str = "mono", rng=None, order=None,
-                     bilinear_t: int = 0) -> Circuit:
+                     bilinear_t: int = 0, bilinear_d: int = 0) -> Circuit:
     """Valid circuit: pool (``K`` gates, or two pools ``split``), then products with a random
     v-form and the u-form solved exactly over GF(2), output by output; every product of an
     earlier output is a free signal for later outputs.  ~S unknowns per product (scalable,
     no bilinear search).  ``bilinear_t > 0``: the LAST product of each output is found by an
     exhaustive search of v over a random ``t``-dim subspace (``2^t`` linear solves), so it can
-    absorb ~``S + t`` constraints instead of ``S`` (non-scalable probe of bilinear gains)."""
+    absorb ~``S + t`` constraints instead of ``S`` (non-scalable probe of bilinear gains).
+    ``bilinear_d > 0`` (scalable, arbitrary width): when the remaining deficit (constraints left
+    minus the expected gain of one more random product) is in ``[1, bilinear_d]``, the last product
+    is searched with :func:`_bilinear_last_fast` (<= ``2^(d+2)`` Gray steps).  ``0`` = off, and
+    then the output (and RNG use) is identical to the plain construction."""
 
+    if bilinear_d < 0:
+        raise ValueError("bilinear_d must be >= 0")
     rng = np.random.default_rng(0) if rng is None else rng
     F = np.asarray(F, dtype=np.uint8)
     R, m = F.shape
@@ -957,6 +1082,19 @@ def linear_construct(F, n: int, cls: str, W: int, *, K: int | None = None, split
                     comb = base.express(f_ints[j] ^ yb)
                     assert comb is not None
                     break
+            if bilinear_d > 0:
+                exp_gain = max(1, len(u_side) - 2 - len(new))
+                deficit = remaining - exp_gain
+                if 1 <= deficit <= bilinear_d:
+                    cur = [pv for pv, _ in base.piv.values()]
+                    max_tries = min(1 << (deficit + 3), 1 << (bilinear_d + 2))
+                    bil = _bilinear_last_fast(cur, f_ints[j], R, u_side, v_side, sig_ints,
+                                              max_tries, rng)
+                    if bil is not None:
+                        yb = _xor_sigs(sig_ints, bil[0]) & _xor_sigs(sig_ints, bil[1])
+                        comb = base.express(f_ints[j] ^ yb)
+                        assert comb is not None
+                        break
             v_form = tuple(s for s in v_side if rng.random() < 0.5 and s != 0) or (v_side[-1],)
             zv = 0
             for s in v_form:
