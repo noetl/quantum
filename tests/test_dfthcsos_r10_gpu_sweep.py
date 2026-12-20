@@ -9,10 +9,15 @@ import importlib
 import json
 import subprocess
 import sys
+import unittest
 from pathlib import Path
 
+try:  # pytest-style module; plain unittest (CI installs requirements-baseline.txt: no pytest)
+    import pytest
+except ImportError:  # pragma: no cover - depends on the environment
+    raise unittest.SkipTest("pytest-style tests: run them with pytest (MS-A2, kickmix build)")
+
 import numpy as np
-import pytest
 
 SWEEP = Path(__file__).resolve().parents[1] / "scripts" / "dfthcsos_r10_gpu_sweep"
 
