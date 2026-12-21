@@ -449,6 +449,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _main(argv: list[str] | None = None) -> int:
+    from vqcc.dfthcsos_mcsearch import MAX_BILINEAR_D  # lazy: pulls numpy/numba; the cap for --help
+
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=str(ROOT / "submissions" / "dfthcsos"),
@@ -530,9 +532,10 @@ def _main(argv: list[str] | None = None) -> int:
                     help="--loader linear: worker processes for the constructions (the result "
                          "does not depend on it; default min(cpu count, 12))")
     ap.add_argument("--linloader-bilinear-d", type=int, default=None, dest="linloader_bilinear_d",
-                    help="--loader linear: bilinear last-product search depth d (<= 2^(d+2) "
-                         "Gray steps per output when the remaining deficit is in [1, d]; "
-                         "default 0 = off)")
+                    help=f"--loader linear: bilinear last-product search depth d, "
+                         f"0..{MAX_BILINEAR_D} (each search call takes <= 2^(d+2) Gray steps; "
+                         "it runs when the remaining deficit is in [1, d] and may run several "
+                         "times per output; default 0 = off)")
     args = ap.parse_args(argv)
     try:
         auto_j = str(args.batch_size).strip().lower() == "auto"
@@ -563,6 +566,10 @@ def _main(argv: list[str] | None = None) -> int:
             return 2
         if args.linloader_bilinear_d < 0:
             print("dfthcsos: refused. --linloader-bilinear-d must be >= 0. Nothing was written.")
+            return 2
+        if args.linloader_bilinear_d > MAX_BILINEAR_D:
+            print(f"dfthcsos: refused. --linloader-bilinear-d must be <= {MAX_BILINEAR_D} "
+                  "(each search call costs up to 2^(d+2) steps). Nothing was written.")
             return 2
     elif (args.linloader_tries is not None or args.linloader_seed is not None
           or args.linloader_jobs is not None or args.linloader_bilinear_d is not None):

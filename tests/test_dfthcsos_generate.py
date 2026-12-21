@@ -12,6 +12,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 import zipfile
 from pathlib import Path
 
@@ -351,6 +352,32 @@ class GeneratorTests(unittest.TestCase):
             self.assertEqual(rep["linear_loader"]["bilinear_d"], 3)
             self.assertNotIn("refused", text)
 
+    def test_linear_loader_bilinear_d_cap_boundary(self):
+        # 24 passes the cap validation (planning is stubbed: d=24 is far too slow to run here).
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data = _fake_data(tmp / "data", "PASS", tmp / "calls.log")
+            from vqcc import dfthcsos_linloader as ll
+            class PlanningReached(Exception):  # not in generate.py's except tuple, so it propagates
+                pass
+
+            stop = PlanningReached("planning reached")
+            with mock.patch.object(ll, "plan_family", side_effect=stop):
+                with self.assertRaises(PlanningReached) as cm:
+                    self._run(["--data-dir", str(data), "--out", str(tmp / "o" / "d"),
+                               "--loader", "linear", "--batch-size", "5",
+                               "--linloader-bilinear-d", "24"])
+            self.assertIs(cm.exception, stop)
+
+    def test_linloader_library_rejects_bilinear_d_above_cap(self):
+        from vqcc import dfthcsos_linloader as ll
+        from vqcc import dfthcsos_mcsearch as ms
+        cap = ms.MAX_BILINEAR_D
+        with self.assertRaises(ValueError):
+            ll.construct(np.zeros((16, 1), dtype=np.uint8), 4, 4, bilinear_d=cap + 1)
+        with self.assertRaises(ValueError):
+            ll.plan_family(np.zeros((16, 2), dtype=np.int64), 1, 2, bilinear_d=cap + 1)
+
     def test_linear_loader_refusals(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -370,6 +397,8 @@ class GeneratorTests(unittest.TestCase):
                               (["--loader", "unary", "--linloader-bilinear-d", "3"],
                                "need --loader linear"),
                               (["--loader", "linear", "--linloader-bilinear-d", "-1"], ">= 0"),
+                              (["--loader", "linear", "--linloader-bilinear-d", "25"], "<= 24"),
+                              (["--loader", "linear", "--linloader-bilinear-d", "100"], "<= 24"),
                               (["--loader", "linear", "--linloader-tries", "0"], ">= 1"),
                               (["--loader", "linear", "--batch-size", "11"], "no pool")):
                 with self.subTest(argv=argv):

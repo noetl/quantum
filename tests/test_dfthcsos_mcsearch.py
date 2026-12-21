@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -199,6 +200,40 @@ class BilinearFastTests(unittest.TestCase):
 
         base = build().to_json()
         self.assertEqual(build(bilinear_d=0).to_json(), base)
+
+    def test_bilinear_branch_fires_and_reduces_products(self):
+        # Found by a small deterministic search: same rng seed, bilinear_d=0 vs 6.
+        F = np.random.default_rng(10000).integers(0, 2, size=(100, 4)).astype(np.uint8)
+        calls = {"n": 0, "hit": 0}
+        real = ms._bilinear_last_fast
+
+        def spy(*a, **k):
+            calls["n"] += 1
+            r = real(*a, **k)
+            calls["hit"] += r is not None
+            return r
+
+        def build(d):
+            return ms.linear_construct(F, 8, "pool", 24, K=24, pool_kind="rand",
+                                       rng=np.random.default_rng(1), order=list(range(4)),
+                                       bilinear_d=d)
+
+        with mock.patch.object(ms, "_bilinear_last_fast", spy):
+            c0 = build(0)
+            self.assertEqual(calls["n"], 0)  # off: the search is never entered
+            c1 = build(6)
+        self.assertGreater(calls["n"], 0)
+        self.assertGreater(calls["hit"], 0)  # the search found a product, not just ran
+        self.assertTrue(ms.verify(c0, F)["ok"])
+        self.assertTrue(ms.verify(c1, F)["ok"])
+        self.assertLess(len(c1.gates), len(c0.gates))
+        self.assertNotEqual(c0.to_json(), c1.to_json())
+
+    def test_bilinear_d_above_cap_refused(self):
+        F = np.zeros((16, 1), dtype=np.uint8)
+        self.assertEqual(ms.MAX_BILINEAR_D, 24)
+        with self.assertRaises(ValueError):
+            ms.linear_construct(F, 4, "pool", 4, K=4, bilinear_d=ms.MAX_BILINEAR_D + 1)
 
     def test_negative_bilinear_d_refused(self):
         F = np.zeros((16, 1), dtype=np.uint8)

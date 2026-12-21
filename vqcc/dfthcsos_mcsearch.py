@@ -53,6 +53,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+MAX_BILINEAR_D = 24  # cap on the bilinear last-product search depth d (<= 2^(d+2) Gray steps/call)
+
 try:  # numba is optional (pure-python fallback is slow but correct)
     from numba import njit
 except Exception:  # noqa: BLE001  pragma: no cover
@@ -1014,11 +1016,15 @@ def linear_construct(F, n: int, cls: str, W: int, *, K: int | None = None, split
     absorb ~``S + t`` constraints instead of ``S`` (non-scalable probe of bilinear gains).
     ``bilinear_d > 0`` (scalable, arbitrary width): when the remaining deficit (constraints left
     minus the expected gain of one more random product) is in ``[1, bilinear_d]``, the last product
-    is searched with :func:`_bilinear_last_fast` (<= ``2^(d+2)`` Gray steps).  ``0`` = off, and
-    then the output (and RNG use) is identical to the plain construction."""
+    is searched with :func:`_bilinear_last_fast` (<= ``2^(d+2)`` Gray steps PER SEARCH CALL; the
+    search may run several times per output, e.g. once per deficit level, not once per output).
+    ``0`` = off, and then the output (and RNG use) is identical to the plain construction.
+    ``bilinear_d`` must lie in ``[0, MAX_BILINEAR_D]``."""
 
     if bilinear_d < 0:
         raise ValueError("bilinear_d must be >= 0")
+    if bilinear_d > MAX_BILINEAR_D:
+        raise ValueError(f"bilinear_d must be <= {MAX_BILINEAR_D}")
     rng = np.random.default_rng(0) if rng is None else rng
     F = np.asarray(F, dtype=np.uint8)
     R, m = F.shape
