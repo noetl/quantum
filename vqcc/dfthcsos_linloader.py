@@ -69,6 +69,8 @@ def construct(F, n: int, K: int, *, tries: int = 6, seed: int = 0, bilinear_d: i
 
     if bilinear_d < 0:
         raise ValueError("bilinear_d must be >= 0")
+    if bilinear_d > ms.MAX_BILINEAR_D:
+        raise ValueError(f"bilinear_d must be <= {ms.MAX_BILINEAR_D}")
     F = np.asarray(F, dtype=np.uint8)
     m = F.shape[1]
     rng = np.random.default_rng(seed)
@@ -366,6 +368,8 @@ def plan_family(words, batch_size: int, brot: int, *, tries: int = DEFAULT_TRIES
         raise ValueError("tries must be >= 1")
     if bilinear_d < 0:
         raise ValueError("bilinear_d must be >= 0")
+    if bilinear_d > ms.MAX_BILINEAR_D:
+        raise ValueError(f"bilinear_d must be <= {ms.MAX_BILINEAR_D}")
     n = qrom.selection_bits(words.shape[0])
     K = pool_width(n, batch_size, brot, cap)
     if K < 1:
