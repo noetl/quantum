@@ -555,6 +555,49 @@ class SaltPersistenceAndRecordTests(unittest.TestCase):
                     )
                 path, state = self._state(runs)
 
+    def test_record_ignores_a_cost_report_from_another_salt(self) -> None:
+        import tempfile
+
+        tasks = ("invsqrt", "dqi", "dfthcsos")
+        with tempfile.TemporaryDirectory() as tmp:
+            runs, base = self._start(tmp)
+
+            def recorded() -> list[tuple]:
+                summary = _cli(["record", *base])["tasks"]
+                return [
+                    tuple(
+                        summary[task][key]
+                        for key in ("competition_verified", "cost_authoritative", "parsed_cost")
+                    )
+                    for task in tasks
+                ]
+
+            _cli(["verify", *base])
+            _cli(["cost", *base])
+            self.assertEqual(recorded(), [(True, True, 100.0)] * 3)
+            # Every task passes again under s1, but cost is not rerun.
+            for task in tasks:
+                _cli(["verify-official", "--task", task, "--timeout", "10",
+                      "--salt", "s1", *base])
+            self.assertEqual(recorded(), [(True, False, 100.0)] * 3)
+            _cli(["cost", *base])
+            self.assertEqual(recorded(), [(True, True, 100.0)] * 3)
+            # A cost report without a salt counts only for the empty run salt.
+            path, state = self._state(runs)
+            del state["costs"]["salt"]
+            path.write_text(json.dumps(state), encoding="utf-8")
+            self.assertEqual(recorded(), [(True, False, 100.0)] * 3)
+            for task in tasks:
+                _cli(["verify-official", "--task", task, "--timeout", "10",
+                      "--salt", "", *base])
+            self.assertEqual(recorded(), [(True, True, 100.0)] * 3)
+            # A stale pass reports no score either.
+            _cli(["verify-official", "--task", "dqi", "--timeout", "10", "--salt", "s2", *base])
+            self.assertEqual(
+                recorded(),
+                [(False, False, None), (True, False, 100.0), (False, False, None)],
+            )
+
     def test_record_does_not_trust_legacy_verified_flags(self) -> None:
         import tempfile
 

@@ -115,6 +115,8 @@ The official task scripts write one JSON object on stdout. The invsqrt script is
 
 A JSON `status` other than `PASS` sets the task to fail even if the process exited 0, so that candidate is not packageable. Spec FR-004: that JSON `score` overrides the hub and paper formulas for the task cost. The cost step copies it and names the source `official verifier JSON field score`.
 
+The cost step stores the run salt with its report. The `record` summary reports `cost_authoritative` only when that salt is still the run salt (a report saved without one counts as the empty salt), and reports `cost_parse` and `parsed_cost` only for a verified task. Rerun `cost` after changing the salt.
+
 `leaderboard_score` stays null. Spec FR-008 still marks the hub geometric mean of `refcost/cost` unconfirmed, and the paper states no aggregate. FR-009 allows that mean only on an explicit request (`vqcc.pipeline cost --aggregate` plus caller-supplied `--ref-*` values), labels it unconfirmed, and forbids the LB column. FR-016 keeps `leaderboard_score` null when no Kaggle leaderboard return was supplied. The spec defines no numeric refcosts, so they are not hardcoded from the private notebook.
 
 cwd defaults to the dataset root. That was not recorded in the notebook evidence. `verifier_launch.json` in the dataset root can set `cwd` and `pythonpath` when the scripts' own notes require it. `PYTHONPATH` is prefixed with the dataset root, `verifiers/`, and the script directory.

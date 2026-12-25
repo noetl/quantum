@@ -973,6 +973,7 @@ def cost(
     state["costs"] = {
         "tasks": reports,
         "aggregate": aggregate_report,
+        "salt": state.get("salt") or "",
         "leaderboard_score": None,
     }
     state["leaderboard_score"] = None
@@ -1151,6 +1152,13 @@ def record(repo_root: Path, runs_root: Path) -> dict:
     verification_status = (state.get("verification") or {}).get("status")
     if verification_status == "pass" and not all(verified.values()):
         verification_status = "blocked"
+    # Stored costs speak only for the salt they were computed under. A report
+    # saved without a salt counts as the empty salt.
+    costs = state.get("costs") or {}
+    cost_tasks = (costs.get("tasks") or {}) if _salt_current(state, costs) else {}
+    reports = {
+        task: (state["tasks"].get(task) or {}).get("verification") or {} for task in TASKS
+    }
     package_status = (state.get("package") or {}).get("status")
     if package_status in {"packaged", "verified_not_packaged"} and not all(verified.values()):
         package_status = "unverified"
@@ -1171,17 +1179,10 @@ def record(repo_root: Path, runs_root: Path) -> dict:
                 "competition_verified": verified[task],
                 "circuit_written": bool((state["tasks"].get(task) or {}).get("circuit_written")),
                 "cost_authoritative": verified[task]
-                and bool(
-                    ((state.get("costs") or {}).get("tasks") or {}).get(task, {}).get(
-                        "cost_authoritative"
-                    )
-                ),
-                "cost_parse": (
-                    ((state["tasks"].get(task) or {}).get("verification") or {}).get("cost_parse")
-                ),
-                "parsed_cost": (
-                    ((state["tasks"].get(task) or {}).get("verification") or {}).get("parsed_cost")
-                ),
+                and _report_cost_trusted(reports[task])
+                and bool((cost_tasks.get(task) or {}).get("cost_authoritative")),
+                "cost_parse": reports[task].get("cost_parse") if verified[task] else None,
+                "parsed_cost": reports[task].get("parsed_cost") if verified[task] else None,
                 "optimization": _strict_optimization(
                     state,
                     (state["tasks"].get(task) or {}).get("optimization"),
