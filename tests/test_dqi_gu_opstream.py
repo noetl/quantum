@@ -169,12 +169,13 @@ class _Rec:
     round key of a *round-symbolic* record (forward CSWAP inside a round mark, see
     ``round_marks``); ``batch`` the id of the run of CSWAPs (same control) it belongs to."""
     __slots__ = ("ctl", "a", "b", "pre_a", "pre_b", "post_a", "post_b", "ver", "valid",
-                 "sym", "batch")
+                 "sym", "batch", "cl")
 
     def __init__(self, ctl, a, b, pre_a, pre_b, post_a, post_b, ver, sym=None, batch=0):
         self.ctl, self.a, self.b, self.pre_a, self.pre_b = ctl, a, b, pre_a, pre_b
         self.post_a, self.post_b, self.ver, self.valid = post_a, post_b, ver, True
         self.sym, self.batch = sym, batch
+        self.cl = set()              # qubits whose slot content was cleaned (HMR / R) since
 
 
 def _union(x, y):
@@ -257,6 +258,7 @@ class GuOpStreamScan:
             keep = []
             for r in lst:
                 if keep_sym and r.sym is not None and r.valid:
+                    r.cl.add(q)                # slot content erased: record is positional only
                     keep.append(r)
                 else:
                     kill(r)
@@ -527,9 +529,30 @@ class GuOpStreamScan:
                     tags[a] = tb
                 if ta is not None:
                     tags[b] = ta
-                neutral = ta is None and tb is None      # no lineage moves: sym records survive
-                drop_records(a, keep_sym=neutral)
-                drop_records(b, keep_sym=neutral)
+                # a SWAP moves the content of two qubits, so it moves their CSWAP record stacks
+                # with them: each record is renamed to the content's new place (tags / pre / post
+                # stay with their slot).  An undo is only ever matched against the *current* CSWAP
+                # targets, so a record can never undo a swap of a pair it is not (now) about.
+                neutral = ta is None and tb is None      # nothing tagged moves
+                if neutral:                  # position-keyed sym records stay (finalize rescale)
+                    drop_records(a, keep_sym=True)
+                    drop_records(b, keep_sym=True)
+                seen = {}
+                for q_ in () if neutral else (a, b):
+                    for r_ in records.get(q_, ()):
+                        seen[id(r_)] = r_
+                for r_ in seen.values():
+                    if r_.cl & {a, b}:       # cleaned slot: no content left to follow (fail closed)
+                        kill(r_)
+                        continue
+                    r_.a = b if r_.a == a else a if r_.a == b else r_.a
+                    r_.b = b if r_.b == a else a if r_.b == b else r_.b
+                if not neutral:
+                    la, lb = records.pop(a, None), records.pop(b, None)
+                    if lb:
+                        records[a] = lb
+                    if la:
+                        records[b] = la
             elif name in ("BIT_STORE0", "BIT_STORE1", "BIT_INVERT"):
                 written.add(op.bits[0])
             if name in _VALUE_MUTATORS:
@@ -646,6 +669,14 @@ def _euclid_ring_replay():
     for r in range(rounds):
         ops += ([tag("enter", f"eu_fwd_{r}"), op("CX", c1, wq)] + ring_swap(r) + mbu(ring1[r % ring])
                 + [op("HMR", wq, bit=next(nb)), tag("exit", f"eu_fwd_{r}")])
+    # scan block: SWAPs among the (S_hi-tagged) X scratch qubits, 4095 repetitions per position,
+    # then a chain and its mirror (inverse square): net identity, but every qubit is a SWAP operand
+    ops.append(tag("enter", "scan"))
+    for k in range(d):
+        p_, q_, t_ = X[0][k], X[1][k], X[2][k]
+        ops += ([op("SWAP", p_, q_)] * 4095 + [op("SWAP", p_, t_), op("SWAP", q_, p_)]
+                + [op("SWAP", q_, p_), op("SWAP", p_, t_), op("SWAP", p_, q_)])
+    ops.append(tag("exit", "scan"))
     ops.append(tag("enter", "finalize"))
     for i in range(1, 18):
         ops += mbu(vg[i])
@@ -926,6 +957,47 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
         res = scan_gu_opstream(cut, omega, hi, {5000}, require_window=True, word_size=D_WORD,
                                round_marks=EU_ROUND_MARKS)
         self.assertFalse(res.ok)
+
+    def test_swap_moves_records_but_never_hides_dirt(self):
+        X3 = (ANC, ANC2, ANC3)
+        pf = list(zip(WA, X3))
+        tail = hmr_word(X3, (210, 211, 212))
+
+        def run(mid, pr=pf, tl=tail):
+            return scan(stream(self._ring(mid=mid, pairs_r=pr, tail=tl)), round_marks=self.RM)
+        # permutation of scratch qubits that is undone (even count / mirrored): history survives
+        perm = [op("SWAP", ANC, ANC2)] * 5 + [op("SWAP", ANC, ANC3), op("SWAP", ANC2, ANC),
+                                              op("SWAP", ANC2, ANC), op("SWAP", ANC, ANC3),
+                                              op("SWAP", ANC, ANC2)]
+        res = run(perm)
+        res.assert_clean()
+        self.assertEqual(res.stats["cswap_sym_undos"], 3)
+        # odd permutation, reverse still addresses the old pairs: no match, dirt stays flagged
+        res = run([op("SWAP", ANC2, ANC3)])
+        self.assertLess(res.stats["cswap_sym_undos"], 3)
+        self.assertViolation(res, "fix-up")
+        # the same swap with the reverse pairs following the content IS the identity: clean
+        res = run([op("SWAP", ANC2, ANC3)], pr=[(WA[0], ANC), (WA[1], ANC3), (WA[2], ANC2)])
+        res.assert_clean()
+        self.assertEqual(res.stats["cswap_sym_undos"], 3)
+        # content swapped out to a *different* clean qubit: the old pair no longer matches
+        res = run([op("SWAP", ANC, 40)])
+        self.assertLess(res.stats["cswap_sym_undos"], 3)
+        self.assertFalse(res.ok)
+        # ... and an undo on the new location restores only that qubit's tags (no stale undo)
+        res = run([op("SWAP", ANC, 40)], pr=[(WA[0], 40), (WA[1], ANC2), (WA[2], ANC3)],
+                  tl=hmr_word((40, ANC2, ANC3), (210, 211, 212)))
+        res.assert_clean()
+        # a tagged (Omega) qubit swapped into the record: no undo wipes Omega content
+        res = run([op("SWAP", OM[0], ANC)])
+        self.assertLess(res.stats["cswap_sym_undos"], 3)
+        self.assertViolation(res, "Omega")
+        res = run([op("SWAP", OM[0], ANC), op("SWAP", OM[0], ANC)])     # swapped back: identity
+        res.assert_clean()
+        # a swap with a record's *own* partner exchanges the pair names, not the content
+        res = run([op("SWAP", WA[0], ANC)])
+        self.assertLess(res.stats["cswap_sym_undos"], 3)
+        self.assertViolation(res, "fix-up")
 
     def test_conditioned_provenance_ops_are_flagged(self):
         e = E[0]
