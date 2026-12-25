@@ -116,8 +116,10 @@ Rules:
    boundaries inside an open fix-up or with a pending group are violations); inside that
    block every outcome bit must be read by a phase operation (CZ / Z, op-level condition or
    ``PUSH_CONDITION`` scope) before its ``@exit``, no phase operand may be one of the group's own
-   measured qubits, and no non-phase operation may be conditioned on an outcome bit anywhere in
-   the block (also after all bits were discharged).  Soundness argument: inside the window the word equals a bilinear product
+   measured qubits, and no qubit-changing non-phase operation may be conditioned on an outcome bit (or on a classical
+   scratch bit derived from one by conditioned BIT_INVERT / BIT_STORE*) anywhere in the block (also
+   after all bits were discharged); classical bit ops writing only scratch bits are allowed, and a
+   CZ / Z conditioned on a derived scratch bit discharges the outcome bits it derives from.  Soundness argument: inside the window the word equals a bilinear product
    of words that stay live, so the HMR outcome's phase kickback is exactly corrected by the CZ
    fix-up; without the fix-up (or outside the window, where the qubit still holds syndrome
    data) the outcome would leave a random phase on the syndrome.
@@ -264,6 +266,7 @@ class GuOpStreamScan:
         group = []                       # [(qubit, bit, origin)] S-origin HMRs awaiting fix-up
         need, gbits = set(), frozenset() # outcome bits of the open fix-up not yet read / all
         gqs = frozenset()                # qubits measured by the open fix-up's group
+        derived = {}                     # classical scratch bit -> group outcome bits it derives from
         chist = {}                       # qubit -> [CX/CCX writes, X parity, tainted] since clean
         track = self.round_marks is not None
         ev = 0                           # 0 none, 1 in evaluator, 2 window open, 3 evaluator_rev
@@ -501,6 +504,7 @@ class GuOpStreamScan:
                             if need:
                                 bad(k, f"fix-up block never read outcome bits {sorted(need)}")
                             need, gbits, gqs = set(), frozenset(), frozenset()
+                            derived.clear()
                     elif nm == "evaluator":
                         marks["ev_exit"] += 1
                         if ev == 1:
@@ -577,12 +581,27 @@ class GuOpStreamScan:
             if eff and name in PROV_OPS:
                 bad(k, f"conditioned {name} (condition(s) {eff}) is not modelled")
             if gbits:                        # inside an open fix-up block (even once all discharged)
-                if eff:
-                    if name in PHASE_OPS:
-                        need.difference_update(eff)
-                    elif gbits.intersection(eff):
-                        bad(k, f"non-phase {name} conditioned on a fix-up outcome bit "
-                               f"{sorted(gbits.intersection(eff))}")
+                bitop = name in ("BIT_STORE0", "BIT_STORE1", "BIT_INVERT")
+                # sources: group outcome bits an effective condition (transitively) depends on
+                src = set()
+                for c_ in eff:
+                    if c_ in gbits:
+                        src.add(c_)
+                    elif c_ in derived:
+                        src |= derived[c_]
+                if bitop:
+                    # classical scratch computation (parities of outcome bits): no qubit changes
+                    tb_ = op.bits[0]
+                    if src:
+                        derived.setdefault(tb_, set()).update(src)
+                    elif not eff and name != "BIT_INVERT":
+                        derived.pop(tb_, None)      # unconditioned store overwrites the scratch
+                elif eff and name in PHASE_OPS:
+                    need.difference_update(eff)
+                    need.difference_update(src)     # CZ/Z on a derived scratch bit counts
+                elif src:
+                    bad(k, f"non-phase {name} conditioned on a fix-up outcome bit "
+                           f"{sorted(src)}")
                 if name in PHASE_OPS and gqs.intersection(qs):
                     bad(k, f"fix-up {name} operand {sorted(gqs.intersection(qs))} is one of the "
                            "group's own measured qubits (no-op correction)")
@@ -1167,6 +1186,61 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
                   + [op("PUSH_CONDITION", cond=BA[1]), op("X", FQ1), op("POP_CONDITION")]
                   + [tag("exit", GF)])
         self.assertViolation(scan(stream(scoped)), "non-phase X")
+
+    def test_parity_scratch_bit_in_fixup_block(self):
+        """gf_phase_by_product computes parities of outcome bits into a classical scratch bit with
+        conditioned BIT_INVERT, applies CZ on the scratch bit, and uncomputes it: legitimate."""
+        SC = 300
+
+        def parity(bits):
+            return ([op("BIT_STORE0", bit=SC)] + [op("BIT_INVERT", bit=SC, cond=b) for b in bits])
+
+        body = (hmr_word(WA, BA) + [tag("enter", GF)]
+                + parity(BA[:2]) + [op("CZ", FQ1, FQ2, cond=SC)]
+                + [op("BIT_INVERT", bit=SC, cond=b) for b in BA[:2]] + [op("BIT_STORE0", bit=SC)]
+                + parity(BA[2:]) + [op("CZ", FQ1, FQ2, cond=SC)]
+                + [op("BIT_INVERT", bit=SC, cond=BA[2]), op("BIT_STORE0", bit=SC)]
+                + [tag("exit", GF)])
+        res = scan(stream(body), require_window=True)
+        res.assert_clean()
+        # transitive: a scratch bit derived from another scratch bit
+        SC2 = 301
+        body = (hmr_word(WA, BA) + [tag("enter", GF), op("BIT_STORE0", bit=SC),
+                                    op("BIT_STORE0", bit=SC2)]
+                + [op("BIT_INVERT", bit=SC, cond=b) for b in BA]
+                + [op("BIT_INVERT", bit=SC2, cond=SC), op("CZ", FQ1, FQ2, cond=SC2),
+                   tag("exit", GF)])
+        scan(stream(body), require_window=True).assert_clean()
+        # a derived scratch bit that never reaches a phase op does not discharge the outcome bits
+        body = (hmr_word(WA, BA) + [tag("enter", GF), op("BIT_STORE0", bit=SC)]
+                + [op("BIT_INVERT", bit=SC, cond=b) for b in BA] + [tag("exit", GF)])
+        self.assertViolation(scan(stream(body)), "never read outcome bits")
+        # only the outcome bits the scratch bit actually derives from are discharged
+        body = (hmr_word(WA, BA) + [tag("enter", GF), op("BIT_STORE0", bit=SC),
+                                    op("BIT_INVERT", bit=SC, cond=BA[0]),
+                                    op("CZ", FQ1, FQ2, cond=SC)] + [tag("exit", GF)])
+        self.assertViolation(scan(stream(body)), "never read outcome bits")
+
+    def test_derived_scratch_bit_conditioning_qubit_ops_is_flagged(self):
+        SC = 300
+        for bad_op, text in ((op("CX", FQ1, FQ2, cond=SC), "non-phase CX"),
+                             (op("X", FQ1, cond=SC), "non-phase X"),
+                             (op("CCX", FQ1, FQ2, ANC, cond=SC), "non-phase CCX"),
+                             (op("SWAP", FQ1, FQ2, cond=SC), "conditioned SWAP")):
+            pre = [op("BIT_STORE0", bit=SC)] + [op("BIT_INVERT", bit=SC, cond=b) for b in BA]
+            # while the scratch bit is live, and late (after all bits were discharged)
+            live = (hmr_word(WA, BA) + [tag("enter", GF)] + pre + [bad_op]
+                    + [op("CZ", FQ1, FQ2, cond=SC), tag("exit", GF)])
+            self.assertViolation(scan(stream(live)), text)
+            late = (hmr_word(WA, BA) + [tag("enter", GF)]
+                    + [op("CZ", FQ1, FQ2, cond=b) for b in BA] + pre + [bad_op, tag("exit", GF)])
+            self.assertViolation(scan(stream(late)), text)
+        # once the scratch bit is overwritten by an unconditioned store it is no longer derived
+        ok = (hmr_word(WA, BA) + [tag("enter", GF)]
+              + [op("CZ", FQ1, FQ2, cond=b) for b in BA]
+              + [op("BIT_STORE0", bit=SC)] + [op("BIT_INVERT", bit=SC, cond=BA[0])]
+              + [op("BIT_STORE0", bit=SC), op("CX", FQ1, FQ2, cond=SC), tag("exit", GF)])
+        scan(stream(ok), require_window=True).assert_clean()
 
     def test_infotag_adjacency_and_nesting(self):
         ev, evx = tag("enter", "evaluator"), tag("exit", "evaluator")
