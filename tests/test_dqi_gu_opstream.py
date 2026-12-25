@@ -386,7 +386,8 @@ class GuOpStreamProvenance(unittest.TestCase):
         from vqcc.kickmix_file import _parse_kmb, iter_kmb_ops, open_kmb
 
         dp = DqiParams()
-        self.assertEqual(dp.decoder, "gu")
+        # dp.decoder is "auto"; decoder_impl is the resolved implementation (the default is gu)
+        self.assertEqual(dp.decoder_impl, "gu")
         circuit = build_dqi_circuit(dp)
         regs = circuit.register_data
         word_of = {q.id: i for i in range(70) for q in regs[f"S{i}"]}
