@@ -278,6 +278,128 @@ class InvocationTests(unittest.TestCase):
             self.assertIsNone(packaged["leaderboard_score"])
             self.assertEqual(packaged["bundle_role"], "reference")
 
+class StrictPassTests(unittest.TestCase):
+    def _run(self, stdout_script: str):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _official_tree(root, stdout_script, fixture=False)
+            return run_official_task(root=root, task="dqi", timeout_s=10, python="sh")
+
+    def test_lowercase_pass_is_not_verified_or_authoritative(self) -> None:
+        report = self._run("#!/bin/sh\necho '{\"status\": \"pass\", \"score\": 3}'\n")
+        self.assertFalse(report["explicit_json_pass"], report)
+        self.assertFalse(report["competition_verified"], report)
+        self.assertFalse(report["cost_authoritative"], report)
+
+    def test_preamble_before_json_is_not_authoritative(self) -> None:
+        report = self._run(
+            "#!/bin/sh\necho hello\necho '{\"status\":\"PASS\",\"score\":3}'\n"
+        )
+        self.assertFalse(report["competition_verified"], report)
+        self.assertFalse(report["cost_authoritative"], report)
+
+    def test_trailing_log_line_is_not_authoritative(self) -> None:
+        report = self._run(
+            "#!/bin/sh\necho '{\"status\":\"PASS\",\"score\":3}'\necho done\n"
+        )
+        self.assertFalse(report["competition_verified"], report)
+        self.assertFalse(report["cost_authoritative"], report)
+
+    def test_bom_prefixed_json_is_not_authoritative(self) -> None:
+        report = self._run(
+            "#!/bin/sh\nprintf '\\357\\273\\277{\"status\":\"PASS\",\"score\":3}\\n'\n"
+        )
+        self.assertFalse(report["competition_verified"], report)
+        self.assertFalse(report["cost_authoritative"], report)
+
+    def test_exact_pass_is_verified_and_authoritative(self) -> None:
+        report = self._run(_PASS_STUB)
+        self.assertTrue(report["explicit_json_pass"], report)
+        self.assertTrue(report["competition_verified"], report)
+        self.assertTrue(report["cost_authoritative"], report)
+
+
+class SaltCliAndLegacyGateTests(unittest.TestCase):
+    _PY_PASS = 'import json, sys\nprint(json.dumps({"status": "PASS", "score": 2}))\n'
+
+    def _prepare(self, tmp: str, body: str):
+        root = Path(tmp) / "dataset"
+        runs = Path(tmp) / "runs"
+        _official_tree(root, body, fixture=False)
+        argv = [
+            "prepare", "--mode", "competition", "--repo-root", str(ROOT),
+            "--runs-root", str(runs), "--data-dir", str(root),
+        ]
+        self.assertEqual(pipeline_main(argv), 0)
+        return root, runs
+
+    def test_salt_reaches_the_command_and_seed_does_not(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _root, runs = self._prepare(tmp, self._PY_PASS)
+            base = ["--repo-root", str(ROOT), "--runs-root", str(runs)]
+            salted = _cli(
+                ["verify-official", "--task", "dqi", "--timeout", "10",
+                 "--salt", "s1", "--seed", "20261108", *base]
+            )
+            self.assertEqual(salted["command"][3:], ["--salt", "s1"])
+            self.assertNotIn("--seed", salted["command"])
+            self.assertEqual(salted["seed"], "20261108")
+            plain = _cli(
+                ["verify-official", "--task", "dqi", "--timeout", "10",
+                 "--seed", "20261108", *base]
+            )
+            self.assertEqual(plain["command"][3:], [])
+            # Salt also threads through the all-tasks verify subcommand.
+            import vqcc.pipeline as pl
+
+            captured = {}
+            original = pl.verify
+            pl.verify = lambda repo, runs_, salt=None, **kw: captured.update(salt=salt) or {}
+            try:
+                pl.main(["verify", "--salt", "s2", *base])
+            finally:
+                pl.verify = original
+            self.assertEqual(captured["salt"], "s2")
+
+    def test_legacy_verified_report_without_explicit_pass_fails_package_gate(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _root, runs = self._prepare(tmp, self._PY_PASS)
+            base = ["--repo-root", str(ROOT), "--runs-root", str(runs)]
+            for task in ("invsqrt", "dqi", "dfthcsos"):
+                _cli(["verify-official", "--task", task, "--timeout", "10", *base])
+            state_files = list(runs.glob("*/state.json"))
+            self.assertEqual(len(state_files), 1)
+            state = json.loads(state_files[0].read_text(encoding="utf-8"))
+            state["package_when_verified"] = True
+            for task_state in state["tasks"].values():
+                # Simulate a pre-fix report: verified from exit 0 only.
+                task_state["verification"].pop("explicit_json_pass")
+                self.assertTrue(task_state["verification"]["competition_verified"])
+            state_files[0].write_text(json.dumps(state), encoding="utf-8")
+            packaged = _cli(["package", *base])
+            self.assertFalse(packaged["zip_written"], packaged)
+            self.assertEqual(packaged["status"], "not_ready")
+            self.assertTrue(any("explicit_json_pass" in r for r in packaged["reasons"]))
+
+    def test_legacy_report_is_not_a_computed_cost(self) -> None:
+        from vqcc.orchestrator import _cost_one
+
+        legacy = {
+            "competition_verified": True,
+            "cost_authoritative": True,
+            "parsed_cost": 3.0,
+            "cost_parse": "json_score",
+        }
+        self.assertFalse(_cost_one({"role": "x", "verification": legacy})["cost_authoritative"])
+        legacy["explicit_json_pass"] = True
+        self.assertTrue(_cost_one({"role": "x", "verification": legacy})["cost_authoritative"])
+
 
 def _cli(argv: list[str]) -> dict:
     import io

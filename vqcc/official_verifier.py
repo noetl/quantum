@@ -1,8 +1,10 @@
 """Invoke the official competition verifier scripts.
 
 The script names below match a private Kaggle notebook
-run (Version 3, seed 20261108) that exited 0. This module does not contain
-that dataset and does not claim to have repeated that run.
+run (Version 3) that exited 0. That run was recorded with ``--seed 20261108``;
+this module no longer forwards a seed (see ``run_official_task``: only an
+explicit ``--salt`` is passed). It does not contain that dataset and does not
+claim to have repeated that run.
 
 A process exit of 0 counts only when the executable path is the official
 script. A generic ``verifiers/<task>/verify`` hook does not. Fixture roots
@@ -280,11 +282,19 @@ def run_official_task(
         and _stdout_is_pass_object(stdout or "")
     )
     report["explicit_json_pass"] = explicit_pass
+    # explicit_pass already implies cost_parse == "json_score" and status
+    # "PASS" (exact, case-sensitive); the checks are repeated on purpose so
+    # the two flags cannot drift apart.
     report["competition_verified"] = bool(exit_ok and not fixture and explicit_pass)
     # A JSON score is the verifier's own task cost (spec FR-004). A bare
-    # cost:/score: line is not that document, and a fixture is not the dataset.
+    # cost:/score: line is not that document, a fixture is not the dataset,
+    # and output rejected by the strict whole-stdout PASS check (lowercase
+    # status, preamble or trailing log lines, BOM) is not authoritative.
     report["cost_authoritative"] = bool(
-        exit_ok and not fixture and parsed["cost_parse"] == "json_score"
+        exit_ok
+        and not fixture
+        and explicit_pass
+        and parsed["cost_parse"] == "json_score"
     )
     if timed_out:
         report["status"] = "timeout"

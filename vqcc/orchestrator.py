@@ -212,13 +212,21 @@ def adapt_task(repo_root: Path, runs_root: Path, task: str) -> dict:
     return _step("adapt", state, task=task, artifact=record)
 
 
-def verify(repo_root: Path, runs_root: Path, seed: str | None = None, timeout_s: int | None = None) -> dict:
+def verify(
+    repo_root: Path,
+    runs_root: Path,
+    seed: str | None = None,
+    timeout_s: int | None = None,
+    salt: str | None = None,
+) -> dict:
     """Run the three official verifiers one after another."""
 
     reports = []
     for task in TASKS:
         reports.append(
-            verify_official(repo_root, runs_root, task, seed=seed, timeout_s=timeout_s)
+            verify_official(
+                repo_root, runs_root, task, seed=seed, timeout_s=timeout_s, salt=salt
+            )
         )
     state, _run_dir = _load(repo_root, runs_root)
     return _step("verify", state, **(state.get("verification") or {}))
@@ -230,7 +238,10 @@ def verify_official(
     task: str,
     seed: str | None = None,
     timeout_s: int | None = None,
+    salt: str | None = None,
 ) -> dict:
+    """``seed`` is deprecated and record-only; ``salt`` is forwarded as --salt."""
+
     if task not in TASKS:
         raise PipelineError(f"unknown task {task}")
     state, run_dir = _load(repo_root, runs_root)
@@ -267,6 +278,7 @@ def verify_official(
                 task=task,
                 artifact=artifact,
                 seed=seed or state.get("seed") or REFERENCE_SEED,
+                salt=salt if salt is not None else (state.get("salt") or ""),
                 timeout_s=timeout_s,
                 log_dir=run_dir / "official",
             )
@@ -707,9 +719,7 @@ def optimize_task(
     verification = (state["tasks"].get(task) or {}).get("verification") or {}
     synthetic = os.environ.get("VQCC_SYNTHETIC_CIRCUIT", "").strip()
     drill = False
-    authoritative = bool(
-        verification.get("competition_verified") and verification.get("cost_authoritative")
-    )
+    authoritative = _report_cost_trusted(verification)
     if not authoritative:
         out_of_time = time.monotonic() + 1 >= deadline
         synthetic_path = Path(synthetic) if synthetic else None
@@ -860,6 +870,7 @@ def optimize_task(
             task=task,
             artifact=proposal,
             seed=state.get("seed") or REFERENCE_SEED,
+            salt=state.get("salt") or "",
             timeout_s=timeout,
             log_dir=run_dir / "official" / "proposals" / task,
         )
@@ -1020,9 +1031,10 @@ def package(repo_root: Path, runs_root: Path) -> dict:
     for task in TASKS:
         task_state = state["tasks"].get(task) or {}
         verification = task_state.get("verification") or {}
-        if not verification.get("competition_verified"):
+        if not _report_verified(verification):
             reasons.append(
-                f"{task}: competition_verified is false "
+                f"{task}: competition_verified is false or the report has no "
+                f"explicit_json_pass; reverify "
                 f"({verification.get('status') or 'not run'})"
             )
             continue
@@ -1248,9 +1260,33 @@ def _locate_dataset(data_dir: Path, repo_root: Path) -> dict:
     return primary
 
 
+def _report_verified(verification: dict | None) -> bool:
+    """Trust a stored/fresh verification report only with explicit_json_pass.
+
+    Reports persisted before the salt/fail-closed fix carry only the legacy
+    ``competition_verified`` boolean (set from exit 0). They must be
+    reverified, so the strict marker is required as well.
+    """
+
+    verification = verification or {}
+    return bool(
+        verification.get("competition_verified")
+        and verification.get("explicit_json_pass") is True
+    )
+
+
+def _report_cost_trusted(verification: dict | None) -> bool:
+    verification = verification or {}
+    return bool(
+        _report_verified(verification) and verification.get("cost_authoritative")
+    )
+
+
 def _refresh_verification_summary(state: dict) -> None:
     verified_flags = [
-        bool((state["tasks"].get(name) or {}).get("competition_verified")) for name in TASKS
+        bool((state["tasks"].get(name) or {}).get("competition_verified"))
+        and _report_verified((state["tasks"].get(name) or {}).get("verification"))
+        for name in TASKS
     ]
     state["verification"] = {
         "status": "pass" if all(verified_flags) else "blocked",
@@ -1313,7 +1349,7 @@ def _ensure_authoritative_baseline(
     verify_timeout_s: int | None,
 ) -> tuple[dict, Path]:
     verification = (state["tasks"].get(task) or {}).get("verification") or {}
-    if verification.get("competition_verified") and verification.get("cost_authoritative"):
+    if _report_cost_trusted(verification):
         return state, run_dir
     remaining = deadline - time.monotonic()
     if remaining <= 1:
@@ -1324,6 +1360,7 @@ def _ensure_authoritative_baseline(
         runs_root,
         task,
         seed=state.get("seed") or REFERENCE_SEED,
+        salt=state.get("salt") or "",
         timeout_s=timeout,
     )
     return _load(repo_root, runs_root)
@@ -1367,7 +1404,7 @@ def _proposal_path(run_dir: Path, task: str, index: int, source: Path) -> Path:
 
 
 def _score_improved(previous: float, report: dict) -> bool:
-    if not report.get("competition_verified") or not report.get("cost_authoritative"):
+    if not _report_cost_trusted(report):
         return False
     new = report.get("parsed_cost")
     if isinstance(new, bool) or not isinstance(new, (int, float)):
@@ -1502,7 +1539,10 @@ def _candidate_artifact(state: dict, task: str) -> Path | None:
 
 def _cost_one(artifact: dict) -> dict:
     verification = artifact.get("verification") or {}
-    if verification.get("cost_authoritative") and verification.get("parsed_cost") is not None:
+    if (
+        _report_cost_trusted(verification)
+        and verification.get("parsed_cost") is not None
+    ):
         return {
             "role": artifact.get("role"),
             "leaderboard_score": None,

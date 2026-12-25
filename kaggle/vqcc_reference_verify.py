@@ -38,7 +38,16 @@ from vqcc.orchestrator import TASKS  # noqa: E402
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-root", type=Path, default=None)
-    parser.add_argument("--seed", default=REFERENCE_SEED)
+    parser.add_argument(
+        "--seed",
+        default=REFERENCE_SEED,
+        help="DEPRECATED, record-only: not forwarded to the official verifier. Use --salt.",
+    )
+    parser.add_argument(
+        "--salt",
+        default="",
+        help="forwarded as --salt to the official verifier when non-empty",
+    )
     parser.add_argument("--log-dir", type=Path, default=Path("/kaggle/working/reference-verification"))
     parser.add_argument("--timeout", type=int, default=None)
     args = parser.parse_args(argv)
@@ -58,6 +67,7 @@ def main(argv: list[str] | None = None) -> int:
             root=root,
             task=task,
             seed=args.seed,
+            salt=args.salt,
             timeout_s=args.timeout,
             log_dir=args.log_dir,
         )
