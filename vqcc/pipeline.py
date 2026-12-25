@@ -34,8 +34,9 @@ SEED_HELP = (
     "official verifier. Use --salt."
 )
 SALT_HELP = (
-    "forwarded to the official verifier as --salt when non-empty "
-    "(default: the official empty salt)"
+    "stored as the run salt and forwarded to the official verifier as --salt when "
+    'non-empty; --salt "" selects the official empty salt '
+    "(omitted: keep the run salt, initially empty)"
 )
 
 
@@ -56,6 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="write a zip only after all three official verifiers pass",
     )
+    prep.add_argument("--salt", default=None, help=SALT_HELP)
     prep.set_defaults(func=_prepare)
 
     sub.add_parser("check-data", parents=[common]).set_defaults(func=_check)
@@ -65,12 +67,12 @@ def main(argv: list[str] | None = None) -> int:
     adapt.set_defaults(func=_adapt)
 
     allv = sub.add_parser("verify", parents=[common])
-    allv.add_argument("--salt", default="", help=SALT_HELP)
+    allv.add_argument("--salt", default=None, help=SALT_HELP)
     allv.set_defaults(func=_verify)
     one = sub.add_parser("verify-official", parents=[common])
     one.add_argument("--task", required=True)
     one.add_argument("--seed", default=None, help=SEED_HELP)
-    one.add_argument("--salt", default="", help=SALT_HELP)
+    one.add_argument("--salt", default=None, help=SALT_HELP)
     one.add_argument("--timeout", type=int, default=None)
     one.set_defaults(func=_verify_one)
     opt = sub.add_parser("optimize", parents=[common])
@@ -130,6 +132,7 @@ def _prepare(args: argparse.Namespace) -> dict:
         args.data_dir,
         seed=args.seed,
         package_when_verified=args.package_when_verified,
+        salt=args.salt,
     )
 
 
@@ -142,7 +145,7 @@ def _adapt(args: argparse.Namespace) -> dict:
 
 
 def _verify(args: argparse.Namespace) -> dict:
-    return verify(args.repo_root, args.runs_root, salt=args.salt or None)
+    return verify(args.repo_root, args.runs_root, salt=args.salt)
 
 
 def _verify_one(args: argparse.Namespace) -> dict:
@@ -152,7 +155,7 @@ def _verify_one(args: argparse.Namespace) -> dict:
         args.task,
         seed=args.seed,
         timeout_s=args.timeout,
-        salt=args.salt or None,
+        salt=args.salt,
     )
 
 

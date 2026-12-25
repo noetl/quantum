@@ -350,7 +350,7 @@ class SaltCliAndLegacyGateTests(unittest.TestCase):
             self.assertEqual(salted["seed"], "20261108")
             plain = _cli(
                 ["verify-official", "--task", "dqi", "--timeout", "10",
-                 "--seed", "20261108", *base]
+                 "--seed", "20261108", "--salt", "", *base]
             )
             self.assertEqual(plain["command"][3:], [])
             # Salt also threads through the all-tasks verify subcommand.
@@ -399,6 +399,100 @@ class SaltCliAndLegacyGateTests(unittest.TestCase):
         self.assertFalse(_cost_one({"role": "x", "verification": legacy})["cost_authoritative"])
         legacy["explicit_json_pass"] = True
         self.assertTrue(_cost_one({"role": "x", "verification": legacy})["cost_authoritative"])
+
+
+class SaltPersistenceAndRecordTests(unittest.TestCase):
+    # Passes every call, appends its extra argv to argv.log beside the dataset,
+    # and scores proposals below the baseline.
+    _RECORDING = textwrap.dedent(
+        """\
+        import json, sys
+        from pathlib import Path
+        log = Path(__file__).resolve().parents[2].parent / "argv.log"
+        proposal = "proposals" in sys.argv[1]
+        with log.open("a") as handle:
+            handle.write(json.dumps([proposal, sys.argv[2:]]) + "\\n")
+        print(json.dumps({"status": "PASS", "score": 40 if proposal else 100}))
+        """
+    )
+
+    def _start(self, tmp: str):
+        root = Path(tmp) / "dataset"
+        runs = Path(tmp) / "runs"
+        _official_tree(root, self._RECORDING, fixture=False)
+        base = ["--repo-root", str(ROOT), "--runs-root", str(runs)]
+        _cli(["prepare", "--mode", "competition", "--data-dir", str(root), *base])
+        return runs, base
+
+    @staticmethod
+    def _state(runs: Path) -> tuple[Path, dict]:
+        (path,) = runs.glob("*/state.json")
+        return path, json.loads(path.read_text(encoding="utf-8"))
+
+    def test_optimize_forwards_the_stored_salt(self) -> None:
+        import tempfile
+
+        try:
+            import kickmix
+        except ImportError:
+            self.skipTest("kickmix is not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            runs, base = self._start(tmp)
+            source = Path(tmp) / "dataset" / "sample_submission" / "invsqrt.kmb"
+            kickmix.Circuit("X q0\nX q5\nX q5\n").to_file(str(source), format="kmb")
+            _cli(["adapt", "--task", "invsqrt", *base])
+            verify = ["verify-official", "--task", "invsqrt", "--timeout", "10", *base]
+            # Baseline report at the empty salt, then the run salt moves to s1.
+            _cli(verify)
+            _cli(["verify-official", "--task", "dqi", "--timeout", "10", "--salt", "s1", *base])
+            self.assertEqual(self._state(runs)[1]["salt"], "s1")
+            log = Path(tmp) / "argv.log"
+            log.unlink()
+            outcome = _cli(
+                ["optimize", "--task", "invsqrt", "--time-budget-s", "30",
+                 "--verify-timeout", "10", *base]
+            )
+            self.assertEqual(outcome["status"], "accepted", outcome)
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+            # The stale baseline is reverified, then the proposal; both salted.
+            self.assertEqual(
+                calls, [[False, ["--salt", "s1"]], [True, ["--salt", "s1"]]]
+            )
+            # Omitted keeps the stored salt; an explicit empty one replaces it.
+            self.assertEqual(_cli(verify)["command"][3:], ["--salt", "s1"])
+            self.assertEqual(_cli([*verify, "--salt", ""])["command"][3:], [])
+            self.assertEqual(self._state(runs)[1]["salt"], "")
+
+    def test_record_does_not_trust_legacy_verified_flags(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runs, base = self._start(tmp)
+            _cli(["verify", *base])
+            _cli(["cost", *base])
+            _cli(["package", *base])
+            fresh = _cli(["record", *base])
+            self.assertEqual(fresh["verification_status"], "pass")
+            self.assertEqual(fresh["package_status"], "verified_not_packaged")
+            path, state = self._state(runs)
+            for task_state in state["tasks"].values():
+                task_state["verification"].pop("explicit_json_pass")
+                task_state["optimization"] = {
+                    "attempts": [{"competition_verified": True, "cost_authoritative": True}]
+                }
+                self.assertTrue(task_state["competition_verified"])
+            self.assertEqual(state["verification"]["status"], "pass")
+            path.write_text(json.dumps(state), encoding="utf-8")
+            recorded = _cli(["record", *base])
+            self.assertEqual(recorded["verification_status"], "blocked")
+            self.assertEqual(recorded["package_status"], "unverified")
+            for task in ("invsqrt", "dqi", "dfthcsos"):
+                summary = recorded["tasks"][task]
+                self.assertFalse(summary["competition_verified"], summary)
+                self.assertFalse(summary["cost_authoritative"], summary)
+                attempt = summary["optimization"]["attempts"][0]
+                self.assertFalse(attempt["competition_verified"])
+                self.assertFalse(attempt["cost_authoritative"])
 
 
 def _cli(argv: list[str]) -> dict:
