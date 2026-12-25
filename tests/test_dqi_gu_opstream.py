@@ -31,9 +31,9 @@ The gu decoder deliberately measures (HMR) words that sit on the physical S_hi q
 The refined invariant implemented here
 --------------------------------------
 Every qubit carries a provenance tag ``(mask, origin)``: mask bit 1 = "holds S[0..34] (Omega)
-data", bit 2 = "holds S[35..69] (S_hi) lineage"; ``origin`` = the set of physical S_hi word ids
-whose data may sit in the qubit.  Initially a physical S qubit of word i < 35 has bit 1, i >= 35
-has bit 2 and origin {i}.  Provenance moves only through SWAP (exchange) and CSWAP (conservative
+data", bit 2 = "holds S[35..69] (S_hi) lineage"; ``origin`` = the set of ``(physical S_hi word
+id, bit position)`` pairs whose data may sit in the qubit (bit-level lineage).  Initially a physical
+S qubit of word i < 35 has bit 1, i >= 35 has bit 2 and, for qubit k of word i, origin {(i, k)}.  Provenance moves only through SWAP (exchange) and CSWAP (conservative
 union into both targets); an HMR or R leaves the qubit clean.  A CSWAP is *undone* (tags restored
 exactly) only when it is the exact inverse of the most recent controlled swap of both targets:
 same control qubit, same target pair, no intervening HMR/R/SWAP on either target (those drop the
@@ -78,9 +78,19 @@ On a match both targets get their pre-forward tags back.  Soundness (the within-
 the forward control (the premise), the pair of swaps is the identity on every execution branch, and
 between them tokens only move through records that are themselves matched in mirrored order, or are
 erased by HMR / R, so each qubit holds either its pre-forward lineage or none.  Restoring the
-pre-forward tag over-approximates that.  The ONE premise the scan does not check is "the reverse
+pre-forward tag over-approximates that.  The ONE premise the scan cannot prove is "the reverse
 round's control equals the forward round's" (Euclid reversibility: ``w`` is a function of the same
-ring state; simulation-checked elsewhere, like the bilinear identity).  A forward round with no
+ring state, re-derived by ``_w_from_vf0``; simulation-checked elsewhere, like the bilinear
+identity).  It is guarded structurally instead: the restore is REFUSED (the conservative union
+stays and is reported) unless BOTH the forward and the reverse control have the protocol's shape
+since the qubit was last clean (HMR / R / never used): exactly one unconditioned CX / CCX write (the
+derivation), an even number of X toggles (``_push`` brackets the control by ``X ... X``), and no
+SWAP / CSWAP-target / NEG / conditional write.  The real stream has no CX/CCX/X/NEG/HMR/R/SWAP on
+the control between its derivation and the ring swap other than the balanced X pairs, so every
+deviation Codex listed (X, NEG, an extra CX/CCX write, HMR, R, SWAP, CSWAP target) is caught
+(``test_ring_control_history_is_checked``).  What stays a premise: that the single derivation write
+computes the same function in both rounds (a CX from a different source qubit is not detected).
+Unmatched round-symbolic records at ``evaluator_rev`` / the end of the stream are violations.  A forward round with no
 reverse partner, a different pairing or order, or an intervening foreign swap still leaves the
 union and is reported at the first uncorrected HMR / ``evaluator_rev``.
 
@@ -97,12 +107,17 @@ Rules:
    (a) inside the window after ``@exit:evaluator`` (S_hi proven zeroed by the evaluator, the
    ring words are scratch) and before ``@enter:evaluator_rev`` (which restores S_hi), and
    (b) it belongs to a *whole-word fix-up group*: exactly ``word_size`` (12) consecutive S-origin
-   HMRs on distinct qubits with distinct outcome bits that form one word (their provenance
-   origins share a physical S_hi word, which covers S_hi lineage that moved into an ancilla
-   word by SWAP / CSWAP), immediately followed by ``@enter:gf_phase_by_product``; inside that
+   HMRs on distinct qubits with distinct outcome bits (never an E bit) that form one word: some
+   physical S_hi word w whose ``word_size`` DISTINCT bit positions can be assigned one-to-one to
+   the group's qubits through their bit-level lineage (a perfect matching; this covers S_hi
+   lineage that moved into an ancilla word by SWAP / CSWAP, and is invariant under within-word
+   permutations), immediately followed by ``@enter:gf_phase_by_product`` (ANY other INFO_TAG,
+   including a balanced exit or an unrecognised tag, in between is a violation; evaluator
+   boundaries inside an open fix-up or with a pending group are violations); inside that
    block every outcome bit must be read by a phase operation (CZ / Z, op-level condition or
-   ``PUSH_CONDITION`` scope) before its ``@exit``, and no non-phase operation may be conditioned
-   on an outcome bit.  Soundness argument: inside the window the word equals a bilinear product
+   ``PUSH_CONDITION`` scope) before its ``@exit``, no phase operand may be one of the group's own
+   measured qubits, and no non-phase operation may be conditioned on an outcome bit anywhere in
+   the block (also after all bits were discharged).  Soundness argument: inside the window the word equals a bilinear product
    of words that stay live, so the HMR outcome's phase kickback is exactly corrected by the CZ
    fix-up; without the fix-up (or outside the window, where the qubit still holds syndrome
    data) the outcome would leave a random phase on the syndrome.
@@ -113,7 +128,8 @@ Rules:
    received S content by SWAP/CSWAP and still holds it is subject to rules 1-2 instead.
 5. At ``@enter:evaluator_rev`` and at the end of the stream no non-S qubit may still carry S
    provenance (an un-zeroed ancilla holding S data); S_hi provenance is re-established on the
-   physical S_hi qubits when evaluator_rev restores them (a stray Omega tag there is a violation).
+   physical S_hi qubits when evaluator_rev restores them (a stray Omega tag there is a violation,
+   and every physical Omega qubit must carry exactly the Omega tag, no S_hi lineage).
 6. Every classical condition reads an E bit or a bit written earlier by HMR / BIT_*.
 7. Only the ALLOWED op set occurs.
 8. INFO_TAG marks form a balanced state machine: exits close the top of the mark stack, the stack
@@ -124,7 +140,9 @@ What this does not prove: that the S_hi words are actually zero or that the bili
 holds (those are simulation-checked elsewhere); it checks that every measurement of S-origin
 content happens only where, and with the correction, that argument requires.  A CZ/Z in the
 fix-up block that reads the outcome bits is accepted without checking its *operands* are the
-right product words.
+right product words (only that they are not the measured qubits themselves).  Bit labels are exact
+through SWAP / CSWAP; after a round-symbolic restore they are exact only up to a within-word
+permutation, which the set-level word-cover check is invariant to.
 
 Known limitation (documented by ``test_cx_lineage_is_not_tracked``): provenance is NOT tracked
 through CX / CCX.  S content copied or computed into an ancilla by CX/CCX leaves that ancilla
@@ -136,6 +154,7 @@ layout: CSWAP stores the control first, then the two swapped qubits.
 
 from __future__ import annotations
 
+import gc
 import os
 import re
 import tempfile
@@ -183,12 +202,20 @@ class _Rec:
     round key of a *round-symbolic* record (forward CSWAP inside a round mark, see
     ``round_marks``); ``batch`` the id of the run of CSWAPs (same control) it belongs to."""
     __slots__ = ("ctl", "a", "b", "pre_a", "pre_b", "post_a", "post_b", "ver", "valid",
-                 "sym", "batch")
+                 "sym", "batch", "ctl_ok", "ppa", "ppb")
 
-    def __init__(self, ctl, a, b, pre_a, pre_b, post_a, post_b, ver, sym=None, batch=0):
+    def __init__(self, ctl, a, b, pre_a, pre_b, post_a, post_b, ver, sym=None, batch=0,
+                 ctl_ok=False):
         self.ctl, self.a, self.b, self.pre_a, self.pre_b = ctl, a, b, pre_a, pre_b
         self.post_a, self.post_b, self.ver, self.valid = post_a, post_b, ver, True
-        self.sym, self.batch = sym, batch
+        self.sym, self.batch, self.ctl_ok = sym, batch, ctl_ok
+        self.ppa, self.ppb = _proj(pre_a), _proj(pre_b)     # word-level pre-forward tags
+
+
+def _proj(t):
+    """Word-level projection of a tag (bit positions erased): within-word bit permutations (SWAPs)
+    exchange tags that differ only in the bit index."""
+    return None if t is None else (t[0], frozenset(w for w, _ in t[1]))
 
 
 def _union(x, y):
@@ -212,21 +239,33 @@ class GuOpStreamScan:
         self.omega = frozenset(omega)
         self.hi_word = dict(hi) if isinstance(hi, dict) else {q: 0 for q in hi}
         self.hi = frozenset(self.hi_word)
+        # bit position of every physical S_hi qubit inside its word: order of appearance (the
+        # real circuit lists a register's qubits in bit order); only *distinctness* matters
+        self.hi_bit, seen = {}, {}
+        for q, w in self.hi_word.items():
+            self.hi_bit[q] = seen.get(w, 0)
+            seen[w] = self.hi_bit[q] + 1
         self.e_bits = frozenset(e_bits)
         self.require_window, self.max_listed = require_window, max_listed
         self.word_size = word_size
 
     def run(self, ops) -> ScanResult:
         omega, hi, hi_word, wsize = self.omega, self.hi, self.hi_word, self.word_size
+        hi_bit = self.hi_bit
+        # provenance origin = set of (physical S_hi word id, bit position) pairs
+        hi_origin = {q: frozenset(((w, hi_bit[q]),)) for q, w in hi_word.items()}
         written = set(self.e_bits)
         tags = {q: (OMEGA, frozenset()) for q in omega}
-        tags.update({q: (HI, frozenset((w,))) for q, w in hi_word.items()})
+        tags.update({q: (HI, hi_origin[q]) for q in hi_word})
         dirty = set()                    # qubits touched by something other than HMR/R since
         records = {}                     # qubit -> stack of CSWAP records
         ver = {}                         # qubit -> value-change counter (CSWAP control validity)
         stack, scope = [], []            # INFO_TAG mark stack / open PUSH_CONDITION bits
         group = []                       # [(qubit, bit, origin)] S-origin HMRs awaiting fix-up
         need, gbits = set(), frozenset() # outcome bits of the open fix-up not yet read / all
+        gqs = frozenset()                # qubits measured by the open fix-up's group
+        chist = {}                       # qubit -> [CX/CCX writes, X parity, tainted] since clean
+        track = self.round_marks is not None
         ev = 0                           # 0 none, 1 in evaluator, 2 window open, 3 evaluator_rev
         marks = dict(ev_enter=0, ev_exit=0, rev_enter=0, rev_exit=0)
         window = False
@@ -238,6 +277,7 @@ class GuOpStreamScan:
         sym_open = 0                     # valid round-symbolic records
         stats = dict(ops=0, hmr=0, resets=0, conds=0, swaps=0, cswaps=0, cswap_undos=0,
                      cswap_sym_undos=0, sym_open=0, sym_swap_kept=0, sym_swap_killed=0,
+                     sym_ctl_refused=0,
                      s_hmr_ops=0, s_hmr_lineage_only=0, s_hmr_by_block={}, s_hmr_qubits=set(),
                      s_hmr_groups=0, fixups=0, windows_opened=0)
         max_listed = self.max_listed
@@ -252,7 +292,7 @@ class GuOpStreamScan:
         def origin_of(q, tg):
             if tg is not None and tg[1]:
                 return tg[1]
-            return frozenset((hi_word[q],)) if q in hi else frozenset()
+            return hi_origin[q] if q in hi else frozenset()
 
         def kill(r):
             nonlocal sym_open
@@ -285,6 +325,52 @@ class GuOpStreamScan:
         def bump(q):
             ver[q] = ver.get(q, 0) + 1
 
+        def ch_taint(q):
+            if track:
+                chist.setdefault(q, [0, 0, False])[2] = True
+
+        def ch_write(q, tainted):
+            if track:
+                c = chist.setdefault(q, [0, 0, False])
+                c[0] += 1
+                if tainted:
+                    c[2] = True
+
+        def ctl_clean(q):
+            """Structural control-history token: since the qubit was last clean (HMR / R / never
+            used) it was written by exactly ONE unconditioned CX / CCX target (the derivation),
+            X-toggled an even number of times (the protocol's balanced ``X ... X`` pairs), and
+            never moved (SWAP / CSWAP target), NEG'd or written conditionally."""
+            c = chist.get(q)
+            return c is not None and c[0] == 1 and c[1] == 0 and not c[2]
+
+        def ctl_refuse():
+            stats["sym_ctl_refused"] += 1
+            return False
+
+        def covers_word(origins):
+            """True when for some physical S_hi word w the qubits can be assigned DISTINCT bit
+            positions 0..wsize-1 of w (a perfect matching qubit <-> bit over their (word, bit)
+            lineage): the group then holds one whole word's worth of distinct bits."""
+            cands = set()
+            for o in origins:
+                cands.update(w for w, _ in o)
+            for w in sorted(cands):
+                adj = [[kk for ww, kk in o if ww == w and kk < wsize] for o in origins]
+                match = {}
+
+                def aug(i, seen):
+                    for kk in adj[i]:
+                        if kk not in seen:
+                            seen.add(kk)
+                            if kk not in match or aug(match[kk], seen):
+                                match[kk] = i
+                                return True
+                    return False
+                if all(aug(i, set()) for i in range(len(adj))):
+                    return True
+            return False
+
         def check_group(k):
             """Validate the HMR group when the fix-up block opens; True if usable."""
             qs_ = [g[0] for g in group]
@@ -300,9 +386,9 @@ class GuOpStreamScan:
             if len(set(bs_)) != len(bs_):
                 bad(k, "fix-up group has duplicate outcome bits")
                 ok = False
-            common = frozenset.intersection(*(g[2] for g in group)) if group else frozenset()
-            if not common:
-                bad(k, "fix-up group qubits do not form a single word (no shared S_hi origin)")
+            if len(group) == wsize and not covers_word([g[2] for g in group]):
+                bad(k, "fix-up group qubits do not form a single word (no S_hi word whose "
+                       f"{wsize} distinct bit positions are all in their lineage)")
                 ok = False
             return ok
 
@@ -312,7 +398,7 @@ class GuOpStreamScan:
             out = []
             for r in records.get(q, ()):
                 if r.sym is not None and r.valid:
-                    mine, other = (r.pre_a, r.pre_b) if r.a == q else (r.pre_b, r.pre_a)
+                    mine, other = (r.ppa, r.ppb) if r.a == q else (r.ppb, r.ppa)
                     out.append((r.batch, mine, other))
             return tuple(out)
 
@@ -347,17 +433,22 @@ class GuOpStreamScan:
                 if isinstance(info, (bytes, bytearray)):
                     info = bytes(info).decode("utf-8", "replace")
                 m = _TAG.match((info or "").strip())
+                kind, nm = (m.group(1), m.group(2)) if m else (None, None)
+                # a pending group must be IMMEDIATELY followed by the fix-up entry: any other
+                # INFO_TAG (another block's enter, a balanced exit, an unrecognised tag) breaks it
+                if group and GF not in stack and not (kind == "enter" and nm == GF):
+                    bad(k, "S-origin HMR not followed by the gf_phase_by_product fix-up")
+                    group.clear()
+                if nm in ("evaluator", "evaluator_rev") and (GF in stack or group or need):
+                    bad(k, f"@{kind}:{nm} inside an open fix-up block / with a pending HMR group")
                 if not m:
                     continue
-                kind, nm = m.group(1), m.group(2)
                 if kind == "enter":
-                    if (group or need) and not GF in stack and nm != GF:
-                        bad(k, "S-origin HMR not followed by the gf_phase_by_product fix-up")
-                        group.clear()
                     if nm == GF and group and GF not in stack:
                         if check_group(k):
                             need, gbits = set(g[1] for g in group), frozenset(g[1] for g in group)
                             stats["s_hmr_groups"] += 1
+                        gqs = frozenset(g[0] for g in group)
                         group.clear()
                     stack.append(nm)
                     if rmarks:
@@ -375,16 +466,24 @@ class GuOpStreamScan:
                                    "(or repeated)")
                         ev = 3
                         window = False
+                        if sym_open:
+                            bad(k, f"{sym_open} unmatched round-symbolic ring-swap record(s) at "
+                                   "evaluator_rev (forward round without its reverse partner)")
                         for q, tg in tags.items():
                             if q not in omega and q not in hi:
                                 bad(k, f"qubit {q} still holds S provenance {tg[0]} at "
                                        "evaluator_rev (un-zeroed ancilla)")
+                        for q in omega:
+                            tg = tags.get(q)
+                            if tg is None or tg != (OMEGA, frozenset()):
+                                bad(k, f"Omega qubit {q} carries tag {tg} at evaluator_rev "
+                                       "(expected exactly Omega, no S_hi lineage)")
                         for q in hi:
                             tg = tags.get(q)
                             if tg is not None and tg[0] & OMEGA:
                                 bad(k, f"physical S_hi qubit {q} carries Omega provenance at "
                                        "evaluator_rev")
-                            tags[q] = (HI, frozenset((hi_word[q],)))
+                            tags[q] = (HI, hi_origin[q])
                 else:
                     if stack and stack[-1] == nm:
                         stack.pop()
@@ -401,7 +500,7 @@ class GuOpStreamScan:
                         if GF not in stack:
                             if need:
                                 bad(k, f"fix-up block never read outcome bits {sorted(need)}")
-                            need, gbits = set(), frozenset()
+                            need, gbits, gqs = set(), frozenset(), frozenset()
                     elif nm == "evaluator":
                         marks["ev_exit"] += 1
                         if ev == 1:
@@ -421,6 +520,10 @@ class GuOpStreamScan:
                 q, bit = qs[0], op.bits[0]
                 if eff:
                     bad(k, f"conditioned HMR (condition(s) {eff}) is not modelled")
+                if bit in self.e_bits:
+                    bad(k, f"HMR outcome bit {bit} overwrites an E input bit")
+                if track:
+                    chist.pop(q, None)
                 tg = tags.pop(q, None)
                 phys_hi = q in hi
                 s_origin = phys_hi or bool(tg and tg[0] & HI)
@@ -473,12 +576,16 @@ class GuOpStreamScan:
 
             if eff and name in PROV_OPS:
                 bad(k, f"conditioned {name} (condition(s) {eff}) is not modelled")
-            if need and eff:
-                if name in PHASE_OPS:
-                    need.difference_update(eff)
-                elif gbits.intersection(eff):
-                    bad(k, f"non-phase {name} conditioned on a fix-up outcome bit "
-                           f"{sorted(gbits.intersection(eff))}")
+            if gbits:                        # inside an open fix-up block (even once all discharged)
+                if eff:
+                    if name in PHASE_OPS:
+                        need.difference_update(eff)
+                    elif gbits.intersection(eff):
+                        bad(k, f"non-phase {name} conditioned on a fix-up outcome bit "
+                               f"{sorted(gbits.intersection(eff))}")
+                if name in PHASE_OPS and gqs.intersection(qs):
+                    bad(k, f"fix-up {name} operand {sorted(gqs.intersection(qs))} is one of the "
+                           "group's own measured qubits (no-op correction)")
 
             if name == "R":
                 stats["resets"] += 1
@@ -493,12 +600,15 @@ class GuOpStreamScan:
                 dirty.discard(q)
                 drop_records(q, keep_sym=True)
                 bump(q)
+                if track:
+                    chist.pop(q, None)
                 continue
 
             dirty.update(qs)
             if name == "CSWAP":
                 stats["cswaps"] += 1
                 ctl, a, b = qs
+                ctl_ok = ctl_clean(ctl) if track else False
                 sa, sb = records.get(a), records.get(b)
                 r = sa[-1] if sa and sb and sa[-1] is sb[-1] else None
                 sig = (ctl, cur_sym)
@@ -518,7 +628,8 @@ class GuOpStreamScan:
                 elif (cur_sym is not None and cur_sym[0] == "rev" and r is not None and r.valid
                         and r.sym == cur_sym[1] and ctl not in (a, b) and {r.a, r.b} == {a, b}
                         and rev_map.get(batch_id, r.batch) == r.batch
-                        and fwd_map.get(r.batch, batch_id) == batch_id):
+                        and fwd_map.get(r.batch, batch_id) == batch_id
+                        and (ctl_ok and r.ctl_ok or ctl_refuse())):
                     # round-symbolic undo: the reverse round re-derives its control, so it is
                     # matched by round key, run and pair, not by control qubit / version.
                     rev_map[batch_id], fwd_map[r.batch] = r.batch, batch_id
@@ -535,13 +646,15 @@ class GuOpStreamScan:
                     for q in (a, b):
                         set_tag(q, u)
                     sym = cur_sym[1] if cur_sym is not None and cur_sym[0] == "fwd" else None
-                    rec = _Rec(ctl, a, b, ta, tb, u, u, ver.get(ctl, 0), sym, batch_id)
+                    rec = _Rec(ctl, a, b, ta, tb, u, u, ver.get(ctl, 0), sym, batch_id, ctl_ok)
                     if sym is not None:
                         sym_open += 1
                     records.setdefault(a, []).append(rec)
                     records.setdefault(b, []).append(rec)
                 bump(a)
                 bump(b)
+                ch_taint(a)
+                ch_taint(b)
                 continue
 
             # everything below changes provenance records or a CSWAP control's value
@@ -559,7 +672,7 @@ class GuOpStreamScan:
                 drop_records(a, keep_sym=True, nonsym_only=True)
                 drop_records(b, keep_sym=True, nonsym_only=True)
                 if ta is not None or tb is not None:
-                    if ta == tb and sym_sig(a) == sym_sig(b) and not partners(a, b):
+                    if _proj(ta) == _proj(tb) and sym_sig(a) == sym_sig(b) and not partners(a, b):
                         stats["sym_swap_kept"] += 1
                     else:
                         for q_ in (a, b):
@@ -573,12 +686,26 @@ class GuOpStreamScan:
             if name in _VALUE_MUTATORS:
                 for q in qs:
                     bump(q)
+                if track:
+                    if name == "X":
+                        c_ = chist.setdefault(qs[0], [0, 0, False])
+                        c_[1] ^= 1
+                        if eff:
+                            c_[2] = True
+                    else:                    # NEG / SWAP: value moved or altered
+                        for q in qs:
+                            ch_taint(q)
             elif name == "CX":
                 bump(qs[1])
+                ch_write(qs[1], bool(eff))
             elif name == "CCX":
                 bump(qs[2])
+                ch_write(qs[2], bool(eff))
 
         stats["sym_open"] = sym_open
+        if sym_open:
+            bad(-1, f"{sym_open} unmatched round-symbolic ring-swap record(s) at the end of the "
+                    "stream (forward round without its reverse partner)")
         if group or need:
             bad(-1, f"stream ended with unfixed S-origin HMR bits "
                     f"{sorted(set(g[1] for g in group) | need)}")
@@ -618,6 +745,7 @@ OM = (0, 1)                                # synthetic S[0..34] qubits
 WA, WB = (20, 21, 22), (23, 24, 25)        # two synthetic S_hi words (ids 0 and 1)
 HI_MAP = {**{q: 0 for q in WA}, **{q: 1 for q in WB}}
 ANC, ANC2, ANC3, CTL, CTL2 = 10, 11, 12, 13, 14
+FQ1, FQ2 = 16, 17                          # fix-up CZ operands (the live product words)
 E = (100, 101)
 BA, BB = (200, 201, 202), (203, 204, 205)  # outcome bits
 
@@ -634,7 +762,7 @@ def hmr_word(word, bits):
 
 def gf(bits, name="CZ"):
     """The fix-up block: one phase op per outcome bit (op-level conditions)."""
-    return ([tag("enter", GF)] + [op(name, ANC, ANC2, cond=b) for b in bits]
+    return ([tag("enter", GF)] + [op(name, FQ1, FQ2, cond=b) for b in bits]
             + [tag("exit", GF)])
 
 
@@ -747,8 +875,10 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
         self.assertViolation(scan(late), "outside the evaluator window")
 
     def test_c_hmr_without_fixup(self):
-        self.assertViolation(scan(stream(hmr_word(WA, BA) + [op("CX", ANC, ANC2)])), "fix-up")
-        self.assertViolation(scan(stream(hmr_word(WA, BA) + [tag("enter", "other")])), "fix-up")
+        self.assertViolation(scan(stream(hmr_word(WA, BA) + [op("CX", ANC, ANC2)])),
+                             "between an S-origin HMR and its")
+        self.assertViolation(scan(stream(hmr_word(WA, BA) + [tag("enter", "other")])),
+                             "not followed by")
         # the fix-up block exists but never reads the outcome bits / reads only some of them
         self.assertViolation(scan(stream(fixed_word(WA, BA, read=False))), "never read")
         partial = hmr_word(WA, BA) + gf(BA[:2])
@@ -791,7 +921,7 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
         self.assertViolation(res, "outside the evaluator window")
         # ... or inside the window without a fix-up
         self.assertViolation(scan(stream([op("SWAP", WA[0], ANC), op("HMR", ANC, bit=200),
-                                          op("CX", ANC2, ANC2)])), "fix-up")
+                                          op("CX", ANC2, ANC2)])), "between an S-origin HMR and its")
         # ... via a controlled swap (conservative union into both targets)
         self.assertViolation(scan([op("CSWAP", CTL, WA[0], ANC), op("HMR", ANC, bit=200)]),
                              "outside the evaluator window")
@@ -814,13 +944,13 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
         res.assert_clean()
         self.assertEqual(res.stats["cswap_undos"], 1)
         kept = stream(fwd + [op("HMR", ANC, bit=200)])
-        self.assertViolation(scan(kept), "fix-up")
+        self.assertViolation(scan(kept), "not followed by")
 
     def test_d_cswap_undo_needs_same_control(self):
         res = scan(stream([op("CSWAP", CTL2, WA[0], ANC), op("CSWAP", CTL, WA[0], ANC),
                            op("HMR", ANC, bit=200)]))
         self.assertEqual(res.stats["cswap_undos"], 0)
-        self.assertViolation(res, "fix-up")
+        self.assertViolation(res, "not followed by")
 
     def test_d_cswap_undo_stale_records(self):
         fwd = op("CSWAP", CTL, WA[0], ANC)
@@ -832,11 +962,11 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
         res = scan(stream([fwd] + fixed_word(WA, BA) + [fwd, op("CX", ANC2, ANC),
                                                         op("HMR", ANC, bit=210)]))
         self.assertEqual(res.stats["cswap_undos"], 0)
-        self.assertViolation(res, "fix-up")
+        self.assertViolation(res, "not followed by")
         # intervening R / dirtied control: no undo either
         res = scan(stream([fwd, op("CX", ANC2, CTL), fwd, op("HMR", ANC, bit=200)]))
         self.assertEqual(res.stats["cswap_undos"], 0)
-        self.assertViolation(res, "fix-up")
+        self.assertViolation(res, "not followed by")
         res = scan(stream([fwd, op("HMR", CTL, bit=210), fwd, op("HMR", ANC, bit=200)]))
         self.assertEqual(res.stats["cswap_undos"], 0)
         # the control used only as a CX/CCX *control* does not invalidate the undo
@@ -848,15 +978,16 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
 
     # ---- round-symbolic ring swaps (reverse round re-derives its control) ----
 
-    def _ring(self, key_f="0", key_r="0", ctl_f=CTL, ctl_r=CTL2, pairs_r=None, mid=(), tail=None):
+    def _ring(self, key_f="0", key_r="0", ctl_f=CTL, ctl_r=CTL2, pairs_r=None, mid=(), tail=None,
+              fctl=(), rctl=()):
         """fwd round swap WA<->(ANC..ANC3) ; clean WA ; mid ; rev round swap ; uncorrected HMR of
         the ancilla word (free_zero_words)."""
         pf = list(zip(WA, (ANC, ANC2, ANC3)))
         pr = pf if pairs_r is None else pairs_r
-        body = ([tag("enter", f"r_fwd_{key_f}"), op("CX", ANC, ctl_f)]
+        body = ([tag("enter", f"r_fwd_{key_f}"), op("CX", ANC, ctl_f)] + list(fctl)
                 + [op("CSWAP", ctl_f, a, b) for a, b in pf] + [tag("exit", f"r_fwd_{key_f}")]
                 + fixed_word(WA, BA) + list(mid)
-                + [tag("enter", f"r_rev_{key_r}"), op("CX", ANC, ctl_r)]
+                + [tag("enter", f"r_rev_{key_r}"), op("CX", ANC, ctl_r)] + list(rctl)
                 + [op("CSWAP", ctl_r, a, b) for a, b in pr] + [tag("exit", f"r_rev_{key_r}")]
                 + (tail if tail is not None else hmr_word((ANC, ANC2, ANC3), (210, 211, 212))))
         return body
@@ -868,10 +999,11 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
         res.assert_clean()
         self.assertEqual(res.stats["cswap_sym_undos"], 3)
         self.assertEqual(res.stats["sym_open"], 0)
+        self.assertEqual(res.stats["sym_ctl_refused"], 0)
         # off by default: the strict undo cannot match a re-derived control (the ef6d21d failure)
         res = scan(stream(self._ring()), round_marks=None)
         self.assertEqual(res.stats["cswap_sym_undos"], 0)
-        self.assertViolation(res, "fix-up")
+        self.assertViolation(res, "not followed by")
         # an untagged-untagged SWAP (finalize's rescale) keeps the record
         res = scan(stream(self._ring(mid=[op("SWAP", WA[0], 30)])), round_marks=self.RM)
         res.assert_clean()
@@ -881,7 +1013,7 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
         def bad(**kw):
             res = scan(stream(self._ring(**kw)), round_marks=self.RM)
             self.assertEqual(res.stats["cswap_sym_undos"] < 3, True, kw)
-            self.assertViolation(res, "fix-up")
+            self.assertViolation(res, "not followed by")
             return res
         bad(key_r="1")                                          # other round key
         bad(pairs_r=[(WA[0], ANC), (WA[1], ANC3), (WA[2], ANC2)])   # different pairing
@@ -901,7 +1033,7 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
         body = [o if o.info != b"@exit:r_rev_0" else tag("exit", "r_fwd_1") for o in body]
         res = scan(stream(body), round_marks=self.RM)
         self.assertEqual(res.stats["cswap_sym_undos"], 0)
-        self.assertViolation(res, "fix-up")
+        self.assertViolation(res, "not followed by")
 
     def _ring_split(self):
         """reverse run split by a foreign op between its CSWAPs (not one run)."""
@@ -924,10 +1056,10 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
                + [tag("exit", "r_rev_0")] + hmr_word(X3, (210, 211, 212)))
         res = scan(stream(two), round_marks=self.RM)
         self.assertLess(res.stats["cswap_sym_undos"], 3)
-        self.assertViolation(res, "fix-up")
+        self.assertViolation(res, "not followed by")
         selfctl = self._ring(pairs_r=[(WA[0], ANC), (WA[1], ANC2), (WA[2], ANC3)], ctl_r=ANC)
         res = scan(stream(selfctl), round_marks=self.RM)
-        self.assertEqual(res.stats["cswap_sym_undos"], 2)
+        self.assertLessEqual(res.stats["cswap_sym_undos"], 2)   # control-is-target guard + history
         self.assertFalse(res.ok)
 
     def test_round_symbolic_lifo_rounds(self):
@@ -943,14 +1075,133 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
         p0 = list(zip(WA, X3))
         p1 = list(zip(WA, X3[1:] + X3[:1]))
         tail = hmr_word(X3, (210, 211, 212))
-        ok = fwd(0, CTL, p0) + fwd(1, CTL2, p1) + rev(1, CTL, p1) + rev(0, CTL2, p0) + tail
+        ok = fwd(0, CTL, p0) + fwd(1, CTL2, p1) + rev(1, 15, p1) + rev(0, 18, p0) + tail
         res = scan(stream(ok), round_marks=self.RM, require_window=True)
         res.assert_clean()
         self.assertEqual(res.stats["cswap_sym_undos"], 6)
-        wrong = fwd(0, CTL, p0) + fwd(1, CTL2, p1) + rev(0, CTL, p0) + rev(1, CTL2, p1) + tail
+        wrong = fwd(0, CTL, p0) + fwd(1, CTL2, p1) + rev(0, 15, p0) + rev(1, 18, p1) + tail
         res = scan(stream(wrong), round_marks=self.RM)
         self.assertEqual(res.stats["cswap_sym_undos"], 0)
         self.assertFalse(res.ok)
+
+    def test_ring_control_history_is_checked(self):
+        """The round-symbolic undo's one premise is 'reverse control == forward control'.  The scan
+        cannot prove that, but it requires each ring-swap control to have the protocol's shape:
+        exactly one unconditioned CX / CCX write since it was last clean, an even number of X
+        toggles, never moved / NEG'd / reset in between.  Any deviation refuses the restore."""
+        # positive: balanced X pair, use as CX / CCX *control*, CZ / Z on it
+        good = [op("X", CTL2), op("X", CTL2), op("CX", CTL2, ANC2), op("CCX", CTL2, ANC2, ANC3),
+                op("CZ", CTL2, ANC2), op("Z", CTL2)]
+        res = scan(stream(self._ring(rctl=good, fctl=good[:3] + [op("X", CTL)] * 2)),
+                   round_marks=self.RM, require_window=True)
+        res.assert_clean()
+        self.assertEqual(res.stats["cswap_sym_undos"], 3)
+        self.assertEqual(res.stats["sym_ctl_refused"], 0)
+        e = E[0]
+        muts = {"X": [op("X", CTL2)], "X+X+X": [op("X", CTL2)] * 3,
+                "NEG": [op("NEG", CTL2)],
+                "CX target": [op("CX", ANC2, CTL2)], "CCX target": [op("CCX", ANC2, ANC3, CTL2)],
+                "conditioned CX target": [op("CX", ANC2, CTL2, cond=e)],
+                "conditioned X": [op("X", CTL2, cond=e), op("X", CTL2, cond=e)],
+                "HMR": [op("HMR", CTL2, bit=220)], "R": [op("R", CTL2)],
+                "SWAP": [op("SWAP", CTL2, 41), op("SWAP", CTL2, 41)],
+                "CSWAP target": [op("CSWAP", 15, CTL2, 41)]}
+        for nm, rctl in muts.items():
+            res = scan(stream(self._ring(rctl=rctl)), round_marks=self.RM)
+            self.assertFalse(res.ok, nm)
+            self.assertEqual(res.stats["cswap_sym_undos"], 0, nm)
+            self.assertEqual(res.stats["sym_ctl_refused"], 3, nm)
+            if nm != "R":                                    # (R on a dirty qubit is its own error)
+                self.assertViolation(res, "not followed by")
+        # the same deviations on the FORWARD control are refused as well
+        for nm, fctl in {"X": [op("X", CTL)], "CX target": [op("CX", ANC2, CTL)],
+                         "HMR": [op("HMR", CTL, bit=220)], "NEG": [op("NEG", CTL)]}.items():
+            res = scan(stream(self._ring(fctl=fctl)), round_marks=self.RM)
+            self.assertFalse(res.ok, nm)
+            self.assertEqual(res.stats["cswap_sym_undos"], 0, nm)
+            self.assertViolation(res, "not followed by")
+        # a control with no derivation at all (never written) is refused too
+        res = scan(stream(self._ring()[:1] + self._ring()[2:]), round_marks=self.RM)
+        self.assertEqual(res.stats["cswap_sym_undos"], 0)
+
+    def test_unmatched_symbolic_records_are_flagged(self):
+        """A forward round without its reverse partner is reported at evaluator_rev / stream end
+        (even when it only moved lineage between physical S_hi qubits)."""
+        fwd = [tag("enter", "r_fwd_0"), op("CX", ANC, CTL), op("CSWAP", CTL, WB[0], WA[0]),
+               tag("exit", "r_fwd_0")]
+        res = scan(stream(fwd), round_marks=self.RM)
+        self.assertEqual(res.stats["sym_open"], 1)
+        self.assertViolation(res, "unmatched round-symbolic")
+        res = scan(fwd, round_marks=self.RM)                 # no window: reported at the end
+        self.assertViolation(res, "unmatched round-symbolic")
+
+    def test_group_needs_distinct_bits_of_one_word(self):
+        """Bit-level lineage: a whole-word group holds W DISTINCT bit positions of one word."""
+        three = (ANC, ANC2, ANC3)
+        # Codex probe: one source bit CSWAPped into three ancillas, then the three are HMR'd
+        rep = [op("CSWAP", CTL, WA[0], a) for a in three]
+        self.assertViolation(scan(stream(rep + fixed_word(three, BA))), "single word")
+        # Claude probe: bit 0 of two different words + one more bit of one of them
+        mix = [op("CSWAP", CTL, WA[0], WB[0])]
+        self.assertViolation(scan(stream(mix + fixed_word((WA[0], WB[0], WA[1]), BA))),
+                             "single word")
+        # three different words / words' bits, still not one word
+        self.assertViolation(scan(stream(fixed_word((WA[0], WB[1], WA[2]), BA))), "single word")
+        # positives: a within-word bit permutation, bits moved to ancillas by SWAP and CSWAP
+        perm = [op("SWAP", WA[0], WA[2]), op("SWAP", WA[0], WA[1])]
+        scan(stream(perm + fixed_word(WA, BA)), require_window=True).assert_clean()
+        moved = [op("SWAP", WB[i], three[i]) for i in range(W)]
+        scan(stream(moved + fixed_word(three, BA)), require_window=True).assert_clean()
+        cs = [op("CSWAP", CTL, WA[i], three[i]) for i in range(W)]      # union, still bits 0..2
+        scan(stream(cs + fixed_word(three, BA)), require_window=True).assert_clean()
+
+    def test_non_phase_use_of_outcome_bit_late_in_block(self):
+        """Once every outcome bit was discharged by phase ops, a conditioned non-phase op later in
+        the same fix-up block is still a violation."""
+        late = (hmr_word(WA, BA) + [tag("enter", GF)]
+                + [op("CZ", FQ1, FQ2, cond=b) for b in BA]
+                + [op("CX", FQ1, FQ2, cond=BA[0])] + [tag("exit", GF)])
+        self.assertViolation(scan(stream(late)), "non-phase CX")
+        scoped = (hmr_word(WA, BA) + [tag("enter", GF)]
+                  + [op("CZ", FQ1, FQ2, cond=b) for b in BA]
+                  + [op("PUSH_CONDITION", cond=BA[1]), op("X", FQ1), op("POP_CONDITION")]
+                  + [tag("exit", GF)])
+        self.assertViolation(scan(stream(scoped)), "non-phase X")
+
+    def test_infotag_adjacency_and_nesting(self):
+        ev, evx = tag("enter", "evaluator"), tag("exit", "evaluator")
+        rv, rvx = tag("enter", "evaluator_rev"), tag("exit", "evaluator_rev")
+        hm = hmr_word(WA, BA)
+        # a balanced exit / an unrecognised tag between the HMRs and the fix-up block
+        blk = [tag("enter", "blk")] + hm + [tag("exit", "blk")] + gf(BA)
+        self.assertViolation(scan([ev, evx] + blk + [rv, rvx]), "not followed by")
+        odd = _Op("INFO_TAG", (), (), None, b"hello")
+        self.assertViolation(scan([ev, evx] + hm + [odd] + gf(BA) + [rv, rvx]), "not followed by")
+        # the real thing (HMRs immediately followed by the GF entry) is fine
+        scan([ev, evx] + hm + gf(BA) + [rv, rvx], require_window=True).assert_clean()
+        # evaluator_rev / evaluator boundaries inside an open fix-up block or with a pending group
+        nested = (hm + [tag("enter", GF)] + [op("CZ", FQ1, FQ2, cond=b) for b in BA]
+                  + [rv, rvx, tag("exit", GF)])
+        self.assertViolation(scan([ev, evx] + nested, require_window=True), "inside an open fix-up")
+        self.assertViolation(scan([ev, evx] + hm + [rv, rvx], require_window=True),
+                             "not followed by")
+
+    def test_fixup_operands_and_outcome_bits(self):
+        # a fix-up CZ / Z whose operand is one of the group's own measured qubits is a no-op fix
+        for o in (op("CZ", WA[0], WA[1], cond=BA[0]), op("CZ", FQ1, WA[2], cond=BA[0]),
+                  op("Z", WA[1], cond=BA[0])):
+            blk = ([tag("enter", GF)] + [o] + [op("CZ", FQ1, FQ2, cond=b) for b in BA[1:]]
+                   + [tag("exit", GF)])
+            self.assertViolation(scan(stream(hmr_word(WA, BA) + blk)), "own measured qubits")
+        # an HMR outcome bit must not overwrite an E input bit
+        self.assertViolation(scan(stream(fixed_word(WA, (E[0], 201, 202)))), "overwrites an E")
+        self.assertViolation(scan(stream([op("HMR", ANC, bit=E[1])])), "overwrites an E")
+
+    def test_omega_qubits_carry_no_hi_lineage_at_evaluator_rev(self):
+        body = [op("SWAP", WA[0], ANC), op("CSWAP", CTL, OM[0], ANC)]
+        res = scan(stream(body))
+        self.assertViolation(res, "Omega qubit")
+        self.assertViolation(res, "un-zeroed ancilla")
 
     def test_euclid_ring_replay(self):
         """Tag-level replay of the real Euclid / finalize ring protocol (no kickmix needed):
@@ -958,13 +1209,14 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
         rounds with a re-derived control, then ``free_zero_words`` on X / eustack / delta."""
         ops, omega, hi = _euclid_ring_replay()
         old = scan_gu_opstream(ops, omega, hi, {5000}, require_window=True, word_size=D_WORD)
-        self.assertEqual(old.count, 3)                      # the ef6d21d false positive
+        self.assertGreater(old.count, 0)                    # the ef6d21d false positive
         self.assertTrue(all("S-origin HMR" in v or "more than" in v for v in old.violations))
         new = scan_gu_opstream(ops, omega, hi, {5000}, require_window=True, word_size=D_WORD,
                                round_marks=EU_ROUND_MARKS)
         new.assert_clean()
         self.assertEqual(new.stats["cswap_sym_undos"], 35 * 19 * D_WORD)
         self.assertEqual(new.stats["sym_open"], 0)
+        self.assertEqual(new.stats["sym_ctl_refused"], 0)
         self.assertGreater(new.stats["sym_swap_kept"], 0)   # scan permutations were exercised
         self.assertEqual(new.stats["sym_swap_killed"], 0)
         # a cross-word scan SWAP (different tags) kills records and fails closed
@@ -974,6 +1226,14 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
         res = scan_gu_opstream(bad, omega, hi, {5000}, require_window=True, word_size=D_WORD,
                                round_marks=EU_ROUND_MARKS)
         self.assertFalse(res.ok)
+        # a stray X on the re-derived control of reverse round 17 (odd parity): refused, fail closed
+        j = next(j for j, o in enumerate(ops) if o.info == b"@enter:eu_rev_17")
+        mut = list(ops)
+        mut.insert(j + 2, op("X", 1400))                     # after CX(c1, wq)
+        res = scan_gu_opstream(mut, omega, hi, {5000}, require_window=True, word_size=D_WORD,
+                               round_marks=EU_ROUND_MARKS)
+        self.assertFalse(res.ok)
+        self.assertEqual(res.stats["sym_ctl_refused"], 19 * D_WORD)
         # drop one reverse round: X stays dirty again (fail closed)
         cut = [o for o in ops]
         i = next(j for j, o in enumerate(cut) if o.info == b"@enter:eu_rev_17")
@@ -1022,7 +1282,7 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
         # a swap with a record's *own* partner exchanges the pair names, not the content
         res = run([op("SWAP", WA[0], ANC)])
         self.assertLess(res.stats["cswap_sym_undos"], 3)
-        self.assertViolation(res, "fix-up")
+        self.assertViolation(res, "not followed by")
         # an outside qubit carrying the SAME tag but no record history (dirty S content that the
         # restore would otherwise clean): signature differs -> records killed, dirt reported
         dirty30 = [op("CSWAP", CTL2, WA[0], 30)]
@@ -1112,6 +1372,8 @@ class GuOpStreamProvenance(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "c.kmb")
             circuit.to_file(path, format="kmb")
+            del circuit, regs, dp                          # free the 63M-op circuit before the scan
+            gc.collect()
             mapped, handle = open_kmb(path, 1 << 30)       # 1 GiB mmap budget
             try:
                 view = _parse_kmb(mapped)
@@ -1137,7 +1399,20 @@ class GuOpStreamProvenance(unittest.TestCase):
         self.assertEqual(st["s_hmr_ops"], st["s_hmr_groups"] * D_WORD)
         self.assertGreaterEqual(st["fixups"], 88)
         self.assertGreater(st["cswap_undos"], 0)
-        self.assertGreater(st["cswap_sym_undos"], 0)       # the Euclid reverse rounds
+        # Euclid ring swaps: 35 rounds x 19 ring slots x 12 bits, every one undone by its reverse
+        # round (round-symbolic), none left open or refused (control history), none killed.
+        # (With undos == total and open == 0, killed == 0 follows: a killed record can never undo.)
+        sym = {k: st[k] for k in ("cswap_sym_undos", "sym_open", "sym_ctl_refused",
+                                  "sym_swap_kept", "sym_swap_killed", "cswap_undos")}
+        print(f"\ngu opstream symbolic stats: {sym}")
+        self.assertEqual(st["cswap_sym_undos"], 35 * 19 * D_WORD, sym)
+        self.assertEqual(st["sym_open"], 0, sym)
+        self.assertEqual(st["sym_ctl_refused"], 0, sym)
+        self.assertEqual(st["sym_swap_killed"], 0, sym)
+        # SWAPs that kept sym records (within-word permutations / untagged-untagged): the exact
+        # count is a property of the real stream, read off the printed stats on MS-A2; here only
+        # "the keep path is exercised" is pinned (see the report that accompanies this change).
+        self.assertGreater(st["sym_swap_kept"], 0, sym)
 
 
 if __name__ == "__main__":
