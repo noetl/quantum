@@ -91,21 +91,21 @@ If kickmix is not installed, the adapt step exits 2 and writes nothing.
 
 ## Verification boundary
 
-Official commands, seed `20261108`, absolute paths, sequential:
+Official commands, official default (empty) salt, absolute paths, sequential:
 
 ```text
-python3 ROOT/verifiers/invsqrt/verify_submission_invsqrt.py ROOT/sample_submission/invsqrt.kmb --seed 20261108
-python3 ROOT/verifiers/dqi/verify_submission_dqi.py ROOT/sample_submission/dqi.kmb --seed 20261108
-python3 ROOT/verifiers/dfthcsos/verify.py ROOT/sample_submission/dfthcsos --seed 20261108
+python3 ROOT/verifiers/invsqrt/verify_submission_invsqrt.py ROOT/sample_submission/invsqrt.kmb
+python3 ROOT/verifiers/dqi/verify_submission_dqi.py ROOT/sample_submission/dqi.kmb
+python3 ROOT/verifiers/dfthcsos/verify.py ROOT/sample_submission/dfthcsos
 ```
 
-`ROOT` on Kaggle is `/kaggle/input/competitions/google-verifiable-quantum-circuit-compilation`. A generic `verifiers/<task>/verify` hook is not these scripts. A tree marked `.vqcc-fixture` cannot set `competition_verified`. Exit 0 of the official script is a task pass, not an aggregate leaderboard score. No `--max-x` or other weakening flag is added.
+`ROOT` on Kaggle is `/kaggle/input/competitions/google-verifiable-quantum-circuit-compilation`. A generic `verifiers/<task>/verify` hook is not these scripts. A tree marked `.vqcc-fixture` cannot set `competition_verified`. Append `--salt S` to each command for a non-empty salt. `--seed` is never passed: in the official scripts it overrides the circuit hash and the salt. Exit 0 alone is not a task pass. A pass needs exit 0, no timeout, and a stdout that is exactly one JSON object with `status` `PASS` and a positive `score`. A task pass is not an aggregate leaderboard score. No `--max-x` or other weakening flag is added.
 
 ## Score parsing
 
 The official task scripts write one JSON object on stdout. The invsqrt script is the document redirected to `result.json`: `status` is `PASS` or `FAIL`, and `score` is that task's cost (lower is better). A full dqi run uses the same two fields. dfthcsos is read with the same rule. This repository does not have a dfthcsos stdout sample beyond that shared pair, so no extra chemistry keys are assumed.
 
-`parse_verifier_stdout` accepts that object when it is the whole stdout or when log lines precede it. Nested maps (for example dqi `shot_operation_counts`) are dropped. Scalar fields are kept as the cost inputs. Two top-level objects that both contain `score` are `cost_parse: ambiguous` and are not a cost. A bare `cost:` or `score:` line is still stored as `one_line` and is not authoritative.
+`parse_verifier_stdout` reads that object when it is the whole stdout or when log lines precede it, but only the whole-stdout form can verify a task or give an authoritative cost. Nested maps (for example dqi `shot_operation_counts`) are dropped. Scalar fields are kept as the cost inputs. Two top-level objects that both contain `score` are `cost_parse: ambiguous` and are not a cost. A bare `cost:` or `score:` line is still stored as `one_line` and is not authoritative.
 
 `cost_authoritative` is true only when all of these hold:
 

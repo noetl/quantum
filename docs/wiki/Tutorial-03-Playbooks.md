@@ -26,7 +26,7 @@ US5, FR-016. Eleven shell steps:
 | `adapt_invsqrt` | Imports an on-disk invsqrt baseline by path and SHA-256, or writes nothing. |
 | `adapt_dqi` | Same for dqi. |
 | `adapt_dfthcsos` | Same for the dfthcsos directory. |
-| `verify_invsqrt` | Official invsqrt script with `--seed`. Missing script blocks. |
+| `verify_invsqrt` | Official invsqrt script, with `--salt` only for a non-empty salt. Missing script blocks. |
 | `verify_dqi` | Official dqi script, after invsqrt. The sample is large and is passed by path. |
 | `verify_dfthcsos` | Official dfthcsos script. No flag that weakens the check. |
 | `cost` | Copies an authoritative verifier JSON `score` when one was stored (FR-004). Otherwise prices invsqrt from kickmix counts. `leaderboard_score` stays null (FR-008, FR-009, FR-016). |

@@ -463,6 +463,44 @@ class SaltPersistenceAndRecordTests(unittest.TestCase):
             self.assertEqual(_cli([*verify, "--salt", ""])["command"][3:], [])
             self.assertEqual(self._state(runs)[1]["salt"], "")
 
+    def test_package_and_record_require_the_run_salt(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runs, base = self._start(tmp)
+            _cli(["verify", *base])
+            path, state = self._state(runs)
+            state["package_when_verified"] = True
+            state["tasks"]["invsqrt"]["optimization"] = {
+                "status": "accepted",
+                "retained_cost": 100.0,
+                "candidates_retained": 1,
+                "attempts": [
+                    {"status": "accepted", "competition_verified": True,
+                     "cost_authoritative": True, "explicit_json_pass": True, "salt": ""}
+                ],
+            }
+            path.write_text(json.dumps(state), encoding="utf-8")
+            fresh = _cli(["record", *base])["tasks"]["invsqrt"]["optimization"]
+            self.assertEqual((fresh["status"], fresh["retained_cost"]), ("accepted", 100.0))
+            # One task moves the run salt; the other two passes are now stale.
+            _cli(["verify-official", "--task", "dqi", "--timeout", "10", "--salt", "s1", *base])
+            packaged = _cli(["package", *base])
+            self.assertFalse(packaged["zip_written"], packaged)
+            self.assertEqual(
+                [reason.split(":")[0] for reason in packaged["reasons"]],
+                ["invsqrt", "dfthcsos"],
+            )
+            self.assertTrue(all("run salt is 's1'" in r for r in packaged["reasons"]))
+            recorded = _cli(["record", *base])
+            self.assertEqual(recorded["verification_status"], "blocked")
+            self.assertTrue(recorded["tasks"]["dqi"]["competition_verified"])
+            self.assertFalse(recorded["tasks"]["invsqrt"]["competition_verified"])
+            summary = recorded["tasks"]["invsqrt"]["optimization"]
+            self.assertEqual(summary["status"], "unverified")
+            self.assertIsNone(summary["retained_cost"])
+            self.assertFalse(summary["attempts"][0]["competition_verified"])
+
     def test_record_does_not_trust_legacy_verified_flags(self) -> None:
         import tempfile
 
@@ -478,7 +516,12 @@ class SaltPersistenceAndRecordTests(unittest.TestCase):
             for task_state in state["tasks"].values():
                 task_state["verification"].pop("explicit_json_pass")
                 task_state["optimization"] = {
-                    "attempts": [{"competition_verified": True, "cost_authoritative": True}]
+                    "status": "accepted",
+                    "retained_cost": 1.0,
+                    "attempts": [
+                        {"status": "accepted", "competition_verified": True,
+                         "cost_authoritative": True}
+                    ],
                 }
                 self.assertTrue(task_state["competition_verified"])
             self.assertEqual(state["verification"]["status"], "pass")
@@ -490,9 +533,37 @@ class SaltPersistenceAndRecordTests(unittest.TestCase):
                 summary = recorded["tasks"][task]
                 self.assertFalse(summary["competition_verified"], summary)
                 self.assertFalse(summary["cost_authoritative"], summary)
+                self.assertEqual(summary["optimization"]["status"], "unverified")
+                self.assertIsNone(summary["optimization"]["retained_cost"])
                 attempt = summary["optimization"]["attempts"][0]
                 self.assertFalse(attempt["competition_verified"])
                 self.assertFalse(attempt["cost_authoritative"])
+
+
+class EntryPointSaltTests(unittest.TestCase):
+    def test_optimize_entrypoint_passes_salt_to_prepare(self) -> None:
+        import importlib.util
+        from contextlib import redirect_stdout
+        import io
+
+        spec = importlib.util.spec_from_file_location(
+            "vqcc_optimize_entry", ROOT / "kaggle" / "vqcc_optimize.py"
+        )
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        for extra, expected in (([], "--salt="), (["--salt=-s1"], "--salt=-s1")):
+            calls: list[list[str]] = []
+            entry.pipeline_main = lambda argv: calls.append(argv) or 0
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(entry.main(extra), 0)
+            self.assertIn(expected, calls[0])
+            self.assertEqual(calls[0][0], "prepare")
+
+    def test_playbooks_default_to_empty_salt_and_pass_it_to_prepare(self) -> None:
+        for name in ("vqcc_optimize", "vqcc_pipeline"):
+            text = (ROOT / "playbooks" / f"{name}.yaml").read_text(encoding="utf-8")
+            self.assertIn('\n  salt: ""\n', text, name)
+            self.assertIn('--salt="{{ workload.salt }}"', text, name)
 
 
 def _cli(argv: list[str]) -> dict:

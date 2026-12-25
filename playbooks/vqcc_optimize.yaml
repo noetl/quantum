@@ -44,7 +44,11 @@ workload:
   data_dir: data
   runs_root: runs
   repo_root: "."
+  # Deprecated and record-only: never forwarded to the official verifier.
   seed: "20261108"
+  # Official verifier salt. Empty is the official default. prepare stores it
+  # as the run salt, which the verify and optimize steps reuse.
+  salt: ""
   # Wall clock for every optimize step together. Seven hours stays under
   # Kaggle's 12-hour kill, including verifier time and the 60 s kill grace.
   # Not a target runtime. VQCC_OPTIMIZE_BUDGET_S overrides it.
@@ -80,6 +84,7 @@ workflow:
           --runs-root "{{ workload.runs_root }}"
           --repo-root "{{ workload.repo_root }}"
           --seed "{{ workload.seed }}"
+          --salt="{{ workload.salt }}"
     next:
       - step: check_data
 

@@ -1054,6 +1054,12 @@ def package(repo_root: Path, runs_root: Path) -> dict:
                 f"({verification.get('status') or 'not run'})"
             )
             continue
+        if not _salt_current(state, verification):
+            reasons.append(
+                f"{task}: verified under salt {verification.get('salt') or ''!r}, "
+                f"the run salt is {state.get('salt') or ''!r}; reverify"
+            )
+            continue
         if verification.get("evidence_class") == "fixture":
             reasons.append(f"{task}: fixture evidence cannot open the package gate")
             continue
@@ -1137,8 +1143,9 @@ def record(repo_root: Path, runs_root: Path) -> dict:
     provenance.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     _save(run_dir, state)
     # provenance.json and state.json stay as stored. The summary below does not:
-    # runs written before explicit_json_pass must not read as verified.
-    verified = {task: _task_verified(state["tasks"].get(task)) for task in TASKS}
+    # runs written before explicit_json_pass, and passes under a salt other than
+    # the run salt, must not read as verified.
+    verified = {task: _task_verified(state, state["tasks"].get(task)) for task in TASKS}
     verification_status = (state.get("verification") or {}).get("status")
     if verification_status == "pass" and not all(verified.values()):
         verification_status = "blocked"
@@ -1174,7 +1181,9 @@ def record(repo_root: Path, runs_root: Path) -> dict:
                     ((state["tasks"].get(task) or {}).get("verification") or {}).get("parsed_cost")
                 ),
                 "optimization": _strict_optimization(
-                    (state["tasks"].get(task) or {}).get("optimization")
+                    state,
+                    (state["tasks"].get(task) or {}).get("optimization"),
+                    verified[task],
                 ),
             }
             for task in TASKS
@@ -1314,31 +1323,62 @@ def _salt_current(state: dict, verification: dict) -> bool:
     return (verification.get("salt") or "") == (state.get("salt") or "")
 
 
-def _task_verified(task_state: dict | None) -> bool:
-    """Both the task flag and its report must pass the strict check."""
+def _task_verified(state: dict, task_state: dict | None) -> bool:
+    """Task flag and report pass the strict check, under the run salt."""
 
     task_state = task_state or {}
-    return bool(task_state.get("competition_verified")) and _report_verified(
-        task_state.get("verification")
+    verification = task_state.get("verification") or {}
+    return bool(
+        task_state.get("competition_verified")
+        and _report_verified(verification)
+        and _salt_current(state, verification)
     )
 
 
-def _strict_optimization(optimization: dict | None) -> dict | None:
-    """Copy of an optimization summary without legacy exit-0-only claims."""
+def _strict_optimization(
+    state: dict, optimization: dict | None, task_verified: bool
+) -> dict | None:
+    """Copy of an optimization summary without stale or exit-0-only claims.
 
-    if not optimization or "attempts" not in optimization:
+    ``accepted`` and ``retained_cost`` stand only while the task is verified,
+    and ``accepted`` also needs its last accepted attempt to be an explicit
+    pass under the run salt.
+    """
+
+    if not optimization:
         return optimization
-    attempts = [
-        item
-        if item.get("explicit_json_pass") is True or "competition_verified" not in item
-        else {**item, "competition_verified": False, "cost_authoritative": False}
-        for item in optimization["attempts"]
-    ]
-    return {**optimization, "attempts": attempts}
+    summary = dict(optimization)
+    attempts = optimization.get("attempts") or []
+    if "attempts" in optimization:
+        summary["attempts"] = [
+            item
+            if "competition_verified" not in item
+            or (item.get("explicit_json_pass") is True and _salt_current(state, item))
+            else {**item, "competition_verified": False, "cost_authoritative": False}
+            for item in attempts
+        ]
+    accepted = [item for item in attempts if item.get("status") == "accepted"]
+    stale_accept = summary.get("status") == "accepted" and not (
+        accepted
+        and accepted[-1].get("explicit_json_pass") is True
+        and _salt_current(state, accepted[-1])
+    )
+    if stale_accept or (not task_verified and summary.get("status") == "accepted"):
+        summary.update(
+            status="unverified",
+            candidates_retained=0,
+            reason=(
+                "The stored acceptance is not an explicit verifier pass under "
+                "the run salt. Reverify."
+            ),
+        )
+    if "retained_cost" in summary and (stale_accept or not task_verified):
+        summary["retained_cost"] = None
+    return summary
 
 
 def _refresh_verification_summary(state: dict) -> None:
-    verified_flags = [_task_verified(state["tasks"].get(name)) for name in TASKS]
+    verified_flags = [_task_verified(state, state["tasks"].get(name)) for name in TASKS]
     state["verification"] = {
         "status": "pass" if all(verified_flags) else "blocked",
         "competition_verified": all(verified_flags),

@@ -11,8 +11,11 @@ The NoETL playbook that orchestrates the same steps is
     noetl run playbooks/vqcc_optimize.yaml --runtime local --json \\
       --set data_dir=/kaggle/input/competitions/google-verifiable-quantum-circuit-compilation \\
       --set runs_root=/kaggle/working/runs \\
-      --set repo_root="$PWD" \\
-      --set seed=20261108
+      --set repo_root="$PWD"
+
+The verifier salt defaults to empty, the official default. Request another one
+with ``--salt`` here, or ``--set salt=...`` on the playbook. ``--seed`` is
+deprecated and record-only: it never reaches the official verifier.
 
 This script calls those same ``python3 -m vqcc.pipeline`` steps so it still
 runs when the notebook image has no ``noetl`` binary. Pass ``--task`` to
@@ -53,6 +56,7 @@ if str(ROOT) not in sys.path:
 
 from vqcc.official_verifier import REFERENCE_SEED  # noqa: E402
 from vqcc.orchestrator import TASKS  # noqa: E402
+from vqcc.pipeline import SALT_HELP, SEED_HELP  # noqa: E402
 from vqcc.pipeline import main as pipeline_main  # noqa: E402
 
 KAGGLE_DATA = Path(
@@ -77,7 +81,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data-dir", type=Path, default=KAGGLE_DATA)
     parser.add_argument("--runs-root", type=Path, default=Path("/kaggle/working/runs"))
     parser.add_argument("--repo-root", type=Path, default=ROOT)
-    parser.add_argument("--seed", default=REFERENCE_SEED)
+    parser.add_argument("--seed", default=REFERENCE_SEED, help=SEED_HELP)
+    parser.add_argument("--salt", default="", help=SALT_HELP)
     parser.add_argument("--task", choices=TASKS, default=None)
     parser.add_argument("--time-budget-s", type=float, default=None)
     parser.add_argument("--transform-budget-s", type=float, default=None)
@@ -108,6 +113,9 @@ def main(argv: list[str] | None = None) -> int:
             str(args.data_dir),
             "--seed",
             str(args.seed),
+            # Stored as the run salt; verify-official and optimize reuse it.
+            # The "=" form keeps a salt that starts with "-" from reading as a flag.
+            f"--salt={args.salt}",
             *common,
         ],
         ["check-data", *common],
