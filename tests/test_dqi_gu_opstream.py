@@ -41,6 +41,35 @@ records of that qubit), no intervening change of the control's value (CX/CCX/X t
 HMR, R or a CSWAP target), and the targets still carry exactly the tags the forward swap left.
 Otherwise the union stays (never clears), which can only add violations, not hide them.
 
+Round-symbolic ring swaps (``round_marks``; off by default)
+------------------------------------------------------------
+The Euclid ring swap of forward round r (``eu_fwd_r``: ``CSWAP(w, ring1[s], ring2[(s - r) % 19])``
+for every ring slot s and bit k, one control ``w``) is undone by the reverse round r (``eu_rev_r``),
+but the reverse round *re-derives* its control (``w`` is freed by an HMR after the forward round and
+recomputed from ``vf0``), so the strict undo above (same control, same version) can never match
+it.  Without a match the conservative union leaves the ring-2 ancilla words X_0..2 tagged with S_hi
+lineage until ``euclid_free`` (commit ef6d21d: 36 false "S-origin HMR" violations there).  With
+``round_marks`` set, a forward CSWAP inside a mark ``fwd_<key>`` leaves a *round-symbolic* record,
+and a CSWAP inside the mark ``rev_<key>`` of the same key undoes it when ALL of:
+
+* both targets' newest record is that very record (per-qubit LIFO: no other swap, nested round or
+  unmatched controlled swap touched either qubit since), still valid;
+* same target pair, control is neither target, reverse run (consecutive CSWAPs with one control
+  inside one mark) maps 1:1 onto the forward run (mixed controls or a split run do not match);
+* nothing that can move lineage into a target happened since: HMR / R only *clean* a qubit and
+  SWAP of two untagged qubits moves nothing (finalize's ``rescale`` swaps), so those keep the record;
+  any other SWAP or controlled swap invalidates it or sits on top of it (fail closed: the union stays).
+
+On a match both targets get their pre-forward tags back.  Soundness: if the reverse control equals
+the forward control (the premise), the pair of swaps is the identity on every execution branch, and
+between them tokens only move through records that are themselves matched in mirrored order, or are
+erased by HMR / R, so each qubit holds either its pre-forward lineage or none.  Restoring the
+pre-forward tag over-approximates that.  The ONE premise the scan does not check is "the reverse
+round's control equals the forward round's" (Euclid reversibility: ``w`` is a function of the same
+ring state; simulation-checked elsewhere, like the bilinear identity).  A forward round with no
+reverse partner, a different pairing or order, or an intervening foreign swap still leaves the
+union and is reported at the first uncorrected HMR / ``evaluator_rev``.
+
 Classical conditions: the real gu stream conditions only phase / bit-arithmetic operations (the
 CZ fix-ups, ``CX`` mask pushes).  Any HMR, R, SWAP or CSWAP carrying an op-level condition or
 sitting inside a ``PUSH_CONDITION`` scope is therefore reported as a violation (modelling a
@@ -115,6 +144,9 @@ _VALUE_MUTATORS = frozenset({"X", "NEG", "SWAP", "HMR", "R"})
 OMEGA, HI = 1, 2                 # provenance mask bits
 GF = "gf_phase_by_product"
 D_WORD = 12                      # D: qubits per GF(4096) word == outcome bits per MBU group
+# Euclid round marks of the real circuit (``eu_fwd_<r>`` / ``eu_rev_<r>``): the ring-swap CSWAPs of
+# forward round r are undone by the reverse round r (see "Round-symbolic ring swaps" below).
+EU_ROUND_MARKS = r"^eu_(?P<dir>fwd|rev)_(?P<key>\d+)$"
 _TAG = re.compile(r"^@(enter|exit):(.+)$")
 _BLOCK_NUM = re.compile(r"_\d+$")
 
@@ -133,12 +165,16 @@ class ScanResult:
 
 
 class _Rec:
-    """A forward CSWAP: control, targets, tags before / after, control version."""
-    __slots__ = ("ctl", "a", "b", "pre_a", "pre_b", "post_a", "post_b", "ver", "valid")
+    """A forward CSWAP: control, targets, tags before / after, control version.  ``sym`` is the
+    round key of a *round-symbolic* record (forward CSWAP inside a round mark, see
+    ``round_marks``); ``batch`` the id of the run of CSWAPs (same control) it belongs to."""
+    __slots__ = ("ctl", "a", "b", "pre_a", "pre_b", "post_a", "post_b", "ver", "valid",
+                 "sym", "batch")
 
-    def __init__(self, ctl, a, b, pre_a, pre_b, post_a, post_b, ver):
+    def __init__(self, ctl, a, b, pre_a, pre_b, post_a, post_b, ver, sym=None, batch=0):
         self.ctl, self.a, self.b, self.pre_a, self.pre_b = ctl, a, b, pre_a, pre_b
         self.post_a, self.post_b, self.ver, self.valid = post_a, post_b, ver, True
+        self.sym, self.batch = sym, batch
 
 
 def _union(x, y):
@@ -157,7 +193,8 @@ class GuOpStreamScan:
     """
 
     def __init__(self, omega, hi, e_bits, require_window=False, max_listed=50,
-                 word_size=D_WORD):
+                 word_size=D_WORD, round_marks=None):
+        self.round_marks = re.compile(round_marks) if round_marks else None
         self.omega = frozenset(omega)
         self.hi_word = dict(hi) if isinstance(hi, dict) else {q: 0 for q in hi}
         self.hi = frozenset(self.hi_word)
@@ -180,7 +217,13 @@ class GuOpStreamScan:
         marks = dict(ev_enter=0, ev_exit=0, rev_enter=0, rev_exit=0)
         window = False
         viol, count = [], 0
+        rmarks = self.round_marks
+        cur_sym = None                   # (dir, key) of the innermost round mark, or None
+        last_sig, batch_id = None, 0     # CSWAP run bookkeeping (control, dir, key)
+        rev_map, fwd_map = {}, {}        # reverse run <-> forward run (1:1)
+        sym_open = 0                     # valid round-symbolic records
         stats = dict(ops=0, hmr=0, resets=0, conds=0, swaps=0, cswaps=0, cswap_undos=0,
+                     cswap_sym_undos=0, sym_open=0,
                      s_hmr_ops=0, s_hmr_lineage_only=0, s_hmr_by_block={}, s_hmr_qubits=set(),
                      s_hmr_groups=0, fixups=0, windows_opened=0)
         max_listed = self.max_listed
@@ -197,9 +240,34 @@ class GuOpStreamScan:
                 return tg[1]
             return frozenset((hi_word[q],)) if q in hi else frozenset()
 
-        def drop_records(q):
-            for r in records.pop(q, ()):
+        def kill(r):
+            nonlocal sym_open
+            if r.valid:
                 r.valid = False
+                if r.sym is not None:
+                    sym_open -= 1
+
+        def drop_records(q, keep_sym=False):
+            """Invalidate the CSWAP records of ``q``.  Round-symbolic records survive only when
+            ``keep_sym`` (an HMR / R clean, or a SWAP of two untagged qubits: nothing that can move
+            S lineage into the qubit)."""
+            lst = records.pop(q, None)
+            if not lst:
+                return
+            keep = []
+            for r in lst:
+                if keep_sym and r.sym is not None and r.valid:
+                    keep.append(r)
+                else:
+                    kill(r)
+            if keep:
+                records[q] = keep
+
+        def set_tag(q, t):
+            if t is None:
+                tags.pop(q, None)
+            else:
+                tags[q] = t
 
         def bump(q):
             ver[q] = ver.get(q, 0) + 1
@@ -225,9 +293,18 @@ class GuOpStreamScan:
                 ok = False
             return ok
 
+        def sym_now():
+            for n in reversed(stack):
+                m = rmarks.match(n)
+                if m:
+                    return (m.group("dir"), m.group("key"))
+            return None
+
         for k, op in enumerate(ops):
             stats["ops"] += 1
             name = op.name
+            if name != "CSWAP":
+                last_sig = None
             if name not in allowed:
                 bad(k, f"unexpected op {name}")
                 continue
@@ -257,6 +334,8 @@ class GuOpStreamScan:
                             stats["s_hmr_groups"] += 1
                         group.clear()
                     stack.append(nm)
+                    if rmarks:
+                        cur_sym = sym_now()
                     if nm == "evaluator":
                         marks["ev_enter"] += 1
                         if ev != 0:
@@ -289,6 +368,8 @@ class GuOpStreamScan:
                         if nm in stack:             # resync so one slip does not cascade
                             while stack.pop() != nm:
                                 pass
+                    if rmarks:
+                        cur_sym = sym_now()
                     if nm == GF:
                         stats["fixups"] += 1
                         if GF not in stack:
@@ -321,7 +402,7 @@ class GuOpStreamScan:
                     bad(k, "S-origin HMR not followed by the gf_phase_by_product fix-up")
                     group.clear()
                 dirty.discard(q)
-                drop_records(q)
+                drop_records(q, keep_sym=True)
                 bump(q)
                 written.add(bit)
                 if q in omega or (tg and tg[0] & OMEGA):
@@ -384,7 +465,7 @@ class GuOpStreamScan:
                     bad(k, f"R on dirty qubit {q} (last op was not HMR/R)")
                 tags.pop(q, None)
                 dirty.discard(q)
-                drop_records(q)
+                drop_records(q, keep_sym=True)
                 bump(q)
                 continue
 
@@ -394,26 +475,43 @@ class GuOpStreamScan:
                 ctl, a, b = qs
                 sa, sb = records.get(a), records.get(b)
                 r = sa[-1] if sa and sb and sa[-1] is sb[-1] else None
+                sig = (ctl, cur_sym)
+                if sig != last_sig:
+                    batch_id += 1
+                last_sig = sig
                 if (r is not None and r.valid and r.ctl == ctl and {r.a, r.b} == {a, b}
                         and ver.get(ctl, 0) == r.ver
                         and tags.get(r.a) == r.post_a and tags.get(r.b) == r.post_b):
                     sa.pop()
                     sb.pop()
+                    if r.sym is not None:
+                        sym_open -= 1
                     stats["cswap_undos"] += 1
-                    for q, t in ((r.a, r.pre_a), (r.b, r.pre_b)):
-                        if t is not None:
-                            tags[q] = t
-                        else:
-                            tags.pop(q, None)
+                    set_tag(r.a, r.pre_a)
+                    set_tag(r.b, r.pre_b)
+                elif (cur_sym is not None and cur_sym[0] == "rev" and r is not None and r.valid
+                        and r.sym == cur_sym[1] and ctl not in (a, b) and {r.a, r.b} == {a, b}
+                        and rev_map.get(batch_id, r.batch) == r.batch
+                        and fwd_map.get(r.batch, batch_id) == batch_id):
+                    # round-symbolic undo: the reverse round re-derives its control, so it is
+                    # matched by round key, run and pair, not by control qubit / version.
+                    rev_map[batch_id], fwd_map[r.batch] = r.batch, batch_id
+                    sa.pop()
+                    sb.pop()
+                    sym_open -= 1
+                    r.valid = False
+                    stats["cswap_sym_undos"] += 1
+                    set_tag(r.a, r.pre_a)
+                    set_tag(r.b, r.pre_b)
                 else:
                     ta, tb = tags.get(a), tags.get(b)
                     u = _union(ta, tb)
                     for q in (a, b):
-                        if u is not None:
-                            tags[q] = u
-                        else:
-                            tags.pop(q, None)
-                    rec = _Rec(ctl, a, b, ta, tb, u, u, ver.get(ctl, 0))
+                        set_tag(q, u)
+                    sym = cur_sym[1] if cur_sym is not None and cur_sym[0] == "fwd" else None
+                    rec = _Rec(ctl, a, b, ta, tb, u, u, ver.get(ctl, 0), sym, batch_id)
+                    if sym is not None:
+                        sym_open += 1
                     records.setdefault(a, []).append(rec)
                     records.setdefault(b, []).append(rec)
                 bump(a)
@@ -429,8 +527,9 @@ class GuOpStreamScan:
                     tags[a] = tb
                 if ta is not None:
                     tags[b] = ta
-                drop_records(a)
-                drop_records(b)
+                neutral = ta is None and tb is None      # no lineage moves: sym records survive
+                drop_records(a, keep_sym=neutral)
+                drop_records(b, keep_sym=neutral)
             elif name in ("BIT_STORE0", "BIT_STORE1", "BIT_INVERT"):
                 written.add(op.bits[0])
             if name in _VALUE_MUTATORS:
@@ -441,6 +540,7 @@ class GuOpStreamScan:
             elif name == "CCX":
                 bump(qs[2])
 
+        stats["sym_open"] = sym_open
         if group or need:
             bad(-1, f"stream ended with unfixed S-origin HMR bits "
                     f"{sorted(set(g[1] for g in group) | need)}")
@@ -508,6 +608,58 @@ def fixed_word(word, bits, read=True):
 def scan(ops, **kw):
     kw.setdefault("word_size", W)
     return scan_gu_opstream(ops, OM, HI_MAP, E, **kw)
+
+
+
+def _euclid_ring_replay():
+    """Op stream with the tag-relevant structure of the real gu Euclid ring protocol
+    (``vqcc/dqi_gu_gates.py``: ``EuclidGates._ring_swap`` / ``forward`` / ``reverse``,
+    ``finalize_apply`` ``mbu`` + ``rescale``; ``GuChain``: ``free_zero_words``): ring 1 =
+    S[35..53], ring 2 = S[54..69] + X_0..2; same qubit indexing and mark names."""
+    d, ring, rounds = D_WORD, 19, 35
+    S = [[d * i + k for k in range(d)] for i in range(70)]
+    X = [[1000 + d * i + k for k in range(d)] for i in range(3)]
+    eus, delta = [1100 + k for k in range(d)], [1112 + k for k in range(4)]
+    tmp, wq, c1, c2 = [1200 + k for k in range(d)], 1400, 1500, 1501
+    ring1, ring2 = S[35:54], S[54:70] + X
+    nb = iter(range(10 ** 6, 10 ** 7))
+
+    def mbu(word):
+        bs = [next(nb) for _ in word]
+        return ([op("HMR", q, bit=b) for q, b in zip(word, bs)] + [tag("enter", GF)]
+                + [op("CZ", c1, c2, cond=b) for b in bs] + [tag("exit", GF)])
+
+    def ring_swap(r):
+        return [op("CSWAP", wq, ring1[s][k], ring2[(s - r) % ring][k])
+                for s in range(ring) for k in range(d)]
+
+    vf = [ring1[(rounds - 1 - e) % ring] for e in range(19)]
+    vg = [ring2[(-1 - e) % ring] for e in range(18)]
+
+    def rescale():
+        o = []
+        for wd in vf:
+            o += mbu(wd) + [op("SWAP", wd[q], tmp[q]) for q in range(d)]
+        return o + [op("HMR", q, bit=next(nb)) for q in tmp]
+
+    ops = [tag("enter", "evaluator"), tag("exit", "evaluator")]
+    for r in range(rounds):
+        ops += ([tag("enter", f"eu_fwd_{r}"), op("CX", c1, wq)] + ring_swap(r) + mbu(ring1[r % ring])
+                + [op("HMR", wq, bit=next(nb)), tag("exit", f"eu_fwd_{r}")])
+    ops.append(tag("enter", "finalize"))
+    for i in range(1, 18):
+        ops += mbu(vg[i])
+    ops += rescale() + [tag("exit", "finalize"), tag("enter", "finalize_rev")] + rescale()
+    ops.append(tag("exit", "finalize_rev"))
+    for r in reversed(range(rounds)):
+        ops += ([tag("enter", f"eu_rev_{r}"), op("CX", c1, wq)] + ring_swap(r)
+                + [op("HMR", wq, bit=next(nb)), tag("exit", f"eu_rev_{r}")])
+    ops.append(tag("enter", "euclid_free"))
+    for w in X + [eus, delta]:
+        ops += [op("HMR", q, bit=next(nb)) for q in w]
+    ops += [tag("exit", "euclid_free"), tag("enter", "evaluator_rev"), tag("exit", "evaluator_rev")]
+    return (ops, {q for i in range(35) for q in S[i]},
+            {q: i for i in range(35, 70) for q in S[i]})
 
 
 class GuOpStreamScannerSynthetic(unittest.TestCase):
@@ -646,6 +798,135 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
         self.assertEqual(res.stats["cswap_undos"], 1)
         res.assert_clean()
 
+
+    # ---- round-symbolic ring swaps (reverse round re-derives its control) ----
+
+    def _ring(self, key_f="0", key_r="0", ctl_f=CTL, ctl_r=CTL2, pairs_r=None, mid=(), tail=None):
+        """fwd round swap WA<->(ANC..ANC3) ; clean WA ; mid ; rev round swap ; uncorrected HMR of
+        the ancilla word (free_zero_words)."""
+        pf = list(zip(WA, (ANC, ANC2, ANC3)))
+        pr = pf if pairs_r is None else pairs_r
+        body = ([tag("enter", f"r_fwd_{key_f}"), op("CX", ANC, ctl_f)]
+                + [op("CSWAP", ctl_f, a, b) for a, b in pf] + [tag("exit", f"r_fwd_{key_f}")]
+                + fixed_word(WA, BA) + list(mid)
+                + [tag("enter", f"r_rev_{key_r}"), op("CX", ANC, ctl_r)]
+                + [op("CSWAP", ctl_r, a, b) for a, b in pr] + [tag("exit", f"r_rev_{key_r}")]
+                + (tail if tail is not None else hmr_word((ANC, ANC2, ANC3), (210, 211, 212))))
+        return body
+
+    RM = r"^r_(?P<dir>fwd|rev)_(?P<key>\d+)$"
+
+    def test_round_symbolic_roundtrip_restores_ancilla(self):
+        res = scan(stream(self._ring()), require_window=True, round_marks=self.RM)
+        res.assert_clean()
+        self.assertEqual(res.stats["cswap_sym_undos"], 3)
+        self.assertEqual(res.stats["sym_open"], 0)
+        # off by default: the strict undo cannot match a re-derived control (the ef6d21d failure)
+        res = scan(stream(self._ring()), round_marks=None)
+        self.assertEqual(res.stats["cswap_sym_undos"], 0)
+        self.assertViolation(res, "fix-up")
+        # an untagged-untagged SWAP (finalize's rescale) keeps the record
+        res = scan(stream(self._ring(mid=[op("SWAP", WA[0], 30)])), round_marks=self.RM)
+        res.assert_clean()
+        self.assertEqual(res.stats["cswap_sym_undos"], 3)
+
+    def test_round_symbolic_holes_stay_closed(self):
+        def bad(**kw):
+            res = scan(stream(self._ring(**kw)), round_marks=self.RM)
+            self.assertEqual(res.stats["cswap_sym_undos"] < 3, True, kw)
+            self.assertViolation(res, "fix-up")
+            return res
+        bad(key_r="1")                                          # other round key
+        bad(pairs_r=[(WA[0], ANC), (WA[1], ANC3), (WA[2], ANC2)])   # different pairing
+        bad(pairs_r=[(WA[0], ANC), (WA[1], ANC2)], tail=hmr_word((ANC, ANC2, ANC3), BB))
+        # the reverse run is split by a foreign op: one forward run, two reverse runs
+        res = scan(stream(self._ring_split()), round_marks=self.RM)
+        self.assertViolation(res, "un-zeroed ancilla")
+        # intervening tagged SWAP drops the record (Omega content must not be wiped)
+        res = scan(stream(self._ring(mid=[op("SWAP", OM[0], ANC)])), round_marks=self.RM)
+        self.assertLess(res.stats["cswap_sym_undos"], 3)
+        self.assertViolation(res, "Omega")
+        # a foreign controlled swap on top of the record blocks the match
+        bad(mid=[op("CSWAP", CTL2, ANC, 31)])
+        # reverse swap inside a *forward* mark never undoes anything
+        body = self._ring()
+        body = [o if o.info != b"@enter:r_rev_0" else tag("enter", "r_fwd_1") for o in body]
+        body = [o if o.info != b"@exit:r_rev_0" else tag("exit", "r_fwd_1") for o in body]
+        res = scan(stream(body), round_marks=self.RM)
+        self.assertEqual(res.stats["cswap_sym_undos"], 0)
+        self.assertViolation(res, "fix-up")
+
+    def _ring_split(self):
+        """reverse run split by a foreign op between its CSWAPs (not one run)."""
+        pf = list(zip(WA, (ANC, ANC2, ANC3)))
+        return ([tag("enter", "r_fwd_0"), op("CX", ANC, CTL)]
+                + [op("CSWAP", CTL, a, b) for a, b in pf] + [tag("exit", "r_fwd_0")]
+                + fixed_word(WA, BA)
+                + [tag("enter", "r_rev_0"), op("CX", ANC, CTL2), op("CSWAP", CTL2, *pf[0]),
+                   op("CX", ANC, CTL2), op("CSWAP", CTL2, *pf[1]), op("CSWAP", CTL2, *pf[2]),
+                   tag("exit", "r_rev_0")])
+
+    def test_round_symbolic_run_mapping_and_control(self):
+        """One reverse run must not undo two forward runs; the control is never a target."""
+        X3 = (ANC, ANC2, ANC3)
+        pf = list(zip(WA, X3))
+        two = ([tag("enter", "r_fwd_0"), op("CX", ANC, CTL)] + [op("CSWAP", CTL, *p) for p in pf[:2]]
+               + [op("CX", ANC, CTL2)] + [op("CSWAP", CTL2, *pf[2])] + [tag("exit", "r_fwd_0")]
+               + fixed_word(WA, BA)
+               + [tag("enter", "r_rev_0"), op("CX", ANC, 15)] + [op("CSWAP", 15, *p) for p in pf]
+               + [tag("exit", "r_rev_0")] + hmr_word(X3, (210, 211, 212)))
+        res = scan(stream(two), round_marks=self.RM)
+        self.assertLess(res.stats["cswap_sym_undos"], 3)
+        self.assertViolation(res, "fix-up")
+        selfctl = self._ring(pairs_r=[(WA[0], ANC), (WA[1], ANC2), (WA[2], ANC3)], ctl_r=ANC)
+        res = scan(stream(selfctl), round_marks=self.RM)
+        self.assertEqual(res.stats["cswap_sym_undos"], 2)
+        self.assertFalse(res.ok)
+
+    def test_round_symbolic_lifo_rounds(self):
+        """Two forward rounds on overlapping qubits are undone only in mirrored order."""
+        def fwd(k, ctl, pairs):
+            return ([tag("enter", f"r_fwd_{k}"), op("CX", ANC, ctl)]
+                    + [op("CSWAP", ctl, a, b) for a, b in pairs] + [tag("exit", f"r_fwd_{k}")])
+
+        def rev(k, ctl, pairs):
+            return ([tag("enter", f"r_rev_{k}"), op("CX", ANC, ctl)]
+                    + [op("CSWAP", ctl, a, b) for a, b in pairs] + [tag("exit", f"r_rev_{k}")])
+        X3 = (ANC, ANC2, ANC3)
+        p0 = list(zip(WA, X3))
+        p1 = list(zip(WA, X3[1:] + X3[:1]))
+        tail = hmr_word(X3, (210, 211, 212))
+        ok = fwd(0, CTL, p0) + fwd(1, CTL2, p1) + rev(1, CTL, p1) + rev(0, CTL2, p0) + tail
+        res = scan(stream(ok), round_marks=self.RM, require_window=True)
+        res.assert_clean()
+        self.assertEqual(res.stats["cswap_sym_undos"], 6)
+        wrong = fwd(0, CTL, p0) + fwd(1, CTL2, p1) + rev(0, CTL, p0) + rev(1, CTL2, p1) + tail
+        res = scan(stream(wrong), round_marks=self.RM)
+        self.assertEqual(res.stats["cswap_sym_undos"], 0)
+        self.assertFalse(res.ok)
+
+    def test_euclid_ring_replay(self):
+        """Tag-level replay of the real Euclid / finalize ring protocol (no kickmix needed):
+        35 forward rounds, finalize / finalize_rev (HMR word groups + tmp SWAPs), 35 reverse
+        rounds with a re-derived control, then ``free_zero_words`` on X / eustack / delta."""
+        ops, omega, hi = _euclid_ring_replay()
+        old = scan_gu_opstream(ops, omega, hi, {5000}, require_window=True, word_size=D_WORD)
+        self.assertEqual(old.count, 3)                      # the ef6d21d false positive
+        self.assertTrue(all("S-origin HMR" in v or "more than" in v for v in old.violations))
+        new = scan_gu_opstream(ops, omega, hi, {5000}, require_window=True, word_size=D_WORD,
+                               round_marks=EU_ROUND_MARKS)
+        new.assert_clean()
+        self.assertEqual(new.stats["cswap_sym_undos"], 35 * 19 * D_WORD)
+        self.assertEqual(new.stats["sym_open"], 0)
+        # drop one reverse round: X stays dirty again (fail closed)
+        cut = [o for o in ops]
+        i = next(j for j, o in enumerate(cut) if o.info == b"@enter:eu_rev_17")
+        e = next(j for j, o in enumerate(cut) if o.info == b"@exit:eu_rev_17")
+        del cut[i:e + 1]
+        res = scan_gu_opstream(cut, omega, hi, {5000}, require_window=True, word_size=D_WORD,
+                               round_marks=EU_ROUND_MARKS)
+        self.assertFalse(res.ok)
+
     def test_conditioned_provenance_ops_are_flagged(self):
         e = E[0]
         for o in (op("HMR", ANC, bit=200, cond=e), op("R", ANC, cond=e),
@@ -727,7 +1008,8 @@ class GuOpStreamProvenance(unittest.TestCase):
             try:
                 view = _parse_kmb(mapped)
                 res = scan_gu_opstream(iter_kmb_ops(view), omega, hi, e_bits,
-                                       require_window=True, word_size=D_WORD)
+                                       require_window=True, word_size=D_WORD,
+                                       round_marks=EU_ROUND_MARKS)
                 del view
             finally:
                 mapped.close()
@@ -747,6 +1029,7 @@ class GuOpStreamProvenance(unittest.TestCase):
         self.assertEqual(st["s_hmr_ops"], st["s_hmr_groups"] * D_WORD)
         self.assertGreaterEqual(st["fixups"], 88)
         self.assertGreater(st["cswap_undos"], 0)
+        self.assertGreater(st["cswap_sym_undos"], 0)       # the Euclid reverse rounds
 
 
 if __name__ == "__main__":
