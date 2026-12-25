@@ -25,6 +25,9 @@ from vqcc.packaging import REQUIRED_NPZ_KEYS
 from vqcc.pipeline import main as pipeline_main
 
 
+_PASS_STUB = "#!/bin/sh\necho '{\"status\": \"PASS\", \"score\": 3}'\n"
+
+
 def _script(path: Path, body: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body, encoding="utf-8")
@@ -104,7 +107,6 @@ class InvocationTests(unittest.TestCase):
             report = run_official_task(
                 root=root,
                 task="invsqrt",
-                seed="20261108",
                 timeout_s=10,
                 log_dir=log,
                 python="sh",
@@ -115,7 +117,7 @@ class InvocationTests(unittest.TestCase):
             self.assertEqual(report["command"][0], "sh")
             self.assertTrue(report["command"][1].endswith("verify_submission_invsqrt.py"))
             self.assertTrue(report["command"][2].endswith("invsqrt.kmb"))
-            self.assertEqual(report["command"][3:], ["--seed", "20261108"])
+            self.assertEqual(report["command"][3:], [])
             self.assertEqual(report["official_exit_pass"], True)
             self.assertFalse(report["competition_verified"])
             self.assertEqual(report["parsed_cost"], 1.25)
@@ -123,25 +125,84 @@ class InvocationTests(unittest.TestCase):
             self.assertIsNone(report["leaderboard_score"])
             self.assertEqual(report["bundle_role"], "reference")
 
-    def test_local_tree_exit_zero_sets_the_flag_and_is_not_a_leaderboard_score(self) -> None:
+    def test_local_tree_explicit_json_pass_is_verified(self) -> None:
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _official_tree(root, "#!/bin/sh\necho 'score: 3'\n", fixture=False)
-            report = run_official_task(
-                root=root,
-                task="dfthcsos",
-                seed="20261108",
-                timeout_s=10,
-                python="sh",
-            )
-            self.assertTrue(report["competition_verified"])
+            _official_tree(root, _PASS_STUB, fixture=False)
+            report = run_official_task(root=root, task="dfthcsos", timeout_s=10, python="sh")
+            self.assertTrue(report["competition_verified"], report)
             self.assertEqual(report["status"], "pass")
             self.assertEqual(report["parsed_cost"], 3.0)
-            self.assertFalse(report["cost_authoritative"])
+            self.assertTrue(report["cost_authoritative"])
             self.assertIsNone(report["aggregate_score"])
             self.assertFalse(report["executed_by_this_repository_on_the_kaggle_dataset"])
+
+    def test_command_uses_salt_never_seed(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _official_tree(root, _PASS_STUB, fixture=False)
+            salted = run_official_task(
+                root=root, task="dqi", salt="abc", timeout_s=10, python="sh"
+            )
+            self.assertEqual(salted["command"][3:], ["--salt", "abc"])
+            self.assertEqual(salted["salt"], "abc")
+            for salt in ("", None):
+                kwargs = {} if salt is None else {"salt": salt}
+                plain = run_official_task(
+                    root=root, task="dqi", timeout_s=10, python="sh", **kwargs
+                )
+                self.assertEqual(len(plain["command"]), 3)
+                self.assertNotIn("--salt", plain["command"])
+            # The legacy notebook seed is recorded but never forwarded.
+            legacy = run_official_task(
+                root=root, task="dqi", seed="20261108", timeout_s=10, python="sh"
+            )
+            self.assertEqual(len(legacy["command"]), 3)
+            self.assertNotIn("--seed", legacy["command"])
+            self.assertEqual(legacy["salt"], "")
+            self.assertEqual(legacy["seed"], "20261108")
+            self.assertFalse(legacy["seed_forwarded"])
+
+    def test_ambiguous_or_missing_pass_stays_unverified(self) -> None:
+        import tempfile
+
+        pass_doc = '{"status": "PASS", "score": 3}'
+        cases = {
+            "no_output": "exit 0",
+            "bare_cost": "echo 'cost: 2'",
+            "bare_score": "echo 'score: 3'",
+            "malformed_json": "echo '{\"status\": \"PASS\", \"score\": 3'",
+            "missing_status": "echo '{\"score\": 3}'",
+            "two_json_docs": f"echo '{pass_doc}'; echo '{pass_doc}'",
+            "preamble_then_json": f"echo hello; echo '{pass_doc}'",
+            "json_fail": "echo '{\"status\": \"FAIL\", \"score\": 3}'",
+            "pass_zero_score": "echo '{\"status\": \"PASS\", \"score\": 0}'",
+            "json_array": f"echo '[{pass_doc}]'",
+            "nonzero_exit": f"echo '{pass_doc}'; exit 3",
+        }
+        for name, body in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _official_tree(root, "#!/bin/sh\n" + body + "\n", fixture=False)
+                report = run_official_task(
+                    root=root, task="invsqrt", timeout_s=10, python="sh"
+                )
+                self.assertFalse(report["competition_verified"], report)
+                self.assertNotEqual(report["status"], "pass")
+
+    def test_fixture_json_pass_is_not_verified(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _official_tree(root, _PASS_STUB, fixture=True)
+            report = run_official_task(root=root, task="invsqrt", timeout_s=10, python="sh")
+            self.assertFalse(report["competition_verified"])
+            self.assertEqual(report["status"], "fixture_exit_ok")
 
     def test_timeout_does_not_verify(self) -> None:
         import tempfile
@@ -168,8 +229,8 @@ class InvocationTests(unittest.TestCase):
                 root,
                 textwrap.dedent(
                     """\
-                    import sys
-                    print("cost: 2")
+                    import json, sys
+                    print(json.dumps({"status": "PASS", "score": 2}))
                     sys.exit(0)
                     """
                 ),
@@ -209,7 +270,7 @@ class InvocationTests(unittest.TestCase):
                     ]
                 )
                 self.assertTrue(payload["competition_verified"], payload)
-                self.assertEqual(payload["command"][3:], ["--seed", "20261108"])
+                self.assertEqual(payload["command"][3:], [])
             packaged = _cli(
                 ["package", "--repo-root", str(ROOT), "--runs-root", str(runs)]
             )

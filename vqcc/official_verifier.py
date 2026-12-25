@@ -1,6 +1,6 @@
 """Invoke the official competition verifier scripts.
 
-The script names, arguments, and seed below match a private Kaggle notebook
+The script names below match a private Kaggle notebook
 run (Version 3, seed 20261108) that exited 0. This module does not contain
 that dataset and does not claim to have repeated that run.
 
@@ -143,12 +143,24 @@ def run_official_task(
     root: Path,
     task: str,
     artifact: Path | None = None,
-    seed: str = REFERENCE_SEED,
+    salt: str = "",
+    seed: str | None = None,
     timeout_s: int | None = None,
     log_dir: Path | None = None,
     python: str = "python3",
 ) -> dict:
-    """Run one official verifier. Does not read the artifact into memory."""
+    """Run one official verifier. Does not read the artifact into memory.
+
+    ``salt`` is forwarded as ``--salt`` only when non-empty. The official
+    scripts merge it with the submission sha256 to derive the RNG seed, and
+    their default is the empty salt. ``--seed`` is never passed: in the
+    official scripts it is an integer that overrides the hash and the salt.
+
+    ``seed`` is a deprecated, recorded-only alias kept so older callers
+    (the notebook seed travels in orchestrator state) do not break. It is
+    NOT forwarded, so the default run reproduces the official default
+    verification. Request a salt explicitly with ``salt=``.
+    """
 
     if task not in OFFICIAL_SCRIPTS:
         raise VerifierError(f"unknown task {task}")
@@ -164,7 +176,9 @@ def run_official_task(
         "script": str(script),
         "script_relative": OFFICIAL_SCRIPTS[task],
         "artifact": str(artifact),
-        "seed": str(seed),
+        "salt": str(salt or ""),
+        "seed": None if seed is None else str(seed),
+        "seed_forwarded": False,
         "timeout_s": timeout,
         "official_script": True,
         "mock_hook": False,
@@ -196,7 +210,9 @@ def run_official_task(
         return report
 
     cwd, env, cwd_source = _launch_environment(root, script)
-    command = [python, str(script), str(artifact), "--seed", str(seed)]
+    command = [python, str(script), str(artifact)]
+    if salt:
+        command += ["--salt", str(salt)]
     report["command"] = command
     report["cwd"] = str(cwd)
     report["cwd_source"] = cwd_source
@@ -255,10 +271,16 @@ def run_official_task(
     exit_ok = exit_code == 0 and not timed_out
     report["official_exit_pass"] = exit_ok
     json_rejected = parsed["cost_parse"] == "json_not_pass"
-    # Fixture trees exist so tests can check argv without claiming a dataset pass.
-    # A JSON status other than PASS is a verifier failure even if the process
-    # exited 0. A missing JSON document does not veto an exit-0 stub.
-    report["competition_verified"] = bool(exit_ok and not fixture and not json_rejected)
+    # Fail closed, same condition as generate_common.run_verifier: exit 0, no
+    # timeout, and the whole stdout is one JSON object with status PASS and a
+    # valid score. Fixture trees never claim a dataset pass.
+    explicit_pass = bool(
+        parsed["cost_parse"] == "json_score"
+        and parsed["verifier_status"] == "PASS"
+        and _stdout_is_pass_object(stdout or "")
+    )
+    report["explicit_json_pass"] = explicit_pass
+    report["competition_verified"] = bool(exit_ok and not fixture and explicit_pass)
     # A JSON score is the verifier's own task cost (spec FR-004). A bare
     # cost:/score: line is not that document, and a fixture is not the dataset.
     report["cost_authoritative"] = bool(
@@ -282,20 +304,20 @@ def run_official_task(
             "The official relative script exited 0 inside a .vqcc-fixture root. "
             "competition_verified stays false."
         )
+    elif not explicit_pass:
+        report["status"] = "unverified"
+        report["reason"] = (
+            f"The official script exited {exit_code} but stdout is not one JSON "
+            f"object with status PASS (parse: {parsed['cost_parse']}). "
+            "competition_verified stays false."
+        )
     else:
         report["status"] = "pass"
-        if report["cost_authoritative"]:
-            report["reason"] = (
-                "The official script exited 0 and stdout JSON status is PASS. "
-                "parsed_cost is that object's score field (FR-004). "
-                "leaderboard_score stays null (FR-008, FR-009, FR-016)."
-            )
-        else:
-            report["reason"] = (
-                "The official script exited 0. This is not an aggregate "
-                "leaderboard score. The stdout is not one PASS JSON score, "
-                "so the task cost is not authoritative."
-            )
+        report["reason"] = (
+            "The official script exited 0 and stdout JSON status is PASS. "
+            "parsed_cost is that object's score field (FR-004). "
+            "leaderboard_score stays null (FR-008, FR-009, FR-016)."
+        )
     return report
 
 
@@ -329,6 +351,14 @@ def _launch_environment(root: Path, script: Path) -> tuple[Path, dict[str, str],
     parts = extra + ([previous] if previous else [])
     env["PYTHONPATH"] = os.pathsep.join(parts)
     return cwd, env, source
+
+
+def _stdout_is_pass_object(stdout: str) -> bool:
+    try:
+        payload = json.loads(stdout)
+    except (ValueError, TypeError):
+        return False
+    return isinstance(payload, dict) and payload.get("status") == "PASS"
 
 
 def parse_verifier_stdout(stdout: str) -> dict:
