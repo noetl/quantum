@@ -951,6 +951,7 @@ def optimize_task(
         candidates_retained=accepted,
         baseline_cost=baseline_cost,
         retained_cost=best_cost,
+        salt=state.get("salt") or "",
         attempts=attempts,
         reason=_optimize_reason(status),
     )
@@ -967,7 +968,7 @@ def cost(
     state, run_dir = _load(repo_root, runs_root)
     reports = {}
     for task in TASKS:
-        reports[task] = _cost_one(state["tasks"].get(task) or {})
+        reports[task] = _cost_one(state, state["tasks"].get(task) or {})
     aggregate_report = _aggregate_report(aggregate, refcosts, reports)
     state["costs"] = {
         "tasks": reports,
@@ -1079,7 +1080,8 @@ def package(repo_root: Path, runs_root: Path) -> dict:
             "leaderboard_score": None,
             "note": (
                 "Packaging stays closed until all three official verifier scripts "
-                "exit 0 on a non-fixture dataset. A generic hook exit 0 is not enough."
+                "report an explicit JSON PASS under the run salt on a non-fixture "
+                "dataset. Exit 0 alone or a generic hook is not enough."
             ),
         }
     elif not state.get("package_when_verified"):
@@ -1342,7 +1344,8 @@ def _strict_optimization(
 
     ``accepted`` and ``retained_cost`` stand only while the task is verified,
     and ``accepted`` also needs its last accepted attempt to be an explicit
-    pass under the run salt.
+    pass under the run salt. ``baseline_cost`` and ``retained_cost`` are also
+    dropped when the summary was written under another salt.
     """
 
     if not optimization:
@@ -1372,8 +1375,11 @@ def _strict_optimization(
                 "the run salt. Reverify."
             ),
         )
-    if "retained_cost" in summary and (stale_accept or not task_verified):
+    stale_salt = not _salt_current(state, optimization)
+    if "retained_cost" in summary and (stale_accept or stale_salt or not task_verified):
         summary["retained_cost"] = None
+    if "baseline_cost" in summary and stale_salt:
+        summary["baseline_cost"] = None
     return summary
 
 
@@ -1627,10 +1633,12 @@ def _candidate_artifact(state: dict, task: str) -> Path | None:
     return _task_circuit_path(state["tasks"].get(task) or {})
 
 
-def _cost_one(artifact: dict) -> dict:
+def _cost_one(state: dict, artifact: dict) -> dict:
     verification = artifact.get("verification") or {}
+    salt_current = _salt_current(state, verification)
     if (
         _report_cost_trusted(verification)
+        and salt_current
         and verification.get("parsed_cost") is not None
     ):
         return {
@@ -1668,6 +1676,11 @@ def _cost_one(artifact: dict) -> dict:
         base["ignored_reason"] = (
             "A verifier stdout parse that is not cost_authoritative "
             "is not used as the task cost."
+            if salt_current
+            else (
+                f"Verified under salt {verification.get('salt') or ''!r}, the run salt "
+                f"is {state.get('salt') or ''!r}. Reverify."
+            )
         )
     if not measurement or measurement.get("status") != "measured":
         base["status"] = "not_computed"

@@ -148,15 +148,19 @@ class InvocationTests(unittest.TestCase):
             salted = run_official_task(
                 root=root, task="dqi", salt="abc", timeout_s=10, python="sh"
             )
-            self.assertEqual(salted["command"][3:], ["--salt", "abc"])
+            self.assertEqual(salted["command"][3:], ["--salt=abc"])
             self.assertEqual(salted["salt"], "abc")
+            dashed = run_official_task(
+                root=root, task="dqi", salt="-s1", timeout_s=10, python="sh"
+            )
+            self.assertEqual(dashed["command"][3:], ["--salt=-s1"])
             for salt in ("", None):
                 kwargs = {} if salt is None else {"salt": salt}
                 plain = run_official_task(
                     root=root, task="dqi", timeout_s=10, python="sh", **kwargs
                 )
                 self.assertEqual(len(plain["command"]), 3)
-                self.assertNotIn("--salt", plain["command"])
+                self.assertEqual(plain["command"][3:], [])
             # The legacy notebook seed is recorded but never forwarded.
             legacy = run_official_task(
                 root=root, task="dqi", seed="20261108", timeout_s=10, python="sh"
@@ -345,7 +349,7 @@ class SaltCliAndLegacyGateTests(unittest.TestCase):
                 ["verify-official", "--task", "dqi", "--timeout", "10",
                  "--salt", "s1", "--seed", "20261108", *base]
             )
-            self.assertEqual(salted["command"][3:], ["--salt", "s1"])
+            self.assertEqual(salted["command"][3:], ["--salt=s1"])
             self.assertNotIn("--seed", salted["command"])
             self.assertEqual(salted["seed"], "20261108")
             plain = _cli(
@@ -396,9 +400,9 @@ class SaltCliAndLegacyGateTests(unittest.TestCase):
             "parsed_cost": 3.0,
             "cost_parse": "json_score",
         }
-        self.assertFalse(_cost_one({"role": "x", "verification": legacy})["cost_authoritative"])
+        self.assertFalse(_cost_one({}, {"role": "x", "verification": legacy})["cost_authoritative"])
         legacy["explicit_json_pass"] = True
-        self.assertTrue(_cost_one({"role": "x", "verification": legacy})["cost_authoritative"])
+        self.assertTrue(_cost_one({}, {"role": "x", "verification": legacy})["cost_authoritative"])
 
 
 class SaltPersistenceAndRecordTests(unittest.TestCase):
@@ -453,13 +457,14 @@ class SaltPersistenceAndRecordTests(unittest.TestCase):
                  "--verify-timeout", "10", *base]
             )
             self.assertEqual(outcome["status"], "accepted", outcome)
+            self.assertEqual(outcome["salt"], "s1")
             calls = [json.loads(line) for line in log.read_text().splitlines()]
             # The stale baseline is reverified, then the proposal; both salted.
             self.assertEqual(
-                calls, [[False, ["--salt", "s1"]], [True, ["--salt", "s1"]]]
+                calls, [[False, ["--salt=s1"]], [True, ["--salt=s1"]]]
             )
             # Omitted keeps the stored salt; an explicit empty one replaces it.
-            self.assertEqual(_cli(verify)["command"][3:], ["--salt", "s1"])
+            self.assertEqual(_cli(verify)["command"][3:], ["--salt=s1"])
             self.assertEqual(_cli([*verify, "--salt", ""])["command"][3:], [])
             self.assertEqual(self._state(runs)[1]["salt"], "")
 
@@ -500,6 +505,55 @@ class SaltPersistenceAndRecordTests(unittest.TestCase):
             self.assertEqual(summary["status"], "unverified")
             self.assertIsNone(summary["retained_cost"])
             self.assertFalse(summary["attempts"][0]["competition_verified"])
+
+    def test_cost_and_aggregate_never_mix_salts(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runs, base = self._start(tmp)
+            _cli(["verify", *base])
+            cost = ["cost", "--aggregate", "--ref-invsqrt", "100", "--ref-dqi", "100",
+                    "--ref-dfthcsos", "100", *base]
+            fresh = _cli(cost)
+            self.assertTrue(fresh["aggregate"]["computed"], fresh["aggregate"])
+            # Reverifying one task moves the run salt; the other two are stale.
+            _cli(["verify-official", "--task", "dqi", "--timeout", "10", "--salt", "s1", *base])
+            mixed = _cli(cost)
+            self.assertTrue(mixed["tasks"]["dqi"]["cost_authoritative"])
+            for task in ("invsqrt", "dfthcsos"):
+                report = mixed["tasks"][task]
+                self.assertFalse(report["cost_authoritative"], report)
+                self.assertFalse(report["competition_cost"], report)
+                self.assertNotEqual(report.get("value"), 100.0, report)
+                self.assertIn("run salt is 's1'", report["ignored_reason"])
+            self.assertFalse(mixed["aggregate"]["computed"])
+            self.assertEqual(
+                mixed["aggregate"]["missing_authoritative_costs"],
+                ["invsqrt", "dfthcsos"],
+            )
+
+    def test_record_drops_costs_from_an_old_salt(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runs, base = self._start(tmp)
+            _cli(["verify", *base])
+            path, state = self._state(runs)
+            for status in ("rejected", "unchanged"):
+                state["tasks"]["invsqrt"]["optimization"] = {
+                    "status": status, "salt": "", "baseline_cost": 100.0,
+                    "retained_cost": 100.0,
+                }
+                path.write_text(json.dumps(state), encoding="utf-8")
+                verify = ["verify-official", "--task", "invsqrt", "--timeout", "10", *base]
+                for salt, expected in (("", 100.0), ("s1", None)):
+                    _cli([*verify, "--salt", salt])
+                    summary = _cli(["record", *base])["tasks"]["invsqrt"]["optimization"]
+                    self.assertEqual(
+                        (summary["status"], summary["baseline_cost"], summary["retained_cost"]),
+                        (status, expected, expected),
+                    )
+                path, state = self._state(runs)
 
     def test_record_does_not_trust_legacy_verified_flags(self) -> None:
         import tempfile

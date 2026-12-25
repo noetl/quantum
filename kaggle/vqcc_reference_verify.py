@@ -11,8 +11,9 @@ The dataset mount used by the recorded reference run is:
 
     /kaggle/input/competitions/google-verifiable-quantum-circuit-compilation
 
-Override with VQCC_DATA_ROOT or --data-root. Seed defaults to 20261108, the
-seed of that private reference run, not the leaderboard salt.
+Override with VQCC_DATA_ROOT or --data-root. --seed is deprecated and
+record-only (default 20261108, the seed of that private reference run): it is
+not forwarded and does not affect verification. --salt does, when non-empty.
 """
 
 from __future__ import annotations

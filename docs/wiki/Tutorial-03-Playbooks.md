@@ -8,8 +8,9 @@ This is the wiki copy of `docs/tutorial/03-playbooks.md`. Wording matches that p
 Two playbooks. Both are `apiVersion: noetl.io/v2` and both start with a step
 named `start`. Neither file embeds a circuit or a numeric score (US5,
 acceptance scenario 2). Workload keys are `mode`, `data_dir`, `runs_root`,
-`repo_root`, and `seed` (default `20261108`). Override with
-`noetl run ... --set key=value`.
+`repo_root`, `salt` (default empty; a non-empty value goes to the official
+verifiers), and `seed` (deprecated, record-only, default `20261108`). Override
+with `noetl run ... --set key=value`.
 
 The diagram on the [index](Tutorial) is this flow. The optimize steps exist
 only in the second playbook.

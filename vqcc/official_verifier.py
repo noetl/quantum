@@ -214,7 +214,8 @@ def run_official_task(
     cwd, env, cwd_source = _launch_environment(root, script)
     command = [python, str(script), str(artifact)]
     if salt:
-        command += ["--salt", str(salt)]
+        # One token, so argparse accepts a salt that starts with "-".
+        command.append(f"--salt={salt}")
     report["command"] = command
     report["cwd"] = str(cwd)
     report["cwd_source"] = cwd_source
