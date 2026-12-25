@@ -90,6 +90,8 @@ the control between its derivation and the ring swap other than the balanced X p
 deviation Codex listed (X, NEG, an extra CX/CCX write, HMR, R, SWAP, CSWAP target) is caught
 (``test_ring_control_history_is_checked``).  What stays a premise: that the single derivation write
 computes the same function in both rounds (a CX from a different source qubit is not detected).
+Only lineage-bearing records (a pre-forward tag on a or b) are accounted: untagged scratch CSWAPs inside a
+round mark are matched like any record but never counted as unmatched / refused.
 Unmatched round-symbolic records at ``evaluator_rev`` / the end of the stream are violations.  A forward round with no
 reverse partner, a different pairing or order, or an intervening foreign swap still leaves the
 union and is reported at the first uncorrected HMR / ``evaluator_rev``.
@@ -213,6 +215,14 @@ class _Rec:
         self.sym, self.batch, self.ctl_ok = sym, batch, ctl_ok
         self.ppa, self.ppb = _proj(pre_a), _proj(pre_b)     # word-level pre-forward tags
 
+    @property
+    def counted(self):
+        """A round-symbolic record is *accounted* (``sym_open``, control-history refusals) only
+        when it carries lineage (a pre-forward tag on a or b).  A scratch CSWAP between two
+        untagged qubits has nothing to hide or move; it stays in the LIFO record stacks (so the
+        matching of the lineage-bearing records is exactly as before) but is never counted."""
+        return self.sym is not None and (self.pre_a is not None or self.pre_b is not None)
+
 
 def _proj(t):
     """Word-level projection of a tag (bit positions erased): within-word bit permutations (SWAPs)
@@ -301,7 +311,7 @@ class GuOpStreamScan:
             nonlocal sym_open
             if r.valid:
                 r.valid = False
-                if r.sym is not None:
+                if r.counted:
                     sym_open -= 1
 
         def drop_records(q, keep_sym=False, nonsym_only=False):
@@ -347,8 +357,10 @@ class GuOpStreamScan:
             c = chist.get(q)
             return c is not None and c[0] == 1 and c[1] == 0 and not c[2]
 
-        def ctl_refuse():
-            stats["sym_ctl_refused"] += 1
+        def ctl_refuse(r):
+            # the undo is refused either way; only lineage-bearing records are reported
+            if r.counted:
+                stats["sym_ctl_refused"] += 1
             return False
 
         def covers_word(origins):
@@ -639,7 +651,7 @@ class GuOpStreamScan:
                         and tags.get(r.a) == r.post_a and tags.get(r.b) == r.post_b):
                     sa.pop()
                     sb.pop()
-                    if r.sym is not None:
+                    if r.counted:
                         sym_open -= 1
                     stats["cswap_undos"] += 1
                     set_tag(r.a, r.pre_a)
@@ -648,13 +660,14 @@ class GuOpStreamScan:
                         and r.sym == cur_sym[1] and ctl not in (a, b) and {r.a, r.b} == {a, b}
                         and rev_map.get(batch_id, r.batch) == r.batch
                         and fwd_map.get(r.batch, batch_id) == batch_id
-                        and (ctl_ok and r.ctl_ok or ctl_refuse())):
+                        and (ctl_ok and r.ctl_ok or ctl_refuse(r))):
                     # round-symbolic undo: the reverse round re-derives its control, so it is
                     # matched by round key, run and pair, not by control qubit / version.
                     rev_map[batch_id], fwd_map[r.batch] = r.batch, batch_id
                     sa.pop()
                     sb.pop()
-                    sym_open -= 1
+                    if r.counted:
+                        sym_open -= 1
                     r.valid = False
                     stats["cswap_sym_undos"] += 1
                     set_tag(r.a, r.pre_a)
@@ -666,7 +679,7 @@ class GuOpStreamScan:
                         set_tag(q, u)
                     sym = cur_sym[1] if cur_sym is not None and cur_sym[0] == "fwd" else None
                     rec = _Rec(ctl, a, b, ta, tb, u, u, ver.get(ctl, 0), sym, batch_id, ctl_ok)
-                    if sym is not None:
+                    if rec.counted:
                         sym_open += 1
                     records.setdefault(a, []).append(rec)
                     records.setdefault(b, []).append(rec)
@@ -1152,6 +1165,33 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
         self.assertEqual(res.stats["sym_open"], 1)
         self.assertViolation(res, "unmatched round-symbolic")
         res = scan(fwd, round_marks=self.RM)                 # no window: reported at the end
+        self.assertViolation(res, "unmatched round-symbolic")
+
+    def test_untagged_scratch_cswap_is_not_accounted(self):
+        """Lineage-free CSWAPs (both targets untagged) inside a forward round are scratch: not
+        unmatched, not control-refused.  A lineage-bearing ring swap stays flagged."""
+        S1, S2 = 40, 41                                      # untagged scratch qubits
+        scratch = [tag("enter", "r_fwd_0"), op("CX", ANC, CTL), op("CSWAP", CTL, S1, S2),
+                   tag("exit", "r_fwd_0")]
+        res = scan(stream(scratch), round_marks=self.RM)
+        res.assert_clean()
+        self.assertEqual(res.stats["sym_open"], 0)
+        # same with the end-of-stream check (no window)
+        res = scan(scratch, round_marks=self.RM)
+        self.assertEqual(res.stats["sym_open"], 0)
+        self.assertFalse(any("unmatched" in str(v) for v in getattr(res, "violations", [])))
+        # reverse undo of a scratch record with a deviating control history: refused, uncounted
+        rev = [tag("enter", "r_rev_0"), op("CX", ANC, CTL2), op("CX", ANC, CTL2),
+               op("CSWAP", CTL2, S1, S2), tag("exit", "r_rev_0")]
+        res = scan(stream(scratch + rev), round_marks=self.RM)
+        self.assertEqual(res.stats["sym_ctl_refused"], 0)
+        self.assertEqual(res.stats["sym_open"], 0)
+        # a lineage-bearing forward ring swap with no reverse partner is still flagged,
+        # even next to a scratch CSWAP in the same round
+        fwd = [tag("enter", "r_fwd_0"), op("CX", ANC, CTL), op("CSWAP", CTL, WB[0], WA[0]),
+               op("CSWAP", CTL, S1, S2), tag("exit", "r_fwd_0")]
+        res = scan(stream(fwd), round_marks=self.RM)
+        self.assertEqual(res.stats["sym_open"], 1)
         self.assertViolation(res, "unmatched round-symbolic")
 
     def test_group_needs_distinct_bits_of_one_word(self):
