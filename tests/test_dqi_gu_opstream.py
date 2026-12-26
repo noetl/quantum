@@ -39,7 +39,8 @@ exactly) only when it is the exact inverse of the most recent controlled swap of
 same control qubit, same target pair, no intervening HMR/R/SWAP on either target (those drop the
 records of that qubit), no intervening change of the control's value (CX/CCX/X target, SWAP,
 HMR, R or a CSWAP target), and the targets still carry exactly the tags the forward swap left.
-Otherwise the union stays (never clears), which can only add violations, not hide them.
+Otherwise the union stays (never clears); that is conservative for the window and ancilla checks
+(it can only add tags there).
 
 Round-symbolic ring swaps (``round_marks``; off by default)
 ------------------------------------------------------------
@@ -89,7 +90,10 @@ SWAP / CSWAP-target / NEG / conditional write.  The real stream has no CX/CCX/X/
 the control between its derivation and the ring swap other than the balanced X pairs, so every
 deviation Codex listed (X, NEG, an extra CX/CCX write, HMR, R, SWAP, CSWAP target) is caught
 (``test_ring_control_history_is_checked``).  What stays a premise: that the single derivation write
-computes the same function in both rounds (a CX from a different source qubit is not detected).
+computes the same function in both rounds (a CX from a different source qubit is not detected).  In particular the forward and the reverse
+control are different physical qubits with different derivation sequences on the real circuit
+(forward: one CCX; reverse: CX-based), so "reverse control == forward control" is a premise guarded
+ONLY by the *shape* of each control's own history; differing derivation sources are not detected.
 Only lineage-bearing records (a pre-forward tag on a or b) are accounted: untagged scratch CSWAPs inside a
 round mark are matched like any record but never counted as unmatched / refused.
 Unmatched round-symbolic records at ``evaluator_rev`` / the end of the stream are violations.  A forward round with no
@@ -120,8 +124,15 @@ Rules:
    ``PUSH_CONDITION`` scope) before its ``@exit``, no phase operand may be one of the group's own
    measured qubits, and no qubit-changing non-phase operation may be conditioned on an outcome bit (or on a classical
    scratch bit derived from one by conditioned BIT_INVERT / BIT_STORE*) anywhere in the block (also
-   after all bits were discharged); classical bit ops writing only scratch bits are allowed, and a
-   CZ / Z conditioned on a derived scratch bit discharges the outcome bits it derives from.  Soundness argument: inside the window the word equals a bilinear product
+   after all bits were discharged); classical bit ops writing only scratch bits are allowed (any BIT_STORE* / BIT_INVERT
+   writing a group outcome bit inside the block is a violation).  Each scratch bit is tracked as an
+   XOR of outcome bits (BIT_STORE0/1 reset it, a conditioned BIT_INVERT toggles it by the
+   condition's expression, transitively); a CZ / Z conditioned on it discharges exactly the
+   outcome bits in its current expression (empty or constant-containing expressions, and
+   non-linear ones from conditioned stores, discharge nothing).  A phase term (op, operand set,
+   condition expression) applied an even number of times within the block cancels: it is
+   flagged, and discharges nothing.  Not checked (documented limitation): that the CZ operands
+   are the right product words.  Soundness argument: inside the window the word equals a bilinear product
    of words that stay live, so the HMR outcome's phase kickback is exactly corrected by the CZ
    fix-up; without the fix-up (or outside the window, where the qubit still holds syndrome
    data) the outcome would leave a random phase on the syndrome.
@@ -186,6 +197,7 @@ D_WORD = 12                      # D: qubits per GF(4096) word == outcome bits p
 EU_ROUND_MARKS = r"^eu_(?P<dir>fwd|rev)_(?P<key>\d+)$"
 _TAG = re.compile(r"^@(enter|exit):(.+)$")
 _BLOCK_NUM = re.compile(r"_\d+$")
+CONST1 = "1"                     # constant-1 symbol inside a derived scratch-bit XOR expression
 
 
 class ScanResult:
@@ -276,7 +288,8 @@ class GuOpStreamScan:
         group = []                       # [(qubit, bit, origin)] S-origin HMRs awaiting fix-up
         need, gbits = set(), frozenset() # outcome bits of the open fix-up not yet read / all
         gqs = frozenset()                # qubits measured by the open fix-up's group
-        derived = {}                     # classical scratch bit -> group outcome bits it derives from
+        derived = {}                     # classical scratch bit -> (linear?, XOR symbol set), see expr_of
+        pterms = {}                      # (op, operand set, condition exprs) -> [count, discharged bits]
         chist = {}                       # qubit -> [CX/CCX writes, X parity, tainted] since clean
         track = self.round_marks is not None
         ev = 0                           # 0 none, 1 in evaluator, 2 window open, 3 evaluator_rev
@@ -295,6 +308,10 @@ class GuOpStreamScan:
                      s_hmr_groups=0, fixups=0, windows_opened=0)
         max_listed = self.max_listed
         allowed = ALLOWED
+
+        def expr_of(c_):
+            """(linear, XOR symbol set) of a classical bit; a bit never derived is its own symbol."""
+            return derived.get(c_, (True, frozenset((c_,))))
 
         def bad(k, msg):
             nonlocal count
@@ -513,10 +530,19 @@ class GuOpStreamScan:
                     if nm == GF:
                         stats["fixups"] += 1
                         if GF not in stack:
+                            odd = set()
+                            for (pn, pq, _pc), (cnt_, dis_) in pterms.items():
+                                if cnt_ % 2:
+                                    odd |= dis_
+                                else:
+                                    bad(k, f"fix-up phase term {pn}{sorted(pq)} applied {cnt_}x "
+                                           "under the same condition (the corrections cancel)")
+                            need.difference_update(odd)
                             if need:
                                 bad(k, f"fix-up block never read outcome bits {sorted(need)}")
                             need, gbits, gqs = set(), frozenset(), frozenset()
                             derived.clear()
+                            pterms.clear()
                     elif nm == "evaluator":
                         marks["ev_exit"] += 1
                         if ev == 1:
@@ -594,23 +620,45 @@ class GuOpStreamScan:
                 bad(k, f"conditioned {name} (condition(s) {eff}) is not modelled")
             if gbits:                        # inside an open fix-up block (even once all discharged)
                 bitop = name in ("BIT_STORE0", "BIT_STORE1", "BIT_INVERT")
-                # sources: group outcome bits an effective condition (transitively) depends on
+                # Each classical scratch bit is tracked as an XOR (symmetric difference) of
+                # symbols: group outcome bits, other bits, and CONST1.  ``linear`` is False once
+                # it went through a conditioned store / an AND of several conditions: such a bit
+                # still *depends* on its symbols (so conditioning a qubit op on it is flagged) but
+                # never discharges an outcome bit.
+                exprs = [expr_of(c_) for c_ in eff]
                 src = set()
-                for c_ in eff:
-                    if c_ in gbits:
-                        src.add(c_)
-                    elif c_ in derived:
-                        src |= derived[c_]
+                for _l, e_ in exprs:
+                    src |= e_ & gbits
+                single = len(exprs) == 1
                 if bitop:
-                    # classical scratch computation (parities of outcome bits): no qubit changes
                     tb_ = op.bits[0]
-                    if src:
-                        derived.setdefault(tb_, set()).update(src)
-                    elif not eff and name != "BIT_INVERT":
-                        derived.pop(tb_, None)      # unconditioned store overwrites the scratch
+                    if tb_ in gbits:
+                        bad(k, f"{name} writes fix-up outcome bit {tb_} inside the fix-up block")
+                    lin_t, e_t = expr_of(tb_)
+                    if name == "BIT_STORE0" and not eff:
+                        derived[tb_] = (True, frozenset())
+                    elif name == "BIT_STORE1" and not eff:
+                        derived[tb_] = (True, frozenset({CONST1}))
+                    elif name == "BIT_INVERT" and not eff:
+                        derived[tb_] = (lin_t, e_t ^ {CONST1})
+                    elif name == "BIT_INVERT" and single:
+                        lin_c, e_c = exprs[0]
+                        derived[tb_] = (lin_t and lin_c, e_t ^ e_c)
+                    else:                     # conditioned store / several conditions: nonlinear
+                        deps = set(e_t)
+                        for _l, e_ in exprs:
+                            deps |= e_
+                        derived[tb_] = (False, frozenset(deps))
                 elif eff and name in PHASE_OPS:
-                    need.difference_update(eff)
-                    need.difference_update(src)     # CZ/Z on a derived scratch bit counts
+                    # discharged outcome bits: those in the XOR expression of the condition, and
+                    # only when it is linear, constant-free and non-empty (empty = never fires)
+                    dis = set()
+                    if single and exprs[0][0] and CONST1 not in exprs[0][1]:
+                        dis = set(exprs[0][1] & gbits)
+                    key = (name, frozenset(qs), frozenset(e_ for _l, e_ in exprs))
+                    ent = pterms.setdefault(key, [0, set()])
+                    ent[0] += 1
+                    ent[1] |= dis
                 elif src:
                     bad(k, f"non-phase {name} conditioned on a fix-up outcome bit "
                            f"{sorted(src)}")
@@ -748,6 +796,16 @@ class GuOpStreamScan:
         for q, tg in tags.items():
             if q not in omega and q not in hi:
                 bad(-1, f"qubit {q} still holds S provenance {tg[0]} at the end (un-zeroed ancilla)")
+        if ev == 3:                          # same physical-S checks as at @enter:evaluator_rev
+            for q in omega:
+                tg = tags.get(q)
+                if tg != (OMEGA, frozenset()):
+                    bad(-1, f"Omega qubit {q} carries tag {tg} at the end "
+                            "(expected exactly Omega, no S_hi lineage)")
+            for q in hi:
+                tg = tags.get(q)
+                if tg is not None and tg[0] & OMEGA:
+                    bad(-1, f"physical S_hi qubit {q} carries Omega provenance at the end")
         if ev == 2:
             bad(-1, "evaluator window never closed by evaluator_rev")
         if self.require_window and marks != dict(ev_enter=1, ev_exit=1, rev_enter=1, rev_exit=1):
@@ -1179,7 +1237,7 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
         # same with the end-of-stream check (no window)
         res = scan(scratch, round_marks=self.RM)
         self.assertEqual(res.stats["sym_open"], 0)
-        self.assertFalse(any("unmatched" in str(v) for v in getattr(res, "violations", [])))
+        self.assertFalse(any("unmatched" in str(v) for v in res.violations))
         # reverse undo of a scratch record with a deviating control history: refused, uncounted
         rev = [tag("enter", "r_rev_0"), op("CX", ANC, CTL2), op("CX", ANC, CTL2),
                op("CSWAP", CTL2, S1, S2), tag("exit", "r_rev_0")]
@@ -1261,6 +1319,37 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
                                     op("CZ", FQ1, FQ2, cond=SC)] + [tag("exit", GF)])
         self.assertViolation(scan(stream(body)), "never read outcome bits")
 
+    def test_cancelled_or_overwritten_fixup_is_flagged(self):
+        SC = 300
+        inv = lambda b: op("BIT_INVERT", bit=SC, cond=b)
+        czs = lambda: op("CZ", FQ1, FQ2, cond=SC)
+
+        def blk(*body):
+            return stream(hmr_word(WA, BA) + [tag("enter", GF)] + list(body) + [tag("exit", GF)])
+
+        rest = [op("CZ", FQ1, FQ2, cond=b) for b in BA[1:]]
+        # net-zero parity: o1 toggled twice before the CZ leaves scratch = 0
+        self.assertViolation(scan(blk(op("BIT_STORE0", bit=SC), inv(BA[0]), inv(BA[0]), czs(),
+                                      *rest)), "never read outcome bits")
+        # same conditioned CZ twice cancels
+        self.assertViolation(scan(blk(*[op("CZ", FQ1, FQ2, cond=b) for b in BA],
+                                      op("CZ", FQ1, FQ2, cond=BA[0]))), "cancel")
+        self.assertViolation(scan(blk(op("BIT_STORE0", bit=SC), inv(BA[0]), czs(), czs(),
+                                      *rest)), "cancel")
+        # scratch reset by a store before the CZ: discharges nothing
+        self.assertViolation(scan(blk(op("BIT_STORE0", bit=SC), inv(BA[0]),
+                                      op("BIT_STORE0", bit=SC), czs(), *rest)),
+                             "never read outcome bits")
+        # outcome bit overwritten by BIT_STORE0 / BIT_INVERT inside the block, then used
+        for w in (op("BIT_STORE0", bit=BA[0]), op("BIT_STORE1", bit=BA[0]),
+                  op("BIT_INVERT", bit=BA[0])):
+            self.assertViolation(scan(blk(w, *[op("CZ", FQ1, FQ2, cond=b) for b in BA])),
+                                 "writes fix-up outcome bit")
+        # legitimate: toggle, use, and uncompute AFTER the use is still a single odd use
+        ok = blk(op("BIT_STORE0", bit=SC), inv(BA[0]), inv(BA[1]), czs(), inv(BA[0]), inv(BA[1]),
+                 op("CZ", FQ1, FQ2, cond=BA[2]))
+        scan(ok, require_window=True).assert_clean()
+
     def test_derived_scratch_bit_conditioning_qubit_ops_is_flagged(self):
         SC = 300
         for bad_op, text in ((op("CX", FQ1, FQ2, cond=SC), "non-phase CX"),
@@ -1310,6 +1399,15 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
         # an HMR outcome bit must not overwrite an E input bit
         self.assertViolation(scan(stream(fixed_word(WA, (E[0], 201, 202)))), "overwrites an E")
         self.assertViolation(scan(stream([op("HMR", ANC, bit=E[1])])), "overwrites an E")
+
+    def test_physical_s_provenance_is_checked_at_the_end(self):
+        """After evaluator_rev, an Omega <-> S_hi SWAP is caught by the end-of-stream checks."""
+        body = stream([]) + [op("SWAP", OM[0], WA[0])]
+        res = scan(body)
+        self.assertViolation(res, "Omega qubit")
+        self.assertViolation(res, "physical S_hi qubit")
+        self.assertViolation(res, "at the end")
+        scan(stream([]), require_window=True).assert_clean()
 
     def test_omega_qubits_carry_no_hi_lineage_at_evaluator_rev(self):
         body = [op("SWAP", WA[0], ANC), op("CSWAP", CTL, OM[0], ANC)]
@@ -1518,15 +1616,12 @@ class GuOpStreamProvenance(unittest.TestCase):
         # (With undos == total and open == 0, killed == 0 follows: a killed record can never undo.)
         sym = {k: st[k] for k in ("cswap_sym_undos", "sym_open", "sym_ctl_refused",
                                   "sym_swap_kept", "sym_swap_killed", "cswap_undos")}
-        print(f"\ngu opstream symbolic stats: {sym}")
         self.assertEqual(st["cswap_sym_undos"], 35 * 19 * D_WORD, sym)
         self.assertEqual(st["sym_open"], 0, sym)
         self.assertEqual(st["sym_ctl_refused"], 0, sym)
         self.assertEqual(st["sym_swap_killed"], 0, sym)
-        # SWAPs that kept sym records (within-word permutations / untagged-untagged): the exact
-        # count is a property of the real stream, read off the printed stats on MS-A2; here only
-        # "the keep path is exercised" is pinned (see the report that accompanies this change).
-        self.assertGreater(st["sym_swap_kept"], 0, sym)
+        # SWAPs that kept sym records: exact count measured on MS-A2 (change detector)
+        self.assertEqual(st["sym_swap_kept"], 790933, sym)
 
 
 if __name__ == "__main__":
