@@ -51,7 +51,7 @@ US1, US2, FR-001, FR-002, FR-003.
 US1 scenarios 1 and 2, FR-010, FR-011.
 
 - [x] Missing `data/verifiers` blocks, and `competition_verified` stays false.
-- [x] The three official scripts are called with `--seed` and no weakening flag.
+- [x] The three official scripts are called with `--salt` only for a non-empty salt, never `--seed`, and no weakening flag.
 - [x] A generic `verify` hook cannot set `competition_verified`. A
       `.vqcc-fixture` tree cannot either.
 - [x] Versions 7 and 8 recorded `verifier_status: PASS` and a JSON `score` on

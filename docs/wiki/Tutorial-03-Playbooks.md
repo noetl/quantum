@@ -8,8 +8,9 @@ This is the wiki copy of `docs/tutorial/03-playbooks.md`. Wording matches that p
 Two playbooks. Both are `apiVersion: noetl.io/v2` and both start with a step
 named `start`. Neither file embeds a circuit or a numeric score (US5,
 acceptance scenario 2). Workload keys are `mode`, `data_dir`, `runs_root`,
-`repo_root`, and `seed` (default `20261108`). Override with
-`noetl run ... --set key=value`.
+`repo_root`, `salt` (default empty; a non-empty value goes to the official
+verifiers), and `seed` (deprecated, record-only, default `20261108`). Override
+with `noetl run ... --set key=value`.
 
 The diagram on the [index](Tutorial) is this flow. The optimize steps exist
 only in the second playbook.
@@ -26,7 +27,7 @@ US5, FR-016. Eleven shell steps:
 | `adapt_invsqrt` | Imports an on-disk invsqrt baseline by path and SHA-256, or writes nothing. |
 | `adapt_dqi` | Same for dqi. |
 | `adapt_dfthcsos` | Same for the dfthcsos directory. |
-| `verify_invsqrt` | Official invsqrt script with `--seed`. Missing script blocks. |
+| `verify_invsqrt` | Official invsqrt script, with `--salt` only for a non-empty salt. Missing script blocks. |
 | `verify_dqi` | Official dqi script, after invsqrt. The sample is large and is passed by path. |
 | `verify_dfthcsos` | Official dfthcsos script. No flag that weakens the check. |
 | `cost` | Copies an authoritative verifier JSON `score` when one was stored (FR-004). Otherwise prices invsqrt from kickmix counts. `leaderboard_score` stays null (FR-008, FR-009, FR-016). |

@@ -120,6 +120,7 @@ def prepare_run(
     data_dir: Path,
     seed: str = REFERENCE_SEED,
     package_when_verified: bool = False,
+    salt: str | None = None,
 ) -> dict:
     if mode not in {"competition", "structural"}:
         raise PipelineError("mode must be competition or structural")
@@ -157,6 +158,7 @@ def prepare_run(
             "kickmix": _kickmix_status(),
         },
         "seed": str(seed),
+        "salt": str(salt or ""),
         "package_when_verified": bool(package_when_verified),
         "tasks": {},
         "verification": None,
@@ -212,13 +214,21 @@ def adapt_task(repo_root: Path, runs_root: Path, task: str) -> dict:
     return _step("adapt", state, task=task, artifact=record)
 
 
-def verify(repo_root: Path, runs_root: Path, seed: str | None = None, timeout_s: int | None = None) -> dict:
+def verify(
+    repo_root: Path,
+    runs_root: Path,
+    seed: str | None = None,
+    timeout_s: int | None = None,
+    salt: str | None = None,
+) -> dict:
     """Run the three official verifiers one after another."""
 
     reports = []
     for task in TASKS:
         reports.append(
-            verify_official(repo_root, runs_root, task, seed=seed, timeout_s=timeout_s)
+            verify_official(
+                repo_root, runs_root, task, seed=seed, timeout_s=timeout_s, salt=salt
+            )
         )
     state, _run_dir = _load(repo_root, runs_root)
     return _step("verify", state, **(state.get("verification") or {}))
@@ -230,10 +240,19 @@ def verify_official(
     task: str,
     seed: str | None = None,
     timeout_s: int | None = None,
+    salt: str | None = None,
 ) -> dict:
+    """``seed`` is deprecated and record-only; ``salt`` is forwarded as --salt.
+
+    An explicit ``salt`` (the empty string included) is stored as the run salt,
+    which later verifications and ``optimize`` use. ``None`` keeps it.
+    """
+
     if task not in TASKS:
         raise PipelineError(f"unknown task {task}")
     state, run_dir = _load(repo_root, runs_root)
+    if salt is not None:
+        state["salt"] = str(salt)
     if state["mode"] == "structural":
         report = {
             "task": task,
@@ -267,6 +286,7 @@ def verify_official(
                 task=task,
                 artifact=artifact,
                 seed=seed or state.get("seed") or REFERENCE_SEED,
+                salt=state.get("salt") or "",
                 timeout_s=timeout_s,
                 log_dir=run_dir / "official",
             )
@@ -707,8 +727,8 @@ def optimize_task(
     verification = (state["tasks"].get(task) or {}).get("verification") or {}
     synthetic = os.environ.get("VQCC_SYNTHETIC_CIRCUIT", "").strip()
     drill = False
-    authoritative = bool(
-        verification.get("competition_verified") and verification.get("cost_authoritative")
+    authoritative = _report_cost_trusted(verification) and _salt_current(
+        state, verification
     )
     if not authoritative:
         out_of_time = time.monotonic() + 1 >= deadline
@@ -722,7 +742,11 @@ def optimize_task(
             summary.update(
                 status="timeout" if out_of_time else "blocked",
                 circuit_written=False,
-                baseline_verification_status=verification.get("status"),
+                baseline_verification_status=(
+                    "unverified"
+                    if verification.get("status") == "pass"
+                    else verification.get("status")
+                ),
                 reason=(
                     "Time budget exhausted before an authoritative baseline pass. "
                     "No candidate was written."
@@ -860,6 +884,7 @@ def optimize_task(
             task=task,
             artifact=proposal,
             seed=state.get("seed") or REFERENCE_SEED,
+            salt=state.get("salt") or "",
             timeout_s=timeout,
             log_dir=run_dir / "official" / "proposals" / task,
         )
@@ -870,6 +895,8 @@ def optimize_task(
             "verifier_status": vreport.get("status"),
             "competition_verified": bool(vreport.get("competition_verified")),
             "cost_authoritative": bool(vreport.get("cost_authoritative")),
+            "explicit_json_pass": vreport.get("explicit_json_pass") is True,
+            "salt": vreport.get("salt"),
             "parsed_cost": vreport.get("parsed_cost"),
             "previous_cost": best_cost,
             "before": rewrite.before,
@@ -924,6 +951,7 @@ def optimize_task(
         candidates_retained=accepted,
         baseline_cost=baseline_cost,
         retained_cost=best_cost,
+        salt=state.get("salt") or "",
         attempts=attempts,
         reason=_optimize_reason(status),
     )
@@ -940,11 +968,12 @@ def cost(
     state, run_dir = _load(repo_root, runs_root)
     reports = {}
     for task in TASKS:
-        reports[task] = _cost_one(state["tasks"].get(task) or {})
+        reports[task] = _cost_one(state, state["tasks"].get(task) or {})
     aggregate_report = _aggregate_report(aggregate, refcosts, reports)
     state["costs"] = {
         "tasks": reports,
         "aggregate": aggregate_report,
+        "salt": state.get("salt") or "",
         "leaderboard_score": None,
     }
     state["leaderboard_score"] = None
@@ -1020,10 +1049,17 @@ def package(repo_root: Path, runs_root: Path) -> dict:
     for task in TASKS:
         task_state = state["tasks"].get(task) or {}
         verification = task_state.get("verification") or {}
-        if not verification.get("competition_verified"):
+        if not _report_verified(verification):
             reasons.append(
-                f"{task}: competition_verified is false "
+                f"{task}: competition_verified is false or the report has no "
+                f"explicit_json_pass; reverify "
                 f"({verification.get('status') or 'not run'})"
+            )
+            continue
+        if not _salt_current(state, verification):
+            reasons.append(
+                f"{task}: verified under salt {verification.get('salt') or ''!r}, "
+                f"the run salt is {state.get('salt') or ''!r}; reverify"
             )
             continue
         if verification.get("evidence_class") == "fixture":
@@ -1045,7 +1081,8 @@ def package(repo_root: Path, runs_root: Path) -> dict:
             "leaderboard_score": None,
             "note": (
                 "Packaging stays closed until all three official verifier scripts "
-                "exit 0 on a non-fixture dataset. A generic hook exit 0 is not enough."
+                "report an explicit JSON PASS under the run salt on a non-fixture "
+                "dataset. Exit 0 alone or a generic hook is not enough."
             ),
         }
     elif not state.get("package_when_verified"):
@@ -1108,36 +1145,49 @@ def record(repo_root: Path, runs_root: Path) -> dict:
     provenance = run_dir / "provenance.json"
     provenance.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     _save(run_dir, state)
+    # provenance.json and state.json stay as stored. The summary below does not:
+    # runs written before explicit_json_pass, and passes under a salt other than
+    # the run salt, must not read as verified.
+    verified = {task: _task_verified(state, state["tasks"].get(task)) for task in TASKS}
+    verification_status = (state.get("verification") or {}).get("status")
+    if verification_status == "pass" and not all(verified.values()):
+        verification_status = "blocked"
+    # Stored costs speak only for the salt they were computed under. A report
+    # saved without a salt counts as the empty salt.
+    costs = state.get("costs") or {}
+    cost_tasks = (costs.get("tasks") or {}) if _salt_current(state, costs) else {}
+    reports = {
+        task: (state["tasks"].get(task) or {}).get("verification") or {} for task in TASKS
+    }
+    package_status = (state.get("package") or {}).get("status")
+    if package_status in {"packaged", "verified_not_packaged"} and not all(verified.values()):
+        package_status = "unverified"
     summary = {
         "step": "record",
         "run_id": state["run_id"],
         "run_dir": str(run_dir),
         "provenance": str(provenance),
         "mode": state["mode"],
-        "verification_status": (state.get("verification") or {}).get("status"),
-        "package_status": (state.get("package") or {}).get("status"),
+        "verification_status": verification_status,
+        "package_status": package_status,
         "zip_written": bool((state.get("package") or {}).get("zip_written")),
         "experiment_log_written": False,
         "leaderboard_score": None,
         "tasks": {
             task: {
                 "role": (state["tasks"].get(task) or {}).get("role"),
-                "competition_verified": bool(
-                    (state["tasks"].get(task) or {}).get("competition_verified")
-                ),
+                "competition_verified": verified[task],
                 "circuit_written": bool((state["tasks"].get(task) or {}).get("circuit_written")),
-                "cost_authoritative": bool(
-                    ((state.get("costs") or {}).get("tasks") or {}).get(task, {}).get(
-                        "cost_authoritative"
-                    )
+                "cost_authoritative": verified[task]
+                and _report_cost_trusted(reports[task])
+                and bool((cost_tasks.get(task) or {}).get("cost_authoritative")),
+                "cost_parse": reports[task].get("cost_parse") if verified[task] else None,
+                "parsed_cost": reports[task].get("parsed_cost") if verified[task] else None,
+                "optimization": _strict_optimization(
+                    state,
+                    (state["tasks"].get(task) or {}).get("optimization"),
+                    verified[task],
                 ),
-                "cost_parse": (
-                    ((state["tasks"].get(task) or {}).get("verification") or {}).get("cost_parse")
-                ),
-                "parsed_cost": (
-                    ((state["tasks"].get(task) or {}).get("verification") or {}).get("parsed_cost")
-                ),
-                "optimization": (state["tasks"].get(task) or {}).get("optimization"),
             }
             for task in TASKS
         },
@@ -1248,10 +1298,94 @@ def _locate_dataset(data_dir: Path, repo_root: Path) -> dict:
     return primary
 
 
+def _report_verified(verification: dict | None) -> bool:
+    """Trust a stored/fresh verification report only with explicit_json_pass.
+
+    Reports persisted before the salt/fail-closed fix carry only the legacy
+    ``competition_verified`` boolean (set from exit 0). They must be
+    reverified, so the strict marker is required as well.
+    """
+
+    verification = verification or {}
+    return bool(
+        verification.get("competition_verified")
+        and verification.get("explicit_json_pass") is True
+    )
+
+
+def _report_cost_trusted(verification: dict | None) -> bool:
+    verification = verification or {}
+    return bool(
+        _report_verified(verification) and verification.get("cost_authoritative")
+    )
+
+
+def _salt_current(state: dict, verification: dict) -> bool:
+    """Scores are comparable only when they were produced under the run salt."""
+
+    return (verification.get("salt") or "") == (state.get("salt") or "")
+
+
+def _task_verified(state: dict, task_state: dict | None) -> bool:
+    """Task flag and report pass the strict check, under the run salt."""
+
+    task_state = task_state or {}
+    verification = task_state.get("verification") or {}
+    return bool(
+        task_state.get("competition_verified")
+        and _report_verified(verification)
+        and _salt_current(state, verification)
+    )
+
+
+def _strict_optimization(
+    state: dict, optimization: dict | None, task_verified: bool
+) -> dict | None:
+    """Copy of an optimization summary without stale or exit-0-only claims.
+
+    ``accepted`` and ``retained_cost`` stand only while the task is verified,
+    and ``accepted`` also needs its last accepted attempt to be an explicit
+    pass under the run salt. ``baseline_cost`` and ``retained_cost`` are also
+    dropped when the summary was written under another salt.
+    """
+
+    if not optimization:
+        return optimization
+    summary = dict(optimization)
+    attempts = optimization.get("attempts") or []
+    if "attempts" in optimization:
+        summary["attempts"] = [
+            item
+            if "competition_verified" not in item
+            or (item.get("explicit_json_pass") is True and _salt_current(state, item))
+            else {**item, "competition_verified": False, "cost_authoritative": False}
+            for item in attempts
+        ]
+    accepted = [item for item in attempts if item.get("status") == "accepted"]
+    stale_accept = summary.get("status") == "accepted" and not (
+        accepted
+        and accepted[-1].get("explicit_json_pass") is True
+        and _salt_current(state, accepted[-1])
+    )
+    if stale_accept or (not task_verified and summary.get("status") == "accepted"):
+        summary.update(
+            status="unverified",
+            candidates_retained=0,
+            reason=(
+                "The stored acceptance is not an explicit verifier pass under "
+                "the run salt. Reverify."
+            ),
+        )
+    stale_salt = not _salt_current(state, optimization)
+    if "retained_cost" in summary and (stale_accept or stale_salt or not task_verified):
+        summary["retained_cost"] = None
+    if "baseline_cost" in summary and stale_salt:
+        summary["baseline_cost"] = None
+    return summary
+
+
 def _refresh_verification_summary(state: dict) -> None:
-    verified_flags = [
-        bool((state["tasks"].get(name) or {}).get("competition_verified")) for name in TASKS
-    ]
+    verified_flags = [_task_verified(state, state["tasks"].get(name)) for name in TASKS]
     state["verification"] = {
         "status": "pass" if all(verified_flags) else "blocked",
         "competition_verified": all(verified_flags),
@@ -1313,7 +1447,7 @@ def _ensure_authoritative_baseline(
     verify_timeout_s: int | None,
 ) -> tuple[dict, Path]:
     verification = (state["tasks"].get(task) or {}).get("verification") or {}
-    if verification.get("competition_verified") and verification.get("cost_authoritative"):
+    if _report_cost_trusted(verification) and _salt_current(state, verification):
         return state, run_dir
     remaining = deadline - time.monotonic()
     if remaining <= 1:
@@ -1367,7 +1501,7 @@ def _proposal_path(run_dir: Path, task: str, index: int, source: Path) -> Path:
 
 
 def _score_improved(previous: float, report: dict) -> bool:
-    if not report.get("competition_verified") or not report.get("cost_authoritative"):
+    if not _report_cost_trusted(report):
         return False
     new = report.get("parsed_cost")
     if isinstance(new, bool) or not isinstance(new, (int, float)):
@@ -1500,9 +1634,14 @@ def _candidate_artifact(state: dict, task: str) -> Path | None:
     return _task_circuit_path(state["tasks"].get(task) or {})
 
 
-def _cost_one(artifact: dict) -> dict:
+def _cost_one(state: dict, artifact: dict) -> dict:
     verification = artifact.get("verification") or {}
-    if verification.get("cost_authoritative") and verification.get("parsed_cost") is not None:
+    salt_current = _salt_current(state, verification)
+    if (
+        _report_cost_trusted(verification)
+        and salt_current
+        and verification.get("parsed_cost") is not None
+    ):
         return {
             "role": artifact.get("role"),
             "leaderboard_score": None,
@@ -1538,6 +1677,11 @@ def _cost_one(artifact: dict) -> dict:
         base["ignored_reason"] = (
             "A verifier stdout parse that is not cost_authoritative "
             "is not used as the task cost."
+            if salt_current
+            else (
+                f"Verified under salt {verification.get('salt') or ''!r}, the run salt "
+                f"is {state.get('salt') or ''!r}. Reverify."
+            )
         )
     if not measurement or measurement.get("status") != "measured":
         base["status"] = "not_computed"
