@@ -159,6 +159,12 @@ right product words (only that they are not the measured qubits themselves).  Bi
 through SWAP / CSWAP; after a round-symbolic restore they are exact only up to a within-word
 permutation, which the set-level word-cover check is invariant to.
 
+Out of scope: non-phase uses of the outcome bits AFTER the fix-up block exits (the bits are only
+tracked inside the block; BIT_STORE* writes to E input bits are likewise not flagged).  Inside an
+open fix-up block only CZ / Z and classical bit ops are accepted (every other quantum op, incl.
+HMR / R, is a violation), and a lineage-bearing round-symbolic record may only be undone by its
+reverse round, never killed.
+
 Known limitation (documented by ``test_cx_lineage_is_not_tracked``): provenance is NOT tracked
 through CX / CCX.  S content copied or computed into an ancilla by CX/CCX leaves that ancilla
 untagged, so a later uncorrected HMR there is accepted as a "clean ancilla" (rule 4); this scan
@@ -308,6 +314,7 @@ class GuOpStreamScan:
                      s_hmr_groups=0, fixups=0, windows_opened=0)
         max_listed = self.max_listed
         allowed = ALLOWED
+        cur_k = -1                       # index of the op being scanned (for kill())
 
         def expr_of(c_):
             """(linear, XOR symbol set) of a classical bit; a bit never derived is its own symbol."""
@@ -330,6 +337,10 @@ class GuOpStreamScan:
                 r.valid = False
                 if r.counted:
                     sym_open -= 1
+                    # a lineage-bearing round-symbolic record must be undone by its reverse round,
+                    # never destroyed (once per record: ``valid`` guards re-entry)
+                    bad(cur_k, "round-symbolic ring-swap record killed (lineage-bearing forward "
+                               "round destroyed before its reverse round)")
 
         def drop_records(q, keep_sym=False, nonsym_only=False):
             """Invalidate the CSWAP records of ``q``.  Round-symbolic (positional) records survive
@@ -445,6 +456,7 @@ class GuOpStreamScan:
             return None
 
         for k, op in enumerate(ops):
+            cur_k = k
             stats["ops"] += 1
             name = op.name
             if name != "CSWAP":
@@ -564,6 +576,13 @@ class GuOpStreamScan:
                     bad(k, f"conditioned HMR (condition(s) {eff}) is not modelled")
                 if bit in self.e_bits:
                     bad(k, f"HMR outcome bit {bit} overwrites an E input bit")
+                if gbits:                    # inside an open (tracked) fix-up block
+                    if bit in gbits:
+                        bad(k, f"HMR overwrites fix-up outcome bit {bit} inside the fix-up block")
+                    bad(k, f"HMR on qubit {q} inside a fix-up block (only CZ / Z and classical "
+                           "bit ops are allowed there)")
+                    # whatever the HMR wrote is unknown and non-linear: it discharges nothing
+                    derived[bit] = (False, frozenset({bit}))
                 if track:
                     chist.pop(q, None)
                 tg = tags.pop(q, None)
@@ -607,6 +626,8 @@ class GuOpStreamScan:
                 if cond is None:
                     bad(k, "malformed PUSH_CONDITION (no condition bit)")
                 else:
+                    # a scope inside the fix-up block is equivalent to op-level conditions: the
+                    # ops under it are checked individually (only CZ / Z / classical bit ops)
                     scope.append(cond)
                 continue
             if name == "POP_CONDITION":
@@ -625,6 +646,9 @@ class GuOpStreamScan:
                 # it went through a conditioned store / an AND of several conditions: such a bit
                 # still *depends* on its symbols (so conditioning a qubit op on it is flagged) but
                 # never discharges an outcome bit.
+                if not bitop and name not in PHASE_OPS:
+                    bad(k, f"quantum op {name} inside a fix-up block (only CZ / Z and classical "
+                           "bit ops are allowed: other gates break phase commutation)")
                 exprs = [expr_of(c_) for c_ in eff]
                 src = set()
                 for _l, e_ in exprs:
@@ -655,7 +679,10 @@ class GuOpStreamScan:
                     dis = set()
                     if single and exprs[0][0] and CONST1 not in exprs[0][1]:
                         dis = set(exprs[0][1] & gbits)
-                    key = (name, frozenset(qs), frozenset(e_ for _l, e_ in exprs))
+                    # the key carries each condition's linearity and constant presence (the
+                    # constant is part of the XOR symbol set), so a linear and a non-linear
+                    # condition on the same symbols never share a parity bucket
+                    key = (name, frozenset(qs), frozenset((l_, e_) for l_, e_ in exprs))
                     ent = pterms.setdefault(key, [0, set()])
                     ent[0] += 1
                     ent[1] |= dis
@@ -1368,8 +1395,84 @@ class GuOpStreamScannerSynthetic(unittest.TestCase):
         ok = (hmr_word(WA, BA) + [tag("enter", GF)]
               + [op("CZ", FQ1, FQ2, cond=b) for b in BA]
               + [op("BIT_STORE0", bit=SC)] + [op("BIT_INVERT", bit=SC, cond=BA[0])]
-              + [op("BIT_STORE0", bit=SC), op("CX", FQ1, FQ2, cond=SC), tag("exit", GF)])
+              + [op("BIT_STORE0", bit=SC), op("CZ", FQ1, FQ2, cond=SC), tag("exit", GF)])
         scan(stream(ok), require_window=True).assert_clean()
+
+    def test_hmr_inside_fixup_block_is_flagged(self):
+        """An HMR inside the open fix-up block may overwrite an outcome / derived scratch bit."""
+        SC = 300
+        probe = (hmr_word(WA, BA) + [tag("enter", GF), op("HMR", ANC, bit=BA[0])]
+                 + [op("CZ", FQ1, FQ2, cond=b) for b in BA] + [tag("exit", GF)])
+        res = scan(stream(probe))
+        self.assertViolation(res, "HMR overwrites fix-up outcome bit")
+        self.assertViolation(res, "HMR on qubit")
+        # an HMR writing a derived scratch bit makes it unknown / non-linear: it discharges nothing
+        body = (hmr_word(WA, BA) + [tag("enter", GF), op("BIT_STORE0", bit=SC)]
+                + [op("BIT_INVERT", bit=SC, cond=b) for b in BA] + [op("HMR", ANC, bit=SC),
+                                                                    op("CZ", FQ1, FQ2, cond=SC),
+                                                                    tag("exit", GF)])
+        res = scan(stream(body))
+        self.assertViolation(res, "HMR on qubit")
+        self.assertViolation(res, "never read outcome bits")
+
+    def test_phase_parity_key_separates_linear_and_nonlinear(self):
+        """A linear CZ if b, a non-linear condition and another non-linear one over the same
+        symbols must not share a parity bucket (counted 3x = odd) and discharge b."""
+        NL1, NL2 = 300, 301
+
+        # BIT_INVERT with one linear condition stays linear; force non-linear via a store under cond
+        def nonlin(x):
+            return [op("BIT_STORE0", bit=x), op("BIT_STORE1", bit=x, cond=BA[0])]
+        body = (hmr_word(WA, BA) + [tag("enter", GF)] + nonlin(NL1) + nonlin(NL2)
+                + [op("CZ", FQ1, FQ2, cond=NL1), op("CZ", FQ1, FQ2, cond=NL2),
+                   op("CZ", FQ1, FQ2, cond=BA[0]),
+                   op("CZ", FQ1, FQ2, cond=BA[1]), op("CZ", FQ1, FQ2, cond=BA[2]),
+                   tag("exit", GF)])
+        self.assertViolation(scan(stream(body)), "cancel")
+        # a non-linear condition alone never discharges the outcome bit it depends on
+        body = (hmr_word(WA, BA) + [tag("enter", GF)] + nonlin(NL1)
+                + [op("CZ", FQ1, FQ2, cond=NL1), op("CZ", FQ1, FQ2, cond=BA[1]),
+                   op("CZ", FQ1, FQ2, cond=BA[2]), tag("exit", GF)])
+        self.assertViolation(scan(stream(body)), "never read outcome bits")
+        # constant-containing conditions never discharge either
+        body = (hmr_word(WA, BA) + [tag("enter", GF), op("BIT_STORE1", bit=NL1),
+                                    op("BIT_INVERT", bit=NL1, cond=BA[0]),
+                                    op("CZ", FQ1, FQ2, cond=NL1),
+                                    op("CZ", FQ1, FQ2, cond=BA[1]),
+                                    op("CZ", FQ1, FQ2, cond=BA[2]), tag("exit", GF)])
+        self.assertViolation(scan(stream(body)), "never read outcome bits")
+
+    def test_phase_ops_do_not_commute_with_other_gates_in_the_block(self):
+        """U^b X U^b X U^b: three identical terms, but the intervening X breaks cancellation."""
+        for g in (op("X", FQ1), op("CX", FQ1, FQ2), op("CCX", FQ1, FQ2, ANC), op("SWAP", FQ1, FQ2),
+                  op("CSWAP", ANC, FQ1, FQ2), op("NEG", FQ1), op("R", ANC3)):
+            body = (hmr_word(WA, BA) + [tag("enter", GF)]
+                    + [op("CZ", FQ1, FQ2, cond=BA[0]), g, op("CZ", FQ1, FQ2, cond=BA[0]), g,
+                       op("CZ", FQ1, FQ2, cond=BA[0]),
+                       op("CZ", FQ1, FQ2, cond=BA[1]), op("CZ", FQ1, FQ2, cond=BA[2]),
+                       tag("exit", GF)])
+            self.assertViolation(scan(stream(body)), f"quantum op {g.name} inside a fix-up block")
+        # phase ops, classical bit ops and a scope around phase ops stay allowed
+        ok = (hmr_word(WA, BA) + [tag("enter", GF), op("Z", FQ1, cond=BA[0]),
+                                  op("PUSH_CONDITION", cond=BA[1]), op("CZ", FQ1, FQ2),
+                                  op("POP_CONDITION"), op("CZ", FQ1, FQ2, cond=BA[2]),
+                                  tag("exit", GF)])
+        scan(stream(ok), require_window=True).assert_clean()
+
+    def test_killed_lineage_bearing_ring_record_is_flagged(self):
+        """A forward ring swap whose record is killed by a foreign cross-word SWAP must not be
+        clean just because the union stays on physical S_hi qubits."""
+        pf = list(zip(WA, (ANC, ANC2, ANC3)))
+        body = ([tag("enter", "r_fwd_0"), op("CX", ANC, CTL)]
+                + [op("CSWAP", CTL, a, b) for a, b in pf] + [tag("exit", "r_fwd_0")]
+                + [op("SWAP", WA[0], WB[0])]
+                + fixed_word(WA, BA))
+        res = scan(stream(body), round_marks=self.RM)
+        self.assertViolation(res, "round-symbolic ring-swap record killed")
+        # the clean round trip (no kill) has no such violation
+        res = scan(stream(self._ring()), round_marks=self.RM)
+        self.assertFalse(any("killed" in v for v in res.violations), res.violations)
+        self.assertEqual(res.stats["sym_swap_killed"], 0)
 
     def test_infotag_adjacency_and_nesting(self):
         ev, evx = tag("enter", "evaluator"), tag("exit", "evaluator")
