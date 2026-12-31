@@ -33,9 +33,9 @@ except ImportError:  # pragma: no cover
 needs_km = pytest.mark.skipif(G is None, reason="kickmix not installed")
 
 PMJB_SHA = "36ea019f1174e0db0be016a11a33d52a6edf8c19d3702bddfa338bd9a5456719"  # CHIEN_SKIP, main a5edbc7
-GU_SHA = "470d95193701b7acffed8047a047bc58a89e38cd6437a25ed34466a2357ad92a"    # gu6 official run
+GU_SHA = "acadb164b07b4ed64a7d2d7abe0537461b29858dd90e07f3e9d7fefe65e53caf"    # gu6 + DQI-4 official run
 ROUND4_SHA = "21c6b04dc314e3bff960ea7966e8b1db1aa2e00fa4ef597fa6a957205c592db1"   # PR #49
-GU_Q, GU_T = 1819, 472_048
+GU_Q, GU_T = 1819, 468_172  # DQI-4: 472,048 - 68 carried inverses x 57 (verified official 3-salt on MS-A2)
 
 
 def _generate():

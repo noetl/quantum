@@ -13,7 +13,7 @@
 # there.  Environment: PYTHON (default python), NICE (default 10), MAX_WORKERS (verifier worker
 # processes, default 4; each needs a few GB), THREADS (BLAS threads, default 2), SALTS (default
 # ",noetl-s1,noetl-s2"; the portfolio salts: ",noetl-salt-1,noetl-salt-2,noetl-salt-3,noetl-salt-4"),
-# DECODER (default empty: generate.py's default decoder; else passed as --decoder), EXPECTED_Q (1819), EXPECTED_T (472048), GATE_RATIO (12.2).
+# DECODER (default empty: generate.py's default decoder; else passed as --decoder), EXPECTED_Q (1819), EXPECTED_T (468172; DQI-4 reuse of 1/Lam_0 across reverse BM rounds, was 472048), GATE_RATIO (12.2).
 # Exit: 0 every salt passed with Q / T as expected and the worst ratio >= GATE_RATIO; 1 the run
 # failed or a check differs; 2 usage.
 set -euo pipefail
@@ -59,7 +59,7 @@ if ! nice -n "${NICE:-10}" "$PYTHON" tasks/dqi/generate.py ${DECODER_ARGS[@]+"${
 fi
 echo "wall time $(( $(date +%s) - start )) s"
 
-"$PYTHON" - "$REPORT" "$SALTS" "${EXPECTED_Q:-1819}" "${EXPECTED_T:-472048}" "${GATE_RATIO:-12.2}" <<'PY'
+"$PYTHON" - "$REPORT" "$SALTS" "${EXPECTED_Q:-1819}" "${EXPECTED_T:-468172}" "${GATE_RATIO:-12.2}" <<'PY'
 import json
 import sys
 

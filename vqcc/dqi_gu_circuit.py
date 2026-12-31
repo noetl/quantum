@@ -286,10 +286,12 @@ class GuChain:
         if self.boundary("normalize_rev"):
             return fin()
         self.thaw("Bt/BM stack")
+        carry: list = []  # DQI-4: 1/Lam_0 handle passed from reverse round r to r - 1
         for r in reversed(range(n)):
             with bl.b.mark(f"bm_rev_{r}"):
                 bt = [bt[(k + 1) % W] for k in range(W)]
-                bl.sf_round(r, lam, bt, dreg, stack, False, rev_trick=True)
+                bl.sf_round(r, lam, bt, dreg, stack, False, rev_trick=True, carry=carry)
+        bl.sf_carry_release(lam, carry)
         self.regs["bt"] = bt
         if self.boundary("bm_reverse"):
             return fin()

@@ -80,7 +80,7 @@ def simulate(bt: Built, inputs: dict, shots: int, seed: int = 1) -> tuple[dict, 
 # ================================================================ 1. BM reverse (trick)
 
 def bm_reverse_circuit(r_hi: int, r_lo: int, rev_trick: bool = True,
-                       p: DqiParams = DqiParams(**ROUND4)) -> Built:
+                       p: DqiParams = DqiParams(**ROUND4), carry_inverse: bool = False) -> Built:
     """Reverse rounds r_hi, r_hi - 1, ..., r_lo of the round-4 slot-free BM.  Input: the state
     after forward round r_hi (labels as the model's ``State`` after that round); output: the
     state before forward round r_lo."""
@@ -101,9 +101,12 @@ def bm_reverse_circuit(r_hi: int, r_lo: int, rev_trick: bool = True,
     regs["dreg"] = dreg
     for k, s in enumerate(stack):
         regs[f"stack{k}"] = s
+    carry: list | None = [] if carry_inverse else None  # DQI-4: reuse 1/Lam_0 across rounds
     for r in range(r_hi, r_lo - 1, -1):
         bt = [bt[(k + 1) % W] for k in range(W)]
-        bl.sf_round(r, lam, bt, dreg, stack, False, rev_trick=rev_trick)
+        bl.sf_round(r, lam, bt, dreg, stack, False, rev_trick=rev_trick, carry=carry)
+    if carry is not None:
+        bl.sf_carry_release(lam, carry)
     out = dict(regs)
     for i in range(W):
         out[f"bt{i}"] = bt[i]
@@ -154,11 +157,12 @@ def bm_state_inputs(S_rows, states, idx: int) -> dict:
     return {k: np.array(v, np.int64) for k, v in vals.items()}
 
 
-def check_bm_reverse(S_rows, states, r_hi: int, r_lo: int, rev_trick: bool = True, seed: int = 1) -> dict:
+def check_bm_reverse(S_rows, states, r_hi: int, r_lo: int, rev_trick: bool = True, seed: int = 1,
+                     carry_inverse: bool = False) -> dict:
     """Run reverse rounds r_hi..r_lo from the model state after round r_hi; compare with the
     model state before round r_lo.  Shots must be clean (states not None)."""
 
-    bt = bm_reverse_circuit(r_hi, r_lo, rev_trick)
+    bt = bm_reverse_circuit(r_hi, r_lo, rev_trick, carry_inverse=carry_inverse)
     inp = bm_state_inputs(S_rows, states, r_hi + 1)
     exp = bm_state_inputs(S_rows, states, r_lo)
     N = len(S_rows)
