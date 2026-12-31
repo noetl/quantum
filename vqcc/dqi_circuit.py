@@ -786,7 +786,8 @@ class _Builder:
             b.iadd((1 << len(dreg)) - 1, target=dreg, control=f)
             b.x(f)
 
-    def sf_round(self, r, lam, bt, dreg, stack, forward: bool, rev_trick: bool = False):
+    def sf_round(self, r, lam, bt, dreg, stack, forward: bool, rev_trick: bool = False,
+                 carry: list | None = None):
         """One slot-free BM round (forward) or its exact inverse (reverse); ``bt`` is the window
         BEFORE the end-of-round shift.  Register-level model: vqcc.dqi_slotfree_model.
 
@@ -797,7 +798,14 @@ class _Builder:
         Dl = A * h (= Delta, one multiply), A erased by MBU against Dl * Lam_0 (bilinear fix-up),
         Dl erased by MBU against its syndrome convolution (bilinear fix-ups), h deleted.  Needs
         Lam_0 != 0, which holds on every round (Lam_0 starts at 1 and a replace scales it by
-        1/alpha, alpha != 0)."""
+        1/alpha, alpha != 0).
+
+        ``carry`` (reverse + ``rev_trick`` only; DQI-4): a caller-owned list.  Lam_0 is unchanged
+        between reverse round r and r-1 (only Bt rotates), so instead of deleting h = 1/Lam_0 at
+        the end of round r the open ``(h, token)`` is left in ``carry``; round r-1 then builds
+        g = f ? h : 0 with 12 ANDs (``del_and``-erased, 0 Toffoli) instead of a masked inverse.
+        The caller must call :meth:`sf_carry_release` after the last round so no handle stays
+        open."""
 
         from vqcc.dqi_slotfree_model import dgeom, dwin, swin, uwin
 
@@ -854,9 +862,20 @@ class _Builder:
         f = self.alloc(1)[0]
         self.sf_replace_flag(bt[0], dreg, f)
         self.sf_dupdate(f, dreg, False)
-        g, tok = self.inv.init(lam[0], in_place=True, mask=f)
-        A = self.alloc(d)
-        self.mul(bt[0], g, A)
+        if carry:
+            A = self.alloc(d)
+            h, tok = carry.pop()  # 1/Lam_0 from the end of round r + 1 (Lam_0 untouched since)
+            g = self.alloc(d)
+            for k in range(d):
+                b.init_and(f, h[k], g[k])  # g = f ? 1/Lam_0 : 0
+            self.mul(bt[0], g, A)
+            for k in reversed(range(d)):
+                b.del_and(f, h[k], g[k])
+            b.free(g)
+        else:
+            g, tok = self.inv.init(lam[0], in_place=True, mask=f)
+            A = self.alloc(d)
+            self.mul(bt[0], g, A)
         self.inv.delete(lam[0], tok)
         s = self.alloc(1)[0]
         b.flip_if_less_than(dreg, DOFF - 1, target=s)
@@ -882,7 +901,10 @@ class _Builder:
             b.free(A)
             self.mbu_sum(dl, dpairs)  # Dl == sum Lam_i S_(r-i); Lam_0 readable while h lives
             b.free(dl)
-            self.inv.delete(lam[0], tok)
+            if carry is not None and r > 0:
+                carry.append((h, tok))  # consumed by round r - 1 (or sf_carry_release)
+            else:
+                self.inv.delete(lam[0], tok)
             return
         self.mul_acc(dpairs, dl)
         bits = b.alloc_bits(d)
@@ -892,6 +914,13 @@ class _Builder:
         b.free(A)
         self.mbu_sum(dl, dpairs)
         b.free(dl)
+
+    def sf_carry_release(self, lam, carry: list) -> None:
+        """Delete any 1/Lam_0 handle still open in ``carry`` (see ``sf_round``)."""
+
+        while carry:
+            _, tok = carry.pop()
+            self.inv.delete(lam[0], tok)
 
     def sf_rev_trick_pays(self, nconv: int) -> bool:
         """The gu3 reverse trick replaces ``nconv`` discrepancy multiplies by one inverse and one

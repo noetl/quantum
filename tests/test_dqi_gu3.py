@@ -94,6 +94,27 @@ def test_bm_reverse_trick_gate_level():
 
 
 @needs_km
+def test_bm_reverse_carry_inverse_gate_level():
+    """DQI-4: 1/Lam_0 carried from reverse round r to r - 1 (12 ANDs instead of a masked
+    inverse, 69 ANDs): same output state, clean ancillas and phase, 57 Toffoli less per carry."""
+
+    from vqcc.dqi_slotfree_batch import sample as smp
+    f = Field(Params())
+    S, _, _ = smp(f, np.random.default_rng(5), _uniform(), 48)
+    st = G.bm_states(S)
+    keep = [i for i, h in enumerate(st) if h is not None]
+    S, st = S[keep], [st[i] for i in keep]
+    for hi, lo in ((3, 0), (40, 36), (69, 66)):
+        r = G.check_bm_reverse(S, st, hi, lo, True, carry_inverse=True)
+        assert (r["wrong"], r["dirty"], r["phase"]) == (0, 0, 0), (hi, lo, r)
+        base = G.bm_reverse_circuit(hi, lo, True)
+        # carries are produced by rounds >= 2 and consumed by the next lower round
+        n_carry = sum(1 for k in range(lo + 1, hi + 1) if k >= 2)
+        assert r["toffoli"] == base.toffoli - 57 * n_carry, (hi, lo)
+        assert r["transient"] <= GU3["bm_rev_transient"] + 9
+
+
+@needs_km
 def test_euclid_rounds_gate_level():
     snap, good, _ = G.euclid_shots(400, 3)
     o = Gu2Options()
