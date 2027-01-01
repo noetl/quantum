@@ -57,6 +57,8 @@ the packaging gate. It is not an optimizer.
   PR #53; 5.3578x before PR #50.
   See `STATE.md` and `tasks/*/README.md`.
 
+  Later: the current dqi circuit is DQI-4 (PR #83), **13.005361x**, Q 1,819, T 468,172, sha256 `acadb164b07b4ed64a7d2d7abe0537461b29858dd90e07f3e9d7fefe65e53caf`. The 12.8986x figures record the circuit before it.
+
 ## Explicitly out of scope until someone asks
 
 - Accepting competition rules, joining, or uploading a submission.

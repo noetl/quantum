@@ -296,7 +296,7 @@ circuits cannot approach the LB**.
 ## Extrapolation (T = 7,784 + 2 x pass, Q = 431 exact per `verify.py`, lambda_eff 47.2722)
 **Baseline (corrected, review cpl3 P1-1):** the current headline on main is **5.0008x**:
 T 28,676 = 20,892 angles + 7,784 heuristic, Q 495, lambda_eff 47.2722; geomean **8.9434** with
-invsqrt 11.0899 and dqi 12.8986 (gu decoder, merged as 817ad17 in #74). The earlier text compared
+invsqrt 11.0899 and dqi 12.8986 (gu decoder, merged as 817ad17 in #74; later: DQI-4, 13.005361x). The earlier text compared
 against the C36 headline 4.8810x (lambda 48.43); that was the wrong baseline.
 
 | case | pass | T | Q | x | vs 5.0008 | geomean |
@@ -423,4 +423,4 @@ result does not depend on it) and `--linloader-tries/-seed/-jobs` default to `No
 `scripts/dfthcsos_c36_verify.sh` expects the linear headline for G94 (`LOADER=unary` for 5.0008x; the older C36 table is
 unary only). Official 3-salt on the frozen G94 table, MS-A2: default (linear) J=4, T 30,030, Q 423, **5.5882x**,
 score 600,483,817.6411, `submission_sha256` `c09ae29c...`; `--loader unary` control 5.0008x, T 28,676, Q 495. Local geomean
-**9.2807** = cbrt(11.0899 x 12.8986 x 5.5882), previous 8.9434 (5.0008x). Kaggle submission: pending.
+**9.2807** = cbrt(11.0899 x 12.8986 x 5.5882), previous 8.9434 (5.0008x) (computed with the pre-DQI-4 dqi 12.8986x; the dqi circuit is now DQI-4, 13.005361x). Kaggle submission: pending.

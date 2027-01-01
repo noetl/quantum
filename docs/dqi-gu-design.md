@@ -44,6 +44,8 @@ Each reverse round must restore the discrepancy register. Instead of re-convolvi
 
 Then A is erased by MBU with a bilinear fix-up, and Dl is erased by MBU with the convolution fix-up. Per round the cost is min((dwin+1)·42, 108). Total 96,568, compared with 146,302 measured without the trick.
 
+Later (DQI-4, PR #83, see the last section): reusing `1/Λ0` across rounds lowers this from 96,568 to 92,692.
+
 ### Euclid (d) — reversed divsteps, verified classically
 
 **Input.** Let m = ⌊ν/2⌋, where ν = deg σ is read from BM's length register. F is whichever of E or O has exact degree m: O when ν is odd, E when ν is even. G is the other one.
