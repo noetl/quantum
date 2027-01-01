@@ -4,7 +4,8 @@ This is a design and costing study only; no circuit has been built. It uses only
 Gu, Kemeny, Yelin and Lukin (arXiv:2610.22367, SI I.1), and every circuit and code here is our own.
 
 Code:
-- `vqcc/dqi_gu_model.py`: the cost model.
+- `vqcc/dqi_gu_model.py`: the cost model.  Current circuit: T 468,172 (see "DQI-4" at the end);
+  the gu2..gu6 sections record T 472,048.
 - `scripts/dqi_gu_costs.py`: the cost table and score.
 - `vqcc/dqi_gu_proto.py`: the classical functional prototype.
 - `scripts/dqi_gu_rates.py`: failure rates.
@@ -435,3 +436,16 @@ Negative control: the phase scored against independent masks gives 4,144 / 8,192
 - C: `finalize_shots` takes sigma^, Lam_0, E and O from the `euclid_shots` pass.
 - D: finalize `muls` is 166 / 183 (`toeplitz_muls` 147).
 - E: `pad_controls(dbits)` goes through `dgeom`.
+
+## DQI-4: reuse 1/Lam_0 across reverse BM rounds (PR #83; current circuit)
+
+Between reverse BM rounds r and r-1 only Bt rotates, so Lam_0 is unchanged.  Round r leaves its
+readable `h = 1/Lam_0` open and round r-1 builds `g = f ? h : 0` with 12 ANDs (erased by `del_and`,
+0 Toffoli) instead of a 69-Toffoli masked inverse.  Every round r >= 2 uses the reverse trick and
+so holds `h`: 68 carries x 57 = 3,876 Toffoli.
+
+- BM reverse: 96,568 -> 92,692 (gate build, MS-A2); its transient: 55 -> 56 qubits.
+- Total T: 472,048 -> **468,172**; Q 1,819 (unchanged, the Euclid is the peak).
+- Circuit sha256 `acadb164...3caf`; official 3 salts PASS, worst **13.005361x** (`tasks/dqi/README.md`).
+- Model: `Gu2Options(bm_rev_carry=True)` (default); `False` gives the gu6 figures.  The gu1
+  options (`GuOptions`) default to `False`.

@@ -20,7 +20,12 @@ shot.  The verifier's `R(eps) = ln 2 / -ln(1/2 + 2 sqrt(eps))`; with 0 failures 
 | score, worst salt | 24,439,466,758,900 | 8,136,222,006,454.6 | 6,417,466,368,792.71 | 5,435,912,212,891.75 | 2,570,675,845,609.32 | 2,294,428,734,636.88 | 2,108,979,079,781.58 (`""`; `noetl-s1` and `noetl-s2`: 2,099,337,571,212.57) | 2,101,618,579,823.79 (`""`; `noetl-s1` and `noetl-s2`: 2,092,010,720,864.72) | **1,894,741,770,382.49** (`""`; `noetl-s1` 1,889,054,657,775.42, `noetl-s2` 1,869,167,763,155.34) |
 | ratio | 1.0 | 3.0038x | 3.8083x | 4.4959x | 9.5070x | 10.6517x | 11.5883x | 11.6289x | **12.8986x** |
 
-**Current default** (since gu7; merged in PR #74 (main `817ad17`), submitted as Kaggle submission 13 (ref 59641366, public 8.96197)): the Gu-style decoder, the default
+**Current default (DQI-4, PR #83, main `8e22086`):** the Gu-style decoder reusing `1/Lam_0` across
+reverse BM rounds: Q 1,819, T 468,172, sha256 `acadb164b07b4ed64a7d2d7abe0537461b29858dd90e07f3e9d7fefe65e53caf`, worst of salts `""` / `noetl-s1` / `noetl-s2`
+**13.005361x** (local).  Used in Kaggle submission 18 (ref 60794121, public score 9.89708).  See
+"DQI-4" below.  The table above and the next paragraph record the gu6 circuit before DQI-4.
+
+**Default of submission 13** (since gu7; merged in PR #74 (main `817ad17`), submitted as Kaggle submission 13 (ref 59641366, public 8.96197)): the Gu-style decoder, the default
 dqi circuit.  `python tasks/dqi/generate.py` with no decoder flag (= `DqiParams()`, whose
 `decoder="auto"` resolves to `"gu"` on the full instance; `DqiParams(**GU)`) builds `dqi.kmb`
 sha256 `470d95193701b7acffed8047a047bc58a89e38cd6437a25ed34466a2357ad92a` (63,142,798
@@ -827,8 +832,26 @@ opt-in).  Every preset builds byte-identically (`ROUND4`, `ROUND5`, `ROUND6`, `C
 pmjb presets pin `decoder="pmjb"`; `tests/test_dqi_gu6.py`, `tests/test_dqi_chien_skip.py`).
 `--decoder gu` is refused together with BM, pmjb or arithmetic flags.
 
-**Measured:** Q 1,819 (the Euclid peak), T 472,048 static.  Every block equals the cost model
-(`vqcc/dqi_gu_model.py`), and the build asserts the register lifetimes at each block boundary.
+**Measured:** Q 1,819 (the Euclid peak), T 468,172 static (T 472,048 before DQI-4).  Every block
+equals the cost model (`vqcc/dqi_gu_model.py`), and the build asserts the register lifetimes at each block boundary.
+
+### DQI-4: reuse 1/Lam_0 across reverse BM rounds (PR #83; current)
+
+Lam_0 does not change between reverse rounds r and r-1, so the readable `1/Lam_0` of round r is
+carried into round r-1, which builds `f ? 1/Lam_0 : 0` with 12 ANDs instead of a 69-Toffoli masked
+inverse: 68 carries x 57 = 3,876, T 472,048 -> 468,172, Q unchanged.  BM reverse 96,568 -> 92,692.
+Circuit sha256 `acadb164b07b4ed64a7d2d7abe0537461b29858dd90e07f3e9d7fefe65e53caf` (62,995,714 operations, reaction depth 3,628).  Official verifier, 3 salts,
+`official_full: true`:
+
+| salt | value / phase | score | ratio |
+|---|---|---|---|
+| `""` | 4 / 0 | 1,873,543,574,467.07 | 13.044515x |
+| `noetl-s1` | 3 / 0 | 1,867,533,610,240.08 | 13.086494x |
+| `noetl-s2` | 5 / 0 | 1,879,183,990,025.40 | **13.005361x** |
+
+The portfolio salts and the e2e run below were measured on the gu6 circuit, not repeated for this one.
+
+### gu6 / gu7 record (before DQI-4: T 472,048, sha 470d9519...)
 
 **End to end on all shots** (`scripts/dqi_gu6_check.py e2e`, 512,000 verifier-weighted shots):
 - 15 value / 0 phase failures, i.e. 3.00 per 102,400 (model 3.71);

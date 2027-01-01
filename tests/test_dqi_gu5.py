@@ -34,12 +34,13 @@ def test_model_gu5_numbers():
     assert st["euclid_final"]["T"] == GU5["finalize"] == finalize2(Gu2Options())
     assert st["euclid_final_rev"]["T"] == GU5["finalize_rev"] == finalize2(Gu2Options(), True)
     assert all(x["basis"] in ("measured", "exact-measured") for x in s["stages"])
-    assert s["T"] == 472_048 and s["Q"] == 1819
+    assert s["T"] == 468_172 and s["Q"] == 1819
+    assert summary2(Gu2Options(bm_rev_carry=False))["T"] == 472_048     # gu6, before DQI-4
     peaks = {p["phase"]: p["peak"] for p in timeline2()}
     assert peaks["normalize"] == 1723 + 43 and peaks["euclid_final"] == 1787 + 19
-    assert abs(s["ratio"] - 12.979) < 1e-3
-    assert abs(ratio(1819, 472_048, 1.208374) - 12.949) < 1e-3          # R(expected 3.71)
-    assert NUM / (1.2055843 * 1819 ** 2 * 472_048) >= 12.2
+    assert abs(s["ratio"] - 13.086) < 1e-3
+    assert abs(ratio(1819, 468_172, 1.208374) - 13.056) < 1e-3          # R(expected 3.71)
+    assert NUM / (1.2055843 * 1819 ** 2 * 468_172) >= 12.2
 
 
 def test_topmask_rule_shared():

@@ -10,7 +10,8 @@ except ImportError:  # pragma: no cover - depends on the environment
 import numpy as np
 
 from vqcc.dqi_decoder_model import Field, Params
-from vqcc.dqi_gu_model import (BM_FWD_MEASURED, PAPER, GuOptions, R_TABLE, bm_forward, bm_reverse,
+from vqcc.dqi_gu_model import (BM_FWD_MEASURED, PAPER, GuOptions, R_TABLE, bm_forward, bm_rev_carries,
+                               bm_rev_carry_saving, bm_reverse,
                                evaluator, normalize, summary, triangular_muls)
 from vqcc.dqi_gu_proto import EuclidOptions, run
 from vqcc.dqi_slotfree_batch import sample
@@ -26,6 +27,8 @@ def test_stage_costs():
     assert evaluator() == PAPER["evaluator"] == 15_246
     assert normalize() == 1_536
     assert bm_reverse(o) < bm_reverse(GuOptions(bm_rev_trick=False)) == 146_302
+    assert bm_rev_carries(o.bm) == 68 and bm_rev_carry_saving() == 57            # DQI-4
+    assert bm_reverse(o) - bm_reverse(GuOptions(bm_rev_carry=True)) == 68 * 57
 
 
 def test_summary_consistent():

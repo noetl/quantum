@@ -36,11 +36,11 @@ def test_model_gu4_numbers():
     assert st["evaluator"]["T"] == st["evaluator_rev"]["T"] == GU4["evaluator"] == evaluator()
     for k in ("scan", "evaluator", "evaluator_rev"):
         assert st[k]["basis"] == "measured"
-    assert s["T"] == 472_048
+    assert s["T"] == 468_172
     peaks = {p["phase"]: p["peak"] for p in timeline2()}
     assert peaks["scan"] == 1787 + GU4["scan_transient"] == 1810
     assert s["Q"] == peaks["euclid"] == 1819          # the scan is no longer the peak
-    assert s["ratio"] >= 12.2 and abs(s["ratio"] - NUM / (1.2055843 * 1819 ** 2 * 472_048)) < 1e-9
+    assert s["ratio"] >= 12.2 and abs(s["ratio"] - NUM / (1.2055843 * 1819 ** 2 * 468_172)) < 1e-9
     assert summary2(Gu2Options(scan_transient=36))["Q"] == 1823   # gu3's assumption
 
 

@@ -67,6 +67,7 @@ def cs(n=1):
 class GuOptions:
     bm: SlotFreeOptions = SlotFreeOptions()
     bm_rev_trick: bool = True        # inverse(Lam0)+mul+MBU instead of re-convolving the discrepancy
+    bm_rev_carry: bool = False       # DQI-4 (with the trick): off here, the gu1 figures predate it
     eu_rounds: int = 35              # termination is at round 2m+1 <= 35 (measured, 4e5 shots)
     eu_slack: int = 1                # static window slack (slack 0: 4.7e-4 window failures)
     eu_depth: int = 1                # push stack entries (depth 1: 1 overflow / 4e5; depth 2: 0)
@@ -100,18 +101,47 @@ def bm_forward(o: GuOptions) -> int:
     return t
 
 
+def bm_rev_trick_pays(r: int, o: SlotFreeOptions) -> bool:
+    """The rule of ``_Builder.sf_rev_trick_pays``: round r uses the trick when its discrepancy
+    convolution costs more than inverse + multiply."""
+
+    return mul(dwin(r, T_ERR, o) + 1) > PRIM["inv"][0] + mul()
+
+
+def bm_rev_carries(o: SlotFreeOptions) -> int:
+    """DQI-4: number of 1/Lam_0 handles passed from reverse round r to r - 1.  Every round r > 0
+    that uses the trick (and so holds 1/Lam_0 at its end) carries it; round 0 has no successor."""
+
+    return sum(bm_rev_trick_pays(r, o) for r in range(1, NSYN))
+
+
+def bm_rev_carry_saving() -> int:
+    """The round receiving a carry replaces its masked inverse of Lam_0 (``minv``; its deletion is
+    measurement-based, 0 Toffoli) by g = f ? h : 0, one AND per bit (``del_and``: 0 Toffoli)."""
+
+    return PRIM["minv"][0] - W
+
+
+def bm_rev_transient(trick: bool, carry: bool) -> int:
+    if not trick:
+        return BM_TRANSIENT
+    return (DQI4 if carry else GU3)["bm_rev_transient"]
+
+
 def bm_reverse(o: GuOptions) -> int:
     """Reverse round = forward - 1 (measured).  With the trick the discrepancy re-convolution
     (dwin+1 muls) is replaced by h = inv(Lam0) (66), Dl = A*h (42), MBU of A and Dl
-    (bilinear / convolution fix-ups, Clifford).  Estimate: the swap of A/Dl order is free."""
+    (bilinear / convolution fix-ups, Clifford).  Estimate: the swap of A/Dl order is free.
+    ``bm_rev_carry`` (DQI-4): minus ``bm_rev_carry_saving`` per carried inverse."""
 
     t = 0
     for r in range(NSYN):
         c = bm_round(r, o.bm) - 1
-        if o.bm_rev_trick:
-            conv = mul(dwin(r, T_ERR, o.bm) + 1)
-            c += min(conv, PRIM["inv"][0] + mul()) - conv
+        if o.bm_rev_trick and bm_rev_trick_pays(r, o.bm):
+            c += PRIM["inv"][0] + mul() - mul(dwin(r, T_ERR, o.bm) + 1)
         t += c
+    if o.bm_rev_trick and o.bm_rev_carry:
+        t -= bm_rev_carries(o.bm) * bm_rev_carry_saving()
     return t
 
 
@@ -232,7 +262,7 @@ def timeline(o: GuOptions = GuOptions()) -> list[dict]:
     eu_trans = W + 1 + PRIM["minv"][1] + PRIM["mul"][1]
     phases = [
         ("BM", base, BM_TRANSIENT),
-        ("BM_rev (trick)", base, GU3["bm_rev_transient"] if o.bm_rev_trick else BM_TRANSIENT),
+        ("BM_rev (trick)", base, bm_rev_transient(o.bm_rev_trick, o.bm_rev_carry)),
         ("normalize", base, W + PRIM["inv"][1] + PRIM["mul"][1]),
         ("evaluator", base, 1 + PRIM["mul"][1]),
         ("euclid_prep", base + ring_extra + eu_regs, W + PRIM["inv"][1] + PRIM["mul"][1]),
@@ -336,6 +366,11 @@ GU5 = dict(
 )
 
 
+# DQI-4 (PR #83): the 70-round BM reverse built with ``carry_inverse=True`` (kickmix, MS-A2):
+# 96,568 - 68 carries x 57; the carried handle and g add one qubit to the transient.
+DQI4 = dict(bm_rev=92_692, bm_rev_transient=56)
+
+
 def P_lower(n: int) -> int:
     """Muls of an out-of-place lower-Toeplitz product mod z^n (streamed middle products)."""
 
@@ -349,6 +384,7 @@ def P_lower(n: int) -> int:
 class Gu2Options:
     bm: SlotFreeOptions = SlotFreeOptions()
     bm_rev_trick: bool = True
+    bm_rev_carry: bool = True        # DQI-4, the current circuit; False = gu2..gu6 (T 472,048)
     rounds: int = 35
     mslack: int = 0                  # mul windows (f, vf) over the generic extents
     ring: int = RING
@@ -438,7 +474,7 @@ def finalize2(o: Gu2Options, reverse: bool = False) -> int:
 
 
 def stages2(o: Gu2Options = Gu2Options()) -> list[dict]:
-    g1 = GuOptions(bm=o.bm, bm_rev_trick=o.bm_rev_trick)
+    g1 = GuOptions(bm=o.bm, bm_rev_trick=o.bm_rev_trick, bm_rev_carry=o.bm_rev_carry)
     rows = [
         ("BM", bm_forward(g1), "exact-measured", "round-4 sf_round x70, unchanged"),
         ("normalize", normalize(), "measured", "inv + 35 muls, MBU in place; word 0 keeps Lam_0 (gu5 gate build)"),
@@ -460,7 +496,9 @@ def stages2(o: Gu2Options = Gu2Options()) -> list[dict]:
         ("pad_rev", pad_cost(), "measured", "inverse of the built map (same 420 x 5)"),
         ("normalize_rev", normalize(), "measured", "tmp = Lam_0 sigma_i, MBU vs 1/Lam_0 (gu5 gate build)"),
         ("BM_rev", bm_reverse(g1), "measured" if o.bm_rev_trick else "exact-measured",
-         "sf_round(rev_trick) x70, gu3 gate build == gu1 formula" if o.bm_rev_trick else "round-4"),
+         ("sf_round(rev_trick) x70, %s" % ("DQI-4 carried 1/Lam_0 (gate build)" if o.bm_rev_carry
+                                           else "gu3 gate build == gu1 formula"))
+         if o.bm_rev_trick else "round-4"),
     ]
     return [dict(stage=s, T=t, basis=b, note=n) for s, t, b, n in rows]
 
@@ -480,7 +518,7 @@ def timeline2(o: Gu2Options = Gu2Options()) -> list[dict]:
     ab_extra = max(0, held - 2 * o.ring) * W
     phases = [
         ("BM", base, BM_TRANSIENT),
-        ("BM_rev (trick)", base, GU3["bm_rev_transient"] if o.bm_rev_trick else BM_TRANSIENT),
+        ("BM_rev (trick)", base, bm_rev_transient(o.bm_rev_trick, o.bm_rev_carry)),
         ("normalize", base, o.normalize_transient),
         ("pad", base, GU3["pad_transient"]),
         ("evaluator", base, o.evaluator_transient),      # == GU3 toeplitz_transient (13)

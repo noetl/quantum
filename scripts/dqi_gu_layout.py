@@ -39,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from vqcc.dqi_decoder_model import Field, Params  # noqa: E402
 from vqcc.dqi_gu_model import (BM_TRANSIENT, GU3, PRIM, Gu2Options, NSYN, T_ERR, W,  # noqa: E402
-                               base_registers, GuOptions)
+                               base_registers, bm_rev_transient, GuOptions)
 
 LEN_AB = 19
 
@@ -122,7 +122,8 @@ def phases(o: Gu2Options, ring1, ring2, ab_extra):
          o.finalize_transient),                                      # gu5 measured 19 (xinv)
         ("scan", {"Omega^": lo, "B": ring1, "c": ring2[:1], "A": A_words, "sigma^": sig, "Bt": Bt,
                   "bm": bm, "eu": eu}, o.scan_transient),     # gu4 measured: 23 (sums in place)
-        ("BM_rev (trick)", {"S": S, "lam": sig, "Bt": Bt, "bm": bm}, GU3["bm_rev_transient"]),
+        ("BM_rev (trick)", {"S": S, "lam": sig, "Bt": Bt, "bm": bm},
+         bm_rev_transient(o.bm_rev_trick, o.bm_rev_carry)),
     ], base
 
 

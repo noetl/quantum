@@ -1670,6 +1670,7 @@ class GuOpStreamProvenance(unittest.TestCase):
     def test_full_default_gu_circuit(self):
         """Scan the full default gu circuit (~63M ops; streamed, never materialised)."""
         from vqcc.dqi_circuit import DqiParams, build_dqi_circuit
+        from vqcc.dqi_gu_model import summary2
         from vqcc.kickmix_file import _parse_kmb, iter_kmb_ops, open_kmb
 
         dp = DqiParams()
@@ -1677,6 +1678,10 @@ class GuOpStreamProvenance(unittest.TestCase):
         self.assertEqual(dp.decoder_impl, "gu")
         circuit = build_dqi_circuit(dp)
         regs = circuit.register_data
+        # the analytic cost model totals exactly this built circuit (same build, no second one)
+        model = summary2()
+        self.assertEqual((model["Q"], model["T"]),
+                         (circuit.num_qubits, circuit.operation_statistics().num_toffoli_like))
         # Default-parameter constants (a change detector, deliberately not derived from dp):
         # S has 70 words S0..S69 (syndrome degree 70); S[0..34] = Omega, S[35..69] = S_hi;
         # E has 4095 words (one per GF(4096)* position) whose bits are the classical inputs.

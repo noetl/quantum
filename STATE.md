@@ -1,6 +1,6 @@
 # VQCC state: the single source of truth
 
-**As of 2026-12-10 (UTC), submission 13 (ref 59641366, public score 8.96197, the new best public score of this repo's submissions; previous best: 8.63976, submission 12). Headline geomean: 8.9434x local (dqi 12.8986x, the Gu-style decoder, PR #74, main `817ad17`).** This file is the canonical snapshot. The wiki
+**As of 2026-12-10 (UTC), submission 13 (ref 59641366, public score 8.96197, the new best public score of this repo's submissions; previous best: 8.63976, submission 12). Headline geomean: 8.9434x local (dqi 12.8986x, the Gu-style decoder, PR #74, main `817ad17`).** (Later: the dqi circuit is now DQI-4, 13.005361x, see below; Kaggle submission 18, ref 60794121, public 9.89708.) This file is the canonical snapshot. The wiki
 [Status](https://github.com/noetl/quantum/wiki/Status) page, issues
 [#19](https://github.com/noetl/quantum/issues/19),
 [#9](https://github.com/noetl/quantum/issues/9) and
@@ -117,6 +117,12 @@ Default (approximate) circuit sha256
 `21c6b04dc314e3bff960ea7966e8b1db1aa2e00fa4ef597fa6a957205c592db1`. This `dqi.kmb` was submitted in Kaggle
 submission 3 (ref 59381997, public score 5.80839; see "Submission status" below).
 `DqiParams(**ROUND3B)` rebuilds round 3b.  Round 4 is merged (PR #49).
+
+**Current dqi circuit: DQI-4 (PR #83, main `8e22086`), 13.005361x** (local, worst of salts `""` /
+`noetl-s1` / `noetl-s2`, official 3-salt PASS): the Gu-style decoder reusing `1/Lam_0` across reverse
+BM rounds, Q 1,819, T 468,172, `dqi.kmb` sha256 `acadb164b07b4ed64a7d2d7abe0537461b29858dd90e07f3e9d7fefe65e53caf`.  Used in Kaggle submission 18 (ref 60794121,
+public score 9.89708).  Details: `tasks/dqi/README.md` "DQI-4".  The paragraph below is the record of
+the circuit before it.
 
 dqi Gu-style decoder, **12.8986x** (gu6 + gu7; the default dqi circuit, `DqiParams()` / `generate.py`,
 since gu7; merged in PR #74 (main `817ad17`), submitted as Kaggle submission 13 (ref 59641366, public 8.96197); `DqiParams(**CHIEN_SKIP)` = `generate.py --decoder pmjb`

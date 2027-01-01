@@ -104,7 +104,7 @@ def test_generate_decoder_gu_flag():
 
 @needs_km
 def test_default_and_preset_bytes():
-    """gu7: the default writes the officially verified gu .kmb (12.8986x); the CHIEN_SKIP preset
+    """gu7: the default writes the officially verified gu .kmb (13.005361x); the CHIEN_SKIP preset
     (pinned to pmjb) still writes the .kmb of Kaggle submissions 10-12 (11.6289x) and ROUND4 the
     round-4 one, byte for byte."""
 
