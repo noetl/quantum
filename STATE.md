@@ -1,6 +1,6 @@
 # VQCC state: the single source of truth
 
-**As of 2026-12-10 (UTC), submission 13 (ref 59641366, public score 8.96197, the new best public score of this repo's submissions; previous best: 8.63976, submission 12). Headline geomean: 8.9434x local (dqi 12.8986x, the Gu-style decoder, PR #74, main `817ad17`).** This file is the canonical snapshot. The wiki
+**As of 2026-12-10 (UTC), submission 13 (ref 59641366, public score 8.96197, the new best public score of this repo's submissions; previous best: 8.63976, submission 12). Headline geomean: 8.9434x local (dqi 12.8986x, the Gu-style decoder, PR #74, main `817ad17`).** (Later: the dqi circuit is now DQI-4, 13.005361x, see below; Kaggle submission 18, ref 60794121, public 9.89708.) This file is the canonical snapshot. The wiki
 [Status](https://github.com/noetl/quantum/wiki/Status) page, issues
 [#19](https://github.com/noetl/quantum/issues/19),
 [#9](https://github.com/noetl/quantum/issues/9) and
@@ -117,6 +117,12 @@ Default (approximate) circuit sha256
 `21c6b04dc314e3bff960ea7966e8b1db1aa2e00fa4ef597fa6a957205c592db1`. This `dqi.kmb` was submitted in Kaggle
 submission 3 (ref 59381997, public score 5.80839; see "Submission status" below).
 `DqiParams(**ROUND3B)` rebuilds round 3b.  Round 4 is merged (PR #49).
+
+**Current dqi circuit: DQI-4 (PR #83, main `8e22086`), 13.005361x** (local, worst of salts `""` /
+`noetl-s1` / `noetl-s2`, official 3-salt PASS): the Gu-style decoder reusing `1/Lam_0` across reverse
+BM rounds, Q 1,819, T 468,172, `dqi.kmb` sha256 `acadb164b07b4ed64a7d2d7abe0537461b29858dd90e07f3e9d7fefe65e53caf`.  Used in Kaggle submission 18 (ref 60794121,
+public score 9.89708).  Details: `tasks/dqi/README.md` "DQI-4".  The paragraph below is the record of
+the circuit before it.
 
 dqi Gu-style decoder, **12.8986x** (gu6 + gu7; the default dqi circuit, `DqiParams()` / `generate.py`,
 since gu7; merged in PR #74 (main `817ad17`), submitted as Kaggle submission 13 (ref 59641366, public 8.96197); `DqiParams(**CHIEN_SKIP)` = `generate.py --decoder pmjb`
@@ -238,7 +244,7 @@ baseline shape's (59.6 vs 48.3), but T drops from 64,276 to 37,942. Geometric me
 11.0899x (PR #48, merged) and dqi 9.5070x (PR #49, merged): **5.7963x** (local calculation = cbrt(11.0899 x
 9.5070 x 1.8471); before PR #50: 5.3578x).
 
-**dfthcsos G94 with the default linear ANGLE loader (cpl8, local branch `feat/dfthcsos-cploader`, not merged; Kaggle submission: pending): headline 5.5882x** (J=4 linear loader, T 30,030, Q 423, score 600,483,817.6411, official 3-salt PASS, `submission_sha256` `c09ae29c010d7d874e510b2ba6a0c9cdddfeb8907a5f8c9ce58ad2b2349cfb33`; local geomean 9.2807 = cbrt(11.0899 x 12.8986 x 5.5882); previous 5.0008x / 8.9434). `generate.py --loader unary` reproduces the previous build byte for byte. The numbers below are the merged 5.0008x state.
+**dfthcsos G94 with the default linear ANGLE loader (cpl8, local branch `feat/dfthcsos-cploader`, not merged; Kaggle submission: pending): headline 5.5882x** (J=4 linear loader, T 30,030, Q 423, score 600,483,817.6411, official 3-salt PASS, `submission_sha256` `c09ae29c010d7d874e510b2ba6a0c9cdddfeb8907a5f8c9ce58ad2b2349cfb33`; local geomean 9.2807 = cbrt(11.0899 x 12.8986 x 5.5882); previous 5.0008x / 8.9434). Later note: these geomeans are computed with the pre-DQI-4 dqi 12.8986x; the dqi circuit is now DQI-4, 13.005361x. `generate.py --loader unary` reproduces the previous build byte for byte. The numbers below are the merged 5.0008x state.
 
 **dfthcsos C=36 + lambda_eff refit "G94": merged headline 5.0008x (local; merged in PR #72, main `f186fd7`;
 submitted as Kaggle submission 12 (ref 59539864, public 8.63976) and again in submission 13 (ref 59641366, public 8.96197)).** The C36 table below with refitted weights, offsets and one-body words (two-body words
@@ -324,7 +330,7 @@ from the phase-1 end, error_2 19.463, margin 0.54 mHa), is superseded. R=14 wins
 about 19.9 mHa (unpenalised R=14) to about 17.1 mHa in quadrature, just under the 20 mHa
 limit. Historical round-5 combination (main `1153900`): geometric mean with invsqrt 11.0899x (PR #48) and dqi round 5 10.6517x (PR #53): **8.0558x**
 (local calculation = cbrt(11.0899 x 10.6517 x 4.4257); submitted as Kaggle submission 7, ref 59403585, public 8.06809; before: 8.0512x with b6, not submitted;
-7.7555x with Lm5, PR #58, submitted as Kaggle submission 6 (ref 59399693, public 7.76736); 7.6776x with q2, submitted as Kaggle submission 5, public 7.68938). Main `c7660c9` / Kaggle submission 8 (PR #62): invsqrt 11.0899x, dqi round 6 11.5883x, dfthcsos 14_Lm5 4.4257x = 8.2853x local (ref 59414237, public 8.29796). Main `78ac785` / Kaggle submission 9 (PR #64): invsqrt 11.0899x, dqi round 6 11.5883x, dfthcsos 13_Lm5_pol 4.7037x = 8.4553x local (ref 59417397, public 8.46819). Main `a5edbc7` (PR #66): dqi 11.6289x = 8.4652x local (Kaggle submission 10 (ref 59506528, public 8.46512)). Main `de477b2` (PR #70): dfthcsos 4.8810x = 8.5702x local (Kaggle submission 11 (ref 59534734, public 8.57023)). Main `f186fd7` (PR #72): dfthcsos 5.0008x = 8.6398x local (Kaggle submission 12 (ref 59539864, public 8.63976)). Current main `817ad17` (PR #74): dqi Gu-style 12.8986x = **8.9434x** local (Kaggle submission 13 (ref 59641366, public 8.96197)).
+7.7555x with Lm5, PR #58, submitted as Kaggle submission 6 (ref 59399693, public 7.76736); 7.6776x with q2, submitted as Kaggle submission 5, public 7.68938). Main `c7660c9` / Kaggle submission 8 (PR #62): invsqrt 11.0899x, dqi round 6 11.5883x, dfthcsos 14_Lm5 4.4257x = 8.2853x local (ref 59414237, public 8.29796). Main `78ac785` / Kaggle submission 9 (PR #64): invsqrt 11.0899x, dqi round 6 11.5883x, dfthcsos 13_Lm5_pol 4.7037x = 8.4553x local (ref 59417397, public 8.46819). Main `a5edbc7` (PR #66): dqi 11.6289x = 8.4652x local (Kaggle submission 10 (ref 59506528, public 8.46512)). Main `de477b2` (PR #70): dfthcsos 4.8810x = 8.5702x local (Kaggle submission 11 (ref 59534734, public 8.57023)). Main `f186fd7` (PR #72): dfthcsos 5.0008x = 8.6398x local (Kaggle submission 12 (ref 59539864, public 8.63976)). Main at PR #74 (`817ad17`): dqi Gu-style 12.8986x = **8.9434x** local (Kaggle submission 13 (ref 59641366, public 8.96197)).
 Superseded by 13_Lm5_pol above (the README keeps its recipe in the lineage).
 
 **Before the R=14 table: dfthcsos compact brot 8 Lm5 (PR #58, merged; submitted as Kaggle submission 6 (ref 59399693, public 7.76736)).** GPU-fit table **Lm5**, **3.9490x** (local). Same (16,129,44) shape and
@@ -378,7 +384,7 @@ E_gap 4.0865, gauge accepted (Lambda 381.01), lambda_eff 55.654, T 35,600, Q 495
 cf686021a932a032a7eef1fe017ad898c4581dc35b0c2210c9defb26f8b16612 (polished table sha256
 836cda94...; steps D-F bit-exact from the recorded step-C state, A-C a recipe). Geometric mean
 with invsqrt 11.0899x (PR #48) and dqi round 5 10.6517x (PR #53), historical round-5 combination: 7.3936x (local
-calculation = cbrt(11.0899 x 10.6517 x 3.4215)). Current main `817ad17` (PR #74): 8.9434x local (dqi Gu-style 12.8986x, Kaggle submission 13 (ref 59641366, public 8.96197)); main `f186fd7` (PR #72): 8.6398x local (Kaggle submission 12 (ref 59539864, public 8.63976)); main `de477b2` (PR #70): 8.5702x local (Kaggle submission 11 (ref 59534734, public 8.57023)); main `a5edbc7` (PR #66): 8.4652x local (dqi Chien skip 11.6289x, Kaggle submission 10 (ref 59506528, public 8.46512)); main `78ac785` (PR #64): 8.4553x local (invsqrt 11.0899x, dqi round 6 11.5883x, dfthcsos 13_Lm5_pol 4.7037x,
+calculation = cbrt(11.0899 x 10.6517 x 3.4215)). Main at PR #74 (`817ad17`): 8.9434x local (dqi Gu-style 12.8986x, Kaggle submission 13 (ref 59641366, public 8.96197)); main `f186fd7` (PR #72): 8.6398x local (Kaggle submission 12 (ref 59539864, public 8.63976)); main `de477b2` (PR #70): 8.5702x local (Kaggle submission 11 (ref 59534734, public 8.57023)); main `a5edbc7` (PR #66): 8.4652x local (dqi Chien skip 11.6289x, Kaggle submission 10 (ref 59506528, public 8.46512)); main `78ac785` (PR #64): 8.4553x local (invsqrt 11.0899x, dqi round 6 11.5883x, dfthcsos 13_Lm5_pol 4.7037x,
 merged in PR #64 (main `78ac785`), submitted as Kaggle submission 9 (ref 59417397, public 8.46819)); main `c7660c9` / Kaggle submission 8 (PR #62): 8.2853x local (dfthcsos 14_Lm5 4.4257x, ref 59414237, public 8.29796); main `1153900` (PR #60, historical round-5 dqi): 8.0558x local (invsqrt
 11.0899x, dqi round 5 10.6517x, dfthcsos 14_Lm5 4.4257x, Kaggle submission 7, public 8.06809; b6 4.4181x gave 8.0512x); main `c027669` (PR #58): 7.7555x with Lm5 3.9490x, Kaggle submission 6, public 7.76736;
 from PR #56 until PR #58 (main `fa23328`): 7.6776x with q2 3.8312x; before PR #56: 6.0202x

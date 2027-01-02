@@ -81,6 +81,8 @@ still decides. No score from a later pass is claimed here.
 6. Submissions follow the owner's standing approval and its conditions (see
    `HANDOVER.md`). Submission status: account `kadyapam` has 21 submissions: 8 in October from public notebooks, made by Dimitri outside this repo (best 21.37712, Kaggle), and 13 in December of this repo's original-generator packages (refs 59333805, 59366385, 59381997, 59386615, 59396549, 59399693, 59403585, 59414237, 59417397, 59506528, 59534734, 59539864, 59641366; submission 13, ref 59641366, public score 8.96197, the new best public score of this repo's submissions; previous best: submission 12, public score 8.63976; submission 11, public score 8.57023; before that: submission 9, ref 59417397, public score 8.46819; submission 10, ref 59506528, public score 8.46512, below submission 9; submission 11, ref 59534734, public score 8.57023). The Track A and Track B packages have not been submitted. The current local headline, geomean 8.9434x with the dqi Gu-style decoder (12.8986x), is submission 13.
 
+   Later: the current dqi circuit is DQI-4 (PR #83), **13.005361x**, Q 1,819, T 468,172, sha256 `acadb164b07b4ed64a7d2d7abe0537461b29858dd90e07f3e9d7fefe65e53caf`. The 12.8986x figures record the circuit before it.
+
 ## What is already settled, so it is not next
 
 - The playbook runs on NoETL 5.3.2 with no data and blocks cleanly. Issue

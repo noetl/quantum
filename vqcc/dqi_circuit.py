@@ -361,8 +361,8 @@ CHIEN_SKIP = dict(decoder="pmjb", chien_skip=70)
 T 1,598,949, sha 36ea019f...), what ``DqiParams()`` built before gu7 (main ``a5edbc7`` ..
 ``f186fd7``, Kaggle submissions 10-12)."""
 GU = dict(decoder="gu")
-"""``DqiParams(**GU)``: the chained Gu-style decoder (gu6, Q 1,819, T 472,048, sha 470d9519...),
-what ``DqiParams()`` builds since gu7."""
+"""``DqiParams(**GU)``: the chained Gu-style decoder (gu6 + DQI-4, Q 1,819, T 468,172, sha acadb164...),
+what ``DqiParams()`` builds since gu7 (before DQI-4: T 472,048, sha 470d9519...)."""
 SLOTFREE_EXACT = dict(bm="slotfree", bm_depth=None, bm_dslack=None, bm_sslack=None, bm_dbits=None)
 """``DqiParams(**SLOTFREE_EXACT)``: the slot-free BM with no approximation (stack depth t - 1 =
 34, full windows, 8-bit D): exact for every promised input (Q 2,167, T 790,214 for n = 70;

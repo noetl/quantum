@@ -11,7 +11,7 @@ except ImportError:  # pragma: no cover - depends on the environment
 import numpy as np
 
 from vqcc.dqi_decoder_model import Field, Params
-from vqcc.dqi_gu_model import (GU3, P_lower, Gu2Options, bm_reverse, euclid2_round, GuOptions,
+from vqcc.dqi_gu_model import (DQI4, GU3, P_lower, Gu2Options, bm_reverse, euclid2_round, GuOptions,
                                summary2, timeline2, triangular_muls)
 from vqcc.dqi_gu_proto import GF, highest
 from vqcc.dqi_gu_proto2 import Euclid2Options, euclid2, pad, pad_polys, topmask_round
@@ -58,7 +58,7 @@ def test_topmask_rule_and_ring_read():
 
 
 def test_model_gu3_numbers():
-    o = Gu2Options(scan_transient=36)            # gu3's snapshot: the scan transient was still assumed
+    o = Gu2Options(scan_transient=36, bm_rev_carry=False)  # gu3's snapshot: scan transient assumed, no DQI-4
     s = summary2(o)
     st = {x["stage"]: x for x in s["stages"]}
     assert st["BM_rev"]["T"] == GU3["bm_rev_trick"] == bm_reverse(GuOptions(bm_rev_trick=True))
@@ -67,9 +67,9 @@ def test_model_gu3_numbers():
     assert (s["Q"], s["T"]) == (1823, 472_048)
     assert s["T"] <= 482_888                      # the spike gate (Q <= 1,855, R(3))
     assert s["ratio"] >= 12.2
-    gu2 = summary2(Gu2Options(topmask="off", rev_extra=42, scan_transient=36))
+    gu2 = summary2(Gu2Options(topmask="off", rev_extra=42, scan_transient=36, bm_rev_carry=False))
     assert gu2["T"] == 469_171 and gu2["Q"] == 1823
-    rd = summary2(Gu2Options(topmask="readable"))
+    rd = summary2(Gu2Options(topmask="readable", bm_rev_carry=False))
     assert rd["Q"] == 1831 and rd["ratio"] < s["ratio"]
     assert max(p["peak"] for p in timeline2(o) if p["phase"] == "euclid") == 1775 + GU3["eu_transient"]
 
@@ -111,7 +111,18 @@ def test_bm_reverse_carry_inverse_gate_level():
         # carries are produced by rounds >= 2 and consumed by the next lower round
         n_carry = sum(1 for k in range(lo + 1, hi + 1) if k >= 2)
         assert r["toffoli"] == base.toffoli - 57 * n_carry, (hi, lo)
-        assert r["transient"] <= GU3["bm_rev_transient"] + 9
+        assert r["transient"] <= DQI4["bm_rev_transient"]
+
+
+@needs_km
+def test_bm_reverse_carry_model():
+    """DQI-4: the model's BM reverse equals the built 70-round reverse, carry on and off."""
+
+    for carry, t, transient in ((False, GU3["bm_rev_trick"], GU3["bm_rev_transient"]),
+                                (True, DQI4["bm_rev"], DQI4["bm_rev_transient"])):
+        bt = G.bm_reverse_circuit(Params().n - 1, 0, True, carry_inverse=carry)
+        assert (bt.toffoli, bt.transient) == (t, transient)
+        assert bm_reverse(GuOptions(bm_rev_carry=carry)) == t
 
 
 @needs_km

@@ -11,6 +11,8 @@ Home for the NoETL entry in
 > Canonical source: [`STATE.md`](https://github.com/noetl/quantum/blob/main/STATE.md).
 >
 > Submission status updated 2026-12-10 (UTC), as of submission 13 (ref 59641366, public score 8.96197, the new best public score of this repo's submissions; previous best: 8.63976, submission 12): see the Kaggle submissions table in [Status](Status#kaggle-submissions) and STATE.md. Current local headline, the one in submission 13: geomean 8.9434x with dqi 12.8986x (Gu-style decoder, PR #74).
+>
+> Later: the current dqi circuit is DQI-4 (PR #83), **13.005361x**, Q 1,819, T 468,172, sha256 `acadb164b07b4ed64a7d2d7abe0537461b29858dd90e07f3e9d7fefe65e53caf`. The 12.8986x figures record the circuit before it.
 
 This wiki matches this tree: verifier JSON score parsing, the default local CLI run (`tests/test_playbook_cli.py`, eleven steps), and the per-task optimization loop (`playbooks/vqcc_optimize.yaml`).
 The spec contract is `specs/001-noetl-pipeline/spec.md` at main

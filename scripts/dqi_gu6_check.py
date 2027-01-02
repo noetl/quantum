@@ -71,7 +71,7 @@ def probs_or_uniform():
 def model_T() -> dict:
     from vqcc.dqi_gu_model import (GuOptions, Gu2Options, bm_forward, bm_reverse, euclid2_rounds)
     o = Gu2Options()
-    g1 = GuOptions(bm=o.bm, bm_rev_trick=o.bm_rev_trick)
+    g1 = GuOptions(bm=o.bm, bm_rev_trick=o.bm_rev_trick, bm_rev_carry=o.bm_rev_carry)
     out = dict(MODEL_T)
     out["euclid"] = euclid2_rounds(o)
     out["euclid_rev"] = euclid2_rounds(o, True)

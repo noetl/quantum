@@ -31,6 +31,7 @@ score 600,483,817.6411, **5.5882x**, `submission_sha256`
 `c09ae29c010d7d874e510b2ba6a0c9cdddfeb8907a5f8c9ce58ad2b2349cfb33`. Local geomean 9.2807x =
 cbrt(11.0899 x 12.8986 x 5.5882); previous 5.0008x / 8.9434x (below, and the loader section at
 the end). `scripts/dfthcsos_c36_verify.sh` reproduces it from the frozen table.
+Later: these geomeans are computed with the pre-DQI-4 dqi 12.8986x; the dqi circuit is now DQI-4, 13.005361x.
 
 ## Previous headline: 5.0008x: C36 + lambda_eff refit (G94, unary loader)
 
@@ -810,7 +811,7 @@ only), the headline flags (the default loader is linear; the control adds `--loa
 
 Same `submission.npz` file (sha256 `2055847...`) in both; the whole-submission hash `submission_sha256` (all files) differs, see below. Both runs give: error_1 12.935 mHa, error_2 19.940 mHa,
 Lambda 286.988, E_gap 3.92007 at every salt (`""`, `noetl-s1`, `noetl-s2`). The linear family
-scores +11.7 % over the default (geomean with invsqrt 11.0899 / dqi 12.8986: 9.2807 vs 8.9434).
+scores +11.7 % over the default (geomean with invsqrt 11.0899 / dqi 12.8986: 9.2807 vs 8.9434; both computed with the pre-DQI-4 dqi 12.8986x; the dqi circuit is now DQI-4, 13.005361x).
 Measured candidates: J=4 T*Q 12,702,690 (picked), J=5 12,761,048 (pass 10,912, Q 431); the
 optimized order gives the given rows at both J. Per-file Toffolis at J=4:
 524 538 539 553 566 580 566 580 607 607 607 607 607 606 608 607 607 607 607. Build time ~4 min

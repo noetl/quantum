@@ -427,6 +427,7 @@ HEUR_TEMP = 304
 
 def score(pass_toffoli: float, batch_size: int, brot: int, lam: float = 47.2721776,
           n: int = 11, invsqrt: float = 11.0899, dqi: float = 12.8986) -> dict:
+    # dqi default: the spike-time ratio, kept so the recorded figures reproduce (now 13.005361x)
     T = HEUR_T + 2 * pass_toffoli
     Q = HEUR_PERSIST + batch_size * brot + max(HEUR_TEMP, QUBIT_CAP - n - batch_size * brot)
     x = REF_NUM / (lam * T * Q)
